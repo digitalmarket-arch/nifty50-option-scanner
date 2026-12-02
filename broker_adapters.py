@@ -364,12 +364,22 @@ class BaseBrokerAdapter(ABC):
         else:
             self._straddle_vwap = self._straddle_vwap * 0.94 + straddle * 0.06
 
-        near_rows = [r for r in chain if abs(r.strike - atm) <= 150]
+        # If adapter didn't supply a live futures quote (fut_oi_chg_pct == 0 and synthetic proxy),
+        # anchor futures_price to ATM Synthetic Futures (K + CE - PE) rather than static spot+15.
+        if fut_oi_chg_pct == 0.0 and abs(fut_price - (spot + 15.0)) < 0.01:
+            synth_fut = atm_row.strike + atm_row.ce_ltp - atm_row.pe_ltp
+            if abs(synth_fut - spot) <= 180.0:
+                fut_price = synth_fut
+
+        near_rows = [r for r in chain if abs(r.strike - atm) <= 200] or chain
         net_near = sum(r.pe_chg_oi - r.ce_chg_oi for r in near_rows)
+        denom_near = max(sum(abs(r.pe_chg_oi) + abs(r.ce_chg_oi) for r in near_rows), 1)
+        level_shift = max(-1.0, min(1.0, (net_near / denom_near) * 1.4))
         if self._prev_net_near_oi is None:
-            oi_shift = max(-1.0, min(1.0, net_near / 2_000_000.0))
+            oi_shift = level_shift
         else:
-            oi_shift = max(-1.0, min(1.0, (net_near - self._prev_net_near_oi) / 800_000.0))
+            vel_shift = max(-1.0, min(1.0, (net_near - self._prev_net_near_oi) / 800_000.0))
+            oi_shift = max(-1.0, min(1.0, 0.70 * level_shift + 0.30 * vel_shift))
         self._prev_net_near_oi = float(net_near)
 
         return MarketSnapshot(
