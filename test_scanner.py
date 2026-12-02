@@ -1090,6 +1090,58 @@ class TestFullStackAppServerV4(unittest.TestCase):
         ):
             self.assertIn(token, docs_html)
 
+    def test_option_chain_priority_blocks_divergent_false_signals(self) -> None:
+        # 1. Option Chain pillars (Open Interest + Options & Vol) must carry >= 62% weight in every regime
+        for dte, vix, adx, htf in [(0.5, 15.0, 20.0, 0.2), (5.0, 21.0, 20.0, 0.2), (5.0, 14.5, 28.0, 0.7), (5.0, 14.5, 18.0, 0.1)]:
+            _, wts = classify_market_regime(dte_days=dte, vix=vix, iv_percentile=40.0, adx=adx, htf_score=htf)
+            oc_wt = wts["Open Interest"] + wts["Options & Vol"]
+            self.assertGreaterEqual(oc_wt, 62.0)
+            self.assertLessEqual(wts["Fundamental"], 10.0)
+
+        # 2. Bullish technical breakout INTO heavy Call writing + Put unwinding must be blocked (NEUTRAL, never BUY)
+        snap_a = build_synthetic_snapshot("bull_breakout", seed=7)
+        snap_a.candles[-1].timestamp = "10:30"
+        for r in snap_a.option_chain:
+            r.ce_chg_oi = abs(r.ce_oi) // 4
+            r.pe_chg_oi = -abs(r.pe_oi) // 6
+            r.ce_ltp = max(1.0, r.ce_prev_ltp * 0.96)
+            r.pe_ltp = r.pe_prev_ltp * 1.08
+        res_a = evaluate_scanner(snap_a)
+        self.assertEqual(res_a.signal, "NEUTRAL")
+        self.assertLess(res_a.pillar_scores["Open Interest"], -35.0)
+        self.assertLess(res_a.pillar_scores["Options & Vol"], -10.0)
+        f11_a = next(f for f in res_a.factors if f.id == 11)
+        f16_a = next(f for f in res_a.factors if f.id == 16)
+        f20_a = next(f for f in res_a.factors if f.id == 20)
+        self.assertLess(f11_a.score, -0.30)
+        self.assertLess(f16_a.score, -0.35)
+        self.assertLess(f20_a.score, -0.35)
+
+        # 3. Bearish technical dip INTO heavy Put writing + Call short-covering must be blocked (NEUTRAL, never SELL)
+        snap_b = build_synthetic_snapshot("bear_distribution", seed=11)
+        snap_b.candles[-1].timestamp = "10:30"
+        for r in snap_b.option_chain:
+            r.pe_chg_oi = abs(r.pe_oi) // 4
+            r.ce_chg_oi = -abs(r.ce_oi) // 6
+            r.ce_ltp = r.ce_prev_ltp * 1.08
+            r.pe_ltp = max(1.0, r.pe_prev_ltp * 0.94)
+        res_b = evaluate_scanner(snap_b)
+        self.assertEqual(res_b.signal, "NEUTRAL")
+        self.assertGreater(res_b.pillar_scores["Open Interest"], 35.0)
+        self.assertGreater(res_b.pillar_scores["Options & Vol"], 10.0)
+
+        # 4. Bearish live Option Chain must still fire STRONG SELL even if static EOD FII default is bullish (+6305 Cr)
+        snap_e = build_synthetic_snapshot("bear_distribution", seed=11)
+        snap_e.candles[-1].timestamp = "10:45"
+        snap_e.oi_shift_score = 0.0
+        snap_e.futures_oi_chg_pct = 0.0
+        snap_e.fundamentals.fii_cash_cr = 6305.0
+        snap_e.fundamentals.dii_cash_cr = -2306.0
+        snap_e.fundamentals.fii_fut_long_pct = 54.0
+        res_e = evaluate_scanner(snap_e)
+        self.assertEqual(res_e.signal, "STRONG SELL")
+        self.assertLess(res_e.pillar_scores["Open Interest"], -50.0)
+
 
 if __name__ == "__main__":
     unittest.main()

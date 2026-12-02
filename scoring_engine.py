@@ -630,33 +630,33 @@ def classify_market_regime(
     adx: float,
     htf_score: float,
 ) -> Tuple[str, Dict[str, float]]:
-    """Classify live NSE regime and return dynamic pillar weights summing to 100.0%."""
+    """Classify live NSE regime and return Option-Chain-First dynamic pillar weights summing to 100.0%."""
     if dte_days <= 1.2:
         return "EXPIRY_GAMMA", {
-            "Technical": 28.0,
-            "Open Interest": 35.0,
+            "Technical": 24.0,
+            "Open Interest": 42.0,
             "Options & Vol": 28.0,
-            "Fundamental": 9.0,
+            "Fundamental": 6.0,
         }
     if vix >= 19.0 or iv_percentile >= 70.0:
         return "HIGH_VIX_EVENT", {
-            "Technical": 26.0,
-            "Open Interest": 24.0,
-            "Options & Vol": 29.0,
-            "Fundamental": 21.0,
+            "Technical": 24.0,
+            "Open Interest": 34.0,
+            "Options & Vol": 32.0,
+            "Fundamental": 10.0,
         }
     if adx >= 24.0 and abs(htf_score) >= 0.45:
         return "TREND_EXPANSION", {
-            "Technical": 38.0,
-            "Open Interest": 27.0,
-            "Options & Vol": 21.0,
-            "Fundamental": 14.0,
+            "Technical": 30.0,
+            "Open Interest": 36.0,
+            "Options & Vol": 26.0,
+            "Fundamental": 8.0,
         }
     return "BALANCED_INTRADAY", {
-        "Technical": 31.0,
-        "Open Interest": 28.0,
-        "Options & Vol": 25.0,
-        "Fundamental": 16.0,
+        "Technical": 27.0,
+        "Open Interest": 38.0,
+        "Options & Vol": 26.0,
+        "Fundamental": 9.0,
     }
 
 
@@ -937,7 +937,7 @@ def evaluate_scanner(
     ))
 
     # =========================================================================
-    # PILLAR 2: OPEN INTEREST & MARKET MICROSTRUCTURE (6 Factors — 28.0%)
+    # PILLAR 2: OPTION CHAIN OPEN INTEREST & INSTITUTIONAL BUILDUP (7 Factors)
     # =========================================================================
 
     total_ce_oi = sum(r.ce_oi for r in chain)
@@ -948,70 +948,90 @@ def evaluate_scanner(
     total_pe_chg = sum(r.pe_chg_oi for r in chain)
     if total_ce_chg > 0 and total_pe_chg > 0:
         pcr_intraday = total_pe_chg / max(total_ce_chg, 1)
+    elif total_pe_chg > 0 and total_ce_chg <= 0:
+        pcr_intraday = 2.0
+    elif total_ce_chg > 0 and total_pe_chg <= 0:
+        pcr_intraday = 0.35
     elif total_pe_chg > total_ce_chg:
-        pcr_intraday = 1.65
+        pcr_intraday = 1.45
     elif total_ce_chg > total_pe_chg:
-        pcr_intraday = 0.45
+        pcr_intraday = 0.60
     else:
         pcr_intraday = 1.0
 
-    def _pcr_to_score(pcr: float) -> float:
-        if pcr > 1.70:
-            return 0.30
-        if pcr < 0.48:
-            return -0.30
-        return clamp((pcr - 0.98) / 0.35)
+    # Continuous signed intraday ΔOI flow (no contrarian inversion on strong unwinding!)
+    intra_oi_flow = (total_pe_chg - total_ce_chg) / max(abs(total_pe_chg) + abs(total_ce_chg), 1)
+    if total_pe_chg > 0 and total_ce_chg < 0:
+        # Put writing + Call unwinding = strongest bullish short-covering flow
+        intra_pcr_score = clamp(intra_oi_flow * 1.35 + 0.25)
+    elif total_ce_chg > 0 and total_pe_chg < 0:
+        # Call writing + Put unwinding = strongest bearish breakdown flow
+        intra_pcr_score = clamp(intra_oi_flow * 1.35 - 0.25)
+    else:
+        intra_pcr_score = clamp(intra_oi_flow * 1.55)
+    tot_pcr_score = clamp((pcr_total - 0.98) / 0.42)
 
-    # 11. PCR Total OI & Intraday ΔOI (5.5%)
-    f11_score = clamp(0.45 * _pcr_to_score(pcr_total) + 0.55 * _pcr_to_score(pcr_intraday))
+    # 11. PCR Total OI & Intraday ΔOI (6.5% base — 72% intraday ΔOI flow, 28% total OI)
+    f11_score = clamp(0.28 * tot_pcr_score + 0.72 * intra_pcr_score)
     factors.append(FactorResult(
-        11, "PCR (Total OI & ΔOI)", "Open Interest", 5.5, f11_score, f11_score * 5.5,
-        f"Tot {pcr_total:.2f} | ΔOI {pcr_intraday:.2f}", "Bull >1.10 / Bear <0.85",
+        11, "PCR (Total OI & ΔOI)", "Open Interest", 6.5, f11_score, f11_score * 6.5,
+        f"Tot {pcr_total:.2f} | ΔOI {pcr_intraday:.2f}", "ΔOI Flow Priority",
         _status_from_score(f11_score),
-        "Put writers aggressively outpacing Call writers." if f11_score > 0.25
-        else "Heavy Call writing capping upside rallies." if f11_score < -0.25
+        "Put writing + Call unwinding dominating intraday chain." if f11_score > 0.35
+        else "Call writing + Put unwinding capping rallies." if f11_score < -0.35
+        else "Put writers edging ahead." if f11_score > 0.15
+        else "Call writers edging ahead." if f11_score < -0.15
         else "Balanced Call/Put OI positioning.",
     ))
 
-    # 12. Near-ATM Net ΔOI Differential (5.5%)
+    # 12. Delta-Weighted Near-ATM ΔOI Differential (6.5% base)
     atm_strike = int(round(spot / NIFTY_STRIKE_STEP) * NIFTY_STRIKE_STEP)
-    near_rows = [r for r in chain if abs(r.strike - atm_strike) <= 150]
+    near_rows = [r for r in chain if abs(r.strike - atm_strike) <= 200] or chain
     near_pe_chg = sum(r.pe_chg_oi for r in near_rows)
     near_ce_chg = sum(r.ce_chg_oi for r in near_rows)
     net_near_oi = near_pe_chg - near_ce_chg
-    denom_near = max(sum(abs(r.pe_chg_oi) + abs(r.ce_chg_oi) for r in near_rows), 1)
-    f12_score = clamp((net_near_oi / denom_near) * 1.65)
+    w_near_pe = sum(r.pe_chg_oi * max(abs(r.pe_delta), 0.15) for r in near_rows)
+    w_near_ce = sum(r.ce_chg_oi * max(abs(r.ce_delta), 0.15) for r in near_rows)
+    w_near_denom = max(
+        sum(abs(r.pe_chg_oi) * max(abs(r.pe_delta), 0.15) + abs(r.ce_chg_oi) * max(abs(r.ce_delta), 0.15) for r in near_rows),
+        1.0,
+    )
+    f12_score = clamp(((w_near_pe - w_near_ce) / w_near_denom) * 1.65)
     factors.append(FactorResult(
-        12, "Near-ATM ΔOI Differential", "Open Interest", 5.5, f12_score, f12_score * 5.5,
-        f"Net {net_near_oi / 1e5:+.2f}L (PE−CE)", "ATM ±3 Strikes",
+        12, "Near-ATM ΔOI Differential", "Open Interest", 6.5, f12_score, f12_score * 6.5,
+        f"Net {net_near_oi / 1e5:+.2f}L (PE−CE)", "Delta-Wt ATM ±4",
         _status_from_score(f12_score),
-        "Fresh Put addition near ATM creating strong floor." if f12_score > 0.2
-        else "Fresh Call addition near ATM creating heavy ceiling." if f12_score < -0.2
+        "Delta-weighted Put writing near ATM building institutional floor." if f12_score > 0.2
+        else "Delta-weighted Call writing near ATM creating supply wall." if f12_score < -0.2
         else "Straddle writing equilibrium around ATM.",
     ))
 
-    # 13. OI Support/Resistance Walls & Short-Covering Squeeze (5.0%)
-    max_ce_row = max(chain, key=lambda r: r.ce_oi)
-    max_pe_row = max(chain, key=lambda r: r.pe_oi)
-    if spot >= max_ce_row.strike - 15 and max_ce_row.ce_chg_oi < 0:
-        f13_score, f13_note = 1.0, f"SHORT-COVERING SQUEEZE! Call OI unwinding at {max_ce_row.strike} wall."
-    elif spot <= max_pe_row.strike + 15 and max_pe_row.pe_chg_oi < 0:
-        f13_score, f13_note = -1.0, f"LONG-UNWINDING BREAKDOWN! Put OI unwinding at {max_pe_row.strike} floor."
-    elif spot >= max_ce_row.strike - 25 and max_ce_row.ce_chg_oi > 0:
-        f13_score, f13_note = -0.55, f"Spot stalling at defended Call wall {max_ce_row.strike}."
-    elif spot <= max_pe_row.strike + 25 and max_pe_row.pe_chg_oi > 0:
-        f13_score, f13_note = 0.55, f"Spot bouncing off defended Put floor {max_pe_row.strike}."
+    # 13. OI Support/Resistance Walls & Wall-Defense Asymmetry (6.0% base)
+    ce_wall_candidates = [r for r in chain if r.strike >= atm_strike - 50] or chain
+    pe_wall_candidates = [r for r in chain if r.strike <= atm_strike + 50] or chain
+    max_ce_row = max(ce_wall_candidates, key=lambda r: r.ce_oi)
+    max_pe_row = max(pe_wall_candidates, key=lambda r: r.pe_oi)
+    if spot >= max_ce_row.strike - 45 and max_ce_row.ce_chg_oi < 0:
+        f13_score, f13_note = 1.0, f"SHORT-COVERING SQUEEZE! Call OI unwinding at {max_ce_row.strike} resistance wall."
+    elif spot <= max_pe_row.strike + 45 and max_pe_row.pe_chg_oi < 0:
+        f13_score, f13_note = -1.0, f"PUT-FLOOR BREAKDOWN! Put OI unwinding at {max_pe_row.strike} support wall."
+    elif spot >= max_ce_row.strike - 45 and max_ce_row.ce_chg_oi > 0:
+        f13_score, f13_note = -0.70, f"Spot stalling into defended Call resistance wall {max_ce_row.strike} (+{max_ce_row.ce_chg_oi / 1e5:.1f}L)."
+    elif spot <= max_pe_row.strike + 45 and max_pe_row.pe_chg_oi > 0:
+        f13_score, f13_note = 0.70, f"Spot holding defended Put support floor {max_pe_row.strike} (+{max_pe_row.pe_chg_oi / 1e5:.1f}L)."
     else:
-        pos_ratio = (spot - max_pe_row.strike) / max(max_ce_row.strike - max_pe_row.strike, 50)
-        f13_score = clamp((pos_ratio - 0.5) * 0.6)
-        f13_note = f"Inside OI corridor {max_pe_row.strike} (Sup) – {max_ce_row.strike} (Res)."
+        wall_flow = (max_pe_row.pe_chg_oi - max_ce_row.ce_chg_oi) / max(
+            abs(max_pe_row.pe_chg_oi) + abs(max_ce_row.ce_chg_oi), 1
+        )
+        f13_score = clamp(wall_flow * 0.85)
+        f13_note = f"Inside OI corridor {max_pe_row.strike} (Sup) – {max_ce_row.strike} (Res); wall flow {wall_flow:+.2f}."
     factors.append(FactorResult(
-        13, "OI Walls & Squeeze Trigger", "Open Interest", 5.0, f13_score, f13_score * 5.0,
-        f"S:{max_pe_row.strike} | R:{max_ce_row.strike}", "Wall Unwind",
+        13, "OI Walls & Squeeze Trigger", "Open Interest", 6.0, f13_score, f13_score * 6.0,
+        f"S:{max_pe_row.strike} | R:{max_ce_row.strike}", "Wall Defense/Unwind",
         _status_from_score(f13_score), f13_note,
     ))
 
-    # 14. Nifty Futures Price-OI Buildup & Basis (4.5%)
+    # 14. Nifty Futures Price-OI Buildup & Basis (3.5% base)
     day_chg = spot - snapshot.prev_close
     basis = snapshot.futures_price - spot
     fut_oi_chg = snapshot.futures_oi_chg_pct
@@ -1024,39 +1044,80 @@ def evaluate_scanner(
     elif day_chg < -15 and fut_oi_chg < -0.5:
         buildup, f14_base = "Long Unwinding", -0.60
     else:
-        buildup, f14_base = "Neutral Roll", clamp(day_chg / 80.0)
+        buildup, f14_base = "Neutral Roll", clamp(day_chg / 95.0) * 0.5
     f14_score = clamp(f14_base + (0.15 if basis > 25 else (-0.15 if basis < -5 else 0.0)))
     factors.append(FactorResult(
-        14, "Futures OI Buildup & Basis", "Open Interest", 4.5, f14_score, f14_score * 4.5,
+        14, "Futures OI Buildup & Basis", "Open Interest", 3.5, f14_score, f14_score * 3.5,
         f"{buildup} | Basis {basis:+.1f}", f"Fut ΔOI {fut_oi_chg:+.1f}%",
         _status_from_score(f14_score), f"Futures at {basis:+.1f} pts to spot ({buildup}).",
     ))
 
-    # 15. Max Pain Gravity & Expiry Pinning (3.5%)
+    # 15. Max Pain Gravity & Expiry Pinning (2.5% base — active mainly near expiry & low ADX)
     max_pain = compute_max_pain(chain)
     mp_diff = max_pain - spot
-    expiry_weight = 1.0 if snapshot.dte_days <= 2.0 else 0.65
+    if snapshot.dte_days <= 1.2 and adx < 22.0:
+        expiry_weight = 1.0
+    elif snapshot.dte_days <= 2.0 and adx < 24.0:
+        expiry_weight = 0.45
+    else:
+        expiry_weight = 0.20
     f15_score = clamp((mp_diff / 140.0) * expiry_weight)
     factors.append(FactorResult(
-        15, "Max Pain Gravity", "Open Interest", 3.5, f15_score, f15_score * 3.5,
+        15, "Max Pain Gravity", "Open Interest", 2.5, f15_score, f15_score * 2.5,
         f"{max_pain:,} ({mp_diff:+.0f} pts)", f"DTE {snapshot.dte_days:.1f}d",
         _status_from_score(f15_score),
-        f"Spot {'below' if mp_diff > 0 else 'above'} Max Pain {max_pain:,} (writer pull).",
+        f"Spot {'below' if mp_diff > 0 else 'above'} Max Pain {max_pain:,} (pin weight {int(expiry_weight * 100)}%).",
     ))
 
-    # 16. Multi-Strike OI Shifting Velocity (4.0%)
-    f16_score = clamp(snapshot.oi_shift_score)
+    # 16. 4-Quadrant Option Chain Strike Buildup & OI Migration (5.5% base)
+    # Evaluates (ΔOI, ΔLTP) institutional quadrants across ATM ±5 strikes weighted by proximity
+    quad_num = 0.0
+    quad_den = 0.0
+    quad_rows = [r for r in chain if abs(r.strike - atm_strike) <= 250] or chain
+    for r in quad_rows:
+        prox = math.exp(-abs(r.strike - spot) / 160.0)
+        ce_dp = r.ce_ltp - r.ce_prev_ltp
+        pe_dp = r.pe_ltp - r.pe_prev_ltp
+        if r.ce_chg_oi != 0:
+            if r.ce_chg_oi < 0 and ce_dp >= -0.5:
+                ce_q = 1.0    # Call Short Covering (bullish)
+            elif r.ce_chg_oi > 0 and ce_dp <= 0.5:
+                ce_q = -1.0   # Call Short Buildup (bearish wall)
+            elif r.ce_chg_oi > 0 and ce_dp > 0.5:
+                ce_q = 0.70   # Call Long Buildup (bullish buying)
+            else:
+                ce_q = -0.60  # Call Long Unwinding (bearish)
+            w_ce = prox * abs(r.ce_chg_oi)
+            quad_num += ce_q * w_ce
+            quad_den += w_ce
+        if r.pe_chg_oi != 0:
+            if r.pe_chg_oi > 0 and pe_dp <= 0.5:
+                pe_q = 1.0    # Put Short Buildup (bullish floor)
+            elif r.pe_chg_oi < 0 and pe_dp >= -0.5:
+                pe_q = -1.0   # Put Short Covering / Floor Break (bearish)
+            elif r.pe_chg_oi > 0 and pe_dp > 0.5:
+                pe_q = -0.70  # Put Long Buildup (bearish buying)
+            else:
+                pe_q = 0.60   # Put Long Unwinding (bullish)
+            w_pe = prox * abs(r.pe_chg_oi)
+            quad_num += pe_q * w_pe
+            quad_den += w_pe
+    oc_quad_score = clamp(quad_num / max(quad_den, 1.0)) if quad_den > 0 else 0.0
+    if abs(snapshot.oi_shift_score) > 0.01:
+        f16_score = clamp(0.75 * oc_quad_score + 0.25 * clamp(snapshot.oi_shift_score))
+    else:
+        f16_score = oc_quad_score
     factors.append(FactorResult(
-        16, "OI Strike Shifting Velocity", "Open Interest", 4.0, f16_score, f16_score * 4.0,
-        f"{f16_score * 100:+.0f} idx", "Strike Migration",
+        16, "Option Chain 4Q Buildup & Shift", "Open Interest", 5.5, f16_score, f16_score * 5.5,
+        f"{f16_score * 100:+.0f} idx (4Q {oc_quad_score * 100:+.0f})", "ΔOI × ΔLTP Flow",
         _status_from_score(f16_score),
-        "Put writers stepping UP strikes — bullish floor shift." if f16_score > 0.25
-        else "Call writers stepping DOWN strikes — bearish ceiling shift." if f16_score < -0.25
-        else "Active writing strikes stationary.",
+        "Put writing + Call short-covering dominating near-ATM chain." if f16_score > 0.25
+        else "Call writing + Put unwinding dominating near-ATM chain." if f16_score < -0.25
+        else "Mixed / two-sided option chain buildup.",
     ))
 
     # =========================================================================
-    # PILLAR 3: CALL/PUT OPTION PRICING, VOL, GREEKS & TIMING (7 Factors — 24.0%)
+    # PILLAR 3: CALL/PUT OPTION PRICING, VOL, GREEKS & TIMING (10 Factors)
     # =========================================================================
 
     atm_row = min(chain, key=lambda r: abs(r.strike - atm_strike))
@@ -1064,8 +1125,84 @@ def evaluate_scanner(
     vix = snapshot.india_vix
     vix_chg = snapshot.india_vix_chg_pct
     spot_dir = 1.0 if spot >= vwap_now else -1.0
+    atr_now = max(atrs[-1], 15.0)
+    t_years = max(snapshot.dte_days, 0.15) / 365.0
+    atm_iv = (atm_row.ce_iv + atm_row.pe_iv) / 2.0
 
-    # 17. India VIX Regime & Price-VIX Divergence (3.5%)
+    # Pre-compute pure option-chain directional factors (#20, #22, #31) so regime/vol multipliers
+    # anchor to REAL Option Chain flow instead of double-counting Spot VWAP 6 times!
+    # 20. Multi-Strike CE vs PE Premium Momentum & Depth (4.0% base)
+    itm_ce_row = min(chain, key=lambda r: abs(r.strike - (atm_strike - NIFTY_STRIKE_STEP)))
+    itm_pe_row = min(chain, key=lambda r: abs(r.strike - (atm_strike + NIFTY_STRIKE_STEP)))
+    ce_ret = 0.65 * ((atm_row.ce_ltp - atm_row.ce_prev_ltp) / max(atm_row.ce_prev_ltp, 1.0)) + 0.35 * (
+        (itm_ce_row.ce_ltp - itm_ce_row.ce_prev_ltp) / max(itm_ce_row.ce_prev_ltp, 1.0)
+    )
+    pe_ret = 0.65 * ((atm_row.pe_ltp - atm_row.pe_prev_ltp) / max(atm_row.pe_prev_ltp, 1.0)) + 0.35 * (
+        (itm_pe_row.pe_ltp - itm_pe_row.pe_prev_ltp) / max(itm_pe_row.pe_prev_ltp, 1.0)
+    )
+    ce_obi = (atm_row.ce_bid_qty - atm_row.ce_ask_qty) / max(atm_row.ce_bid_qty + atm_row.ce_ask_qty, 1)
+    pe_obi = (atm_row.pe_bid_qty - atm_row.pe_ask_qty) / max(atm_row.pe_bid_qty + atm_row.pe_ask_qty, 1)
+    prem_mom = clamp((ce_ret - pe_ret) * 4.2)
+    obi_adj = clamp((ce_obi - pe_obi) * 0.25)
+    # Depth imbalance confirms momentum but never flips sign against a strong CE/PE premium move
+    f20_score = clamp(prem_mom + (obi_adj if (prem_mom * obi_adj >= 0 or abs(prem_mom) < 0.25) else 0.0))
+
+    # 31. Synthetic Futures Basis & Put-Call Parity Arbitrage (3.5% base)
+    synthetic_spot = atm_strike + atm_row.ce_ltp - atm_row.pe_ltp
+    synthetic_basis = round(synthetic_spot - spot, 1)
+    fair_carry = spot * (math.exp(RISK_FREE_RATE * t_years) - 1.0)
+    excess_synth = synthetic_basis - fair_carry
+    parity_arb_spread = round(synthetic_spot - snapshot.futures_price, 1)
+    f31_score = clamp((excess_synth / 22.0) * 0.60 + (parity_arb_spread / 18.0) * 0.40)
+
+    # 22. Delta-Adjusted Option Alpha & IV-Crush Trap Detector (4.5% base)
+    straddle_chg_pct = ((atm_straddle - snapshot.straddle_vwap) / max(snapshot.straddle_vwap, 1.0)) * 100.0
+    ce_actual_chg = atm_row.ce_ltp - atm_row.ce_prev_ltp
+    pe_actual_chg = atm_row.pe_ltp - atm_row.pe_prev_ltp
+    spot_ref_move = spot - snapshot.prev_close
+    ce_expected = atm_row.ce_delta * spot_ref_move * 0.35
+    pe_expected = atm_row.pe_delta * spot_ref_move * 0.35
+    ce_alpha = ce_actual_chg - ce_expected
+    pe_alpha = pe_actual_chg - pe_expected
+    both_bleeding = (ce_actual_chg < -4.0 and pe_actual_chg < -4.0 and straddle_chg_pct < -3.0)
+    iv_crush_trap = both_bleeding or (spot_dir > 0 and ce_actual_chg < -4.0 and straddle_chg_pct < -3.0) or (
+        spot_dir < 0 and pe_actual_chg < -4.0 and straddle_chg_pct < -3.0
+    )
+    if iv_crush_trap:
+        f22_score = 0.0
+        f22_note = "IV-CRUSH TRAP! Option premiums bleeding despite spot move — avoid naked buying."
+    else:
+        f22_score = clamp((ce_alpha - pe_alpha) / max(atm_straddle * 0.12, 12.0))
+        f22_note = (
+            f"Positive CE premium alpha ({ce_alpha:+.1f}₹) — genuine Call buying demand."
+            if f22_score > 0.2
+            else f"Positive PE premium alpha ({pe_alpha:+.1f}₹) — genuine Put buying demand."
+            if f22_score < -0.2
+            else "Option premiums tracking fair Black-Scholes Delta."
+        )
+
+    # Pure Option-Chain Directional Consensus (drives Options & Vol regime/convexity polarity!)
+    oc_flow_bias = (
+        0.20 * f11_score
+        + 0.24 * f12_score
+        + 0.14 * f13_score
+        + 0.18 * f16_score
+        + 0.12 * f20_score
+        + 0.06 * f22_score
+        + 0.06 * f31_score
+    )
+    if not use_v4:
+        opt_eff_dir = spot_dir
+    elif abs(oc_flow_bias) < 0.12:
+        opt_eff_dir = 0.0
+    elif oc_flow_bias * spot_dir > 0:
+        opt_eff_dir = 1.0 if oc_flow_bias > 0 else -1.0
+    elif abs(oc_flow_bias) >= 0.35:
+        opt_eff_dir = 0.45 if oc_flow_bias > 0 else -0.45
+    else:
+        opt_eff_dir = 0.0
+
+    # 17. India VIX Regime & Price-VIX Divergence (3.0% base)
     if day_chg > 0 and vix_chg <= 0.5:
         f17_score, f17_note = 0.70, "Spot rising with stable/cooling VIX — durable bull trend."
     elif day_chg < 0 and vix_chg > 2.5:
@@ -1077,12 +1214,12 @@ def evaluate_scanner(
     else:
         f17_score, f17_note = clamp(-vix_chg / 5.0), f"India VIX at {vix:.2f} ({vix_chg:+.2f}%)."
     factors.append(FactorResult(
-        17, "India VIX & Divergence", "Options & Vol", 3.5, f17_score, f17_score * 3.5,
+        17, "India VIX & Divergence", "Options & Vol", 3.0, f17_score, f17_score * 3.0,
         f"VIX {vix:.2f} ({vix_chg:+.2f}%)", "Normal 12–18",
         _status_from_score(f17_score), f17_note,
     ))
 
-    # 18. 25Δ IV Skew & IV Percentile (3.5%)
+    # 18. 25Δ IV Skew & IV Percentile (3.5% base)
     otm_pe = next((r for r in chain if r.strike == atm_strike - 150), chain[0])
     otm_ce = next((r for r in chain if r.strike == atm_strike + 150), chain[-1])
     iv_skew = otm_pe.pe_iv - otm_ce.ce_iv
@@ -1099,16 +1236,19 @@ def evaluate_scanner(
         _status_from_score(f18_score), f18_note,
     ))
 
-    # 19. ATM Straddle Expansion / Theta Crush (3.5%)
-    straddle_chg_pct = ((atm_straddle - snapshot.straddle_vwap) / max(snapshot.straddle_vwap, 1.0)) * 100.0
+    # 19. ATM Straddle Expansion / Theta Crush (3.5% base — polarity anchored to Option Chain consensus)
     if straddle_chg_pct > 2.5:
-        f19_score = clamp(spot_dir * min(1.0, straddle_chg_pct / 6.0))
-        f19_note = f"Straddle expanding ({straddle_chg_pct:+.1f}% vs VWAP) — breakout confirms option buying."
+        f19_score = clamp(opt_eff_dir * min(1.0, straddle_chg_pct / 6.0))
+        f19_note = (
+            f"Straddle expanding ({straddle_chg_pct:+.1f}% vs VWAP) — confirms option-chain breakout."
+            if abs(opt_eff_dir) > 0
+            else f"Straddle expanding ({straddle_chg_pct:+.1f}%), awaiting Spot/Option-Chain alignment."
+        )
     elif straddle_chg_pct < -4.0:
         f19_score = 0.0
         f19_note = f"Straddle melting ({straddle_chg_pct:+.1f}%) — option sellers pinning range."
     else:
-        f19_score = clamp(spot_dir * 0.25)
+        f19_score = clamp(opt_eff_dir * 0.25)
         f19_note = f"ATM Straddle ₹{atm_straddle:.1f} vs VWAP ₹{snapshot.straddle_vwap:.1f}."
     factors.append(FactorResult(
         19, "ATM Straddle Expansion/Decay", "Options & Vol", 3.5, f19_score, f19_score * 3.5,
@@ -1116,83 +1256,56 @@ def evaluate_scanner(
         _status_from_score(f19_score), f19_note,
     ))
 
-    # 20. CE vs PE Premium Momentum & Bid-Ask Orderbook (3.0%)
-    ce_ret = (atm_row.ce_ltp - atm_row.ce_prev_ltp) / max(atm_row.ce_prev_ltp, 1.0)
-    pe_ret = (atm_row.pe_ltp - atm_row.pe_prev_ltp) / max(atm_row.pe_prev_ltp, 1.0)
-    ce_obi = (atm_row.ce_bid_qty - atm_row.ce_ask_qty) / max(atm_row.ce_bid_qty + atm_row.ce_ask_qty, 1)
-    pe_obi = (atm_row.pe_bid_qty - atm_row.pe_ask_qty) / max(atm_row.pe_bid_qty + atm_row.pe_ask_qty, 1)
-    f20_score = clamp((ce_ret - pe_ret) * 2.2 + (ce_obi - pe_obi) * 0.45)
     factors.append(FactorResult(
-        20, "CE vs PE Premium & Depth", "Options & Vol", 3.0, f20_score, f20_score * 3.0,
-        f"CE {ce_ret * 100:+.1f}% | PE {pe_ret * 100:+.1f}%", "LTP & Depth",
+        20, "CE vs PE Premium & Depth", "Options & Vol", 4.0, f20_score, f20_score * 4.0,
+        f"CE {ce_ret * 100:+.1f}% | PE {pe_ret * 100:+.1f}%", "ATM+ITM LTP",
         _status_from_score(f20_score),
-        "ATM Call expanding faster with stronger bid absorption." if f20_score > 0.2
-        else "ATM Put surging on aggressive bid demand." if f20_score < -0.2
+        "Call premiums outperforming Puts with bid absorption." if f20_score > 0.2
+        else "Put premiums surging over Calls on aggressive demand." if f20_score < -0.2
         else "Symmetric option premium action.",
     ))
 
-    # 21. Net Dealer Gamma Exposure (GEX) & Theta Filter (3.0%)
+    # 21. Net Dealer Gamma Exposure (GEX) & Theta Filter (3.0% base)
     net_gex_raw = sum((r.ce_oi * r.ce_gamma - r.pe_oi * r.pe_gamma) for r in chain) * spot * spot * 0.01
     net_gex_cr = net_gex_raw / 1e7
     if net_gex_cr < -120:
-        f21_score, f21_note = clamp(spot_dir * 0.85), f"Negative GEX (₹{net_gex_cr:,.0f} Cr): Dealer hedging amplifies trend."
+        f21_score, f21_note = clamp(opt_eff_dir * 0.85), f"Negative GEX (₹{net_gex_cr:,.0f} Cr): Dealer hedging amplifies trend."
     elif net_gex_cr > 150:
-        f21_score, f21_note = clamp(spot_dir * 0.15), f"Positive GEX (+₹{net_gex_cr:,.0f} Cr): Dealer pinning dampens move."
+        f21_score, f21_note = 0.0, f"Positive GEX (+₹{net_gex_cr:,.0f} Cr): Dealer pinning suppresses breakouts."
     else:
-        f21_score, f21_note = clamp(spot_dir * 0.45), f"Neutral GEX (₹{net_gex_cr:+,.0f} Cr); ATM Θ ₹{atm_row.ce_theta:.1f}/d."
+        f21_score, f21_note = clamp(opt_eff_dir * 0.45), f"Neutral GEX (₹{net_gex_cr:+,.0f} Cr); ATM Θ ₹{atm_row.ce_theta:.1f}/d."
     factors.append(FactorResult(
         21, "Net Gamma Exposure (GEX)", "Options & Vol", 3.0, f21_score, f21_score * 3.0,
         f"₹{net_gex_cr:+,.0f} Cr | Θ {atm_row.ce_theta:.1f}", "Neg GEX = Expansion",
         _status_from_score(f21_score), f21_note,
     ))
 
-    # 22. NEW — Delta-Adjusted Option Premium Alpha & IV-Crush Trap Detector (4.0%)
-    # Compare actual CE/PE premium change vs Delta-expected change from spot move
-    ce_actual_chg = atm_row.ce_ltp - atm_row.ce_prev_ltp
-    pe_actual_chg = atm_row.pe_ltp - atm_row.pe_prev_ltp
-    spot_ref_move = spot - snapshot.prev_close
-    ce_expected = atm_row.ce_delta * spot_ref_move * 0.35  # intraday partial reference
-    pe_expected = atm_row.pe_delta * spot_ref_move * 0.35
-    ce_alpha = ce_actual_chg - ce_expected
-    pe_alpha = pe_actual_chg - pe_expected
-    # Trap occurs if spot is moving directionally but the matching option is losing premium (IV crush!)
-    iv_crush_trap = (spot_dir > 0 and ce_actual_chg < -4.0 and straddle_chg_pct < -3.0) or (
-        spot_dir < 0 and pe_actual_chg < -4.0 and straddle_chg_pct < -3.0
-    )
-    if iv_crush_trap:
-        f22_score = 0.0
-        f22_note = "IV-CRUSH TRAP! Matching option bleeding despite spot move — avoid naked buying."
-    else:
-        f22_score = clamp((ce_alpha - pe_alpha) / max(atm_straddle * 0.12, 12.0))
-        f22_note = (
-            f"Positive CE premium alpha ({ce_alpha:+.1f}₹) — genuine Call buying demand."
-            if f22_score > 0.2
-            else f"Positive PE premium alpha ({pe_alpha:+.1f}₹) — genuine Put buying demand."
-            if f22_score < -0.2
-            else "Option premiums tracking fair Black-Scholes Delta."
-        )
     factors.append(FactorResult(
-        22, "Option Alpha & IV-Crush Trap", "Options & Vol", 4.0, f22_score, f22_score * 4.0,
+        22, "Option Alpha & IV-Crush Trap", "Options & Vol", 4.5, f22_score, f22_score * 4.5,
         "TRAP ALERT" if iv_crush_trap else f"CE {ce_alpha:+.1f} / PE {pe_alpha:+.1f}", "No IV Crush",
         _status_from_score(f22_score), f22_note,
     ))
 
-    # 23. NEW — Option Premium VWAP & NSE Session Timing Regime (3.5%)
+    # 23. Option Premium VWAP & NSE Session Timing Regime (3.5% base)
     last_ts = candles[-1].timestamp if candles else "10:15"
     session_regime, session_penalty, session_cutoff = classify_nse_session(last_ts)
-    # Option VWAP proxy: active option leg outperforming its prior close / VWAP baseline
-    active_opt_above_vwap = (spot_dir > 0 and atm_row.ce_ltp >= atm_row.ce_prev_ltp * 0.985) or (
-        spot_dir < 0 and atm_row.pe_ltp >= atm_row.pe_prev_ltp * 0.985
-    )
+    opt_vwap_dir = opt_eff_dir if abs(opt_eff_dir) > 0 else (1.0 if oc_flow_bias >= 0 else -1.0)
+    ce_above_vwap = atm_row.ce_ltp >= atm_row.ce_prev_ltp * 0.985
+    pe_above_vwap = atm_row.pe_ltp >= atm_row.pe_prev_ltp * 0.985
+    active_opt_above_vwap = ce_above_vwap if opt_vwap_dir > 0 else pe_above_vwap
     if session_cutoff:
         f23_score = 0.0
         f23_note = f"{last_ts} IST CLOSING CUTOFF — avoid fresh intraday option entries."
-    elif not active_opt_above_vwap:
+    elif not active_opt_above_vwap or abs(opt_eff_dir) == 0:
         f23_score = 0.0
-        f23_note = f"Active option below Option VWAP ({session_regime}); wait for premium reclaim."
+        f23_note = (
+            f"Active option below Option VWAP ({session_regime}); wait for premium reclaim."
+            if not active_opt_above_vwap
+            else f"Spot vs Option-Chain divergence in {session_regime.replace('_', ' ').title()}; wait for alignment."
+        )
     else:
         sess_mult = 0.55 if session_regime in ("MIDDAY_THETA_TRAP", "OPEN_VOLATILITY") else 0.90
-        f23_score = clamp(spot_dir * sess_mult)
+        f23_score = clamp(opt_eff_dir * sess_mult)
         f23_note = f"Active option > Option VWAP in {session_regime.replace('_', ' ').title()} ({last_ts} IST)."
     factors.append(FactorResult(
         23, "Option VWAP & NSE Session", "Options & Vol", 3.5, f23_score, f23_score * 3.5,
@@ -1202,7 +1315,7 @@ def evaluate_scanner(
     ))
 
     # =========================================================================
-    # PILLAR 4: FUNDAMENTAL, INSTITUTIONAL FLOW & MACRO BREADTH (5 Factors — 16.0%)
+    # PILLAR 4: FUNDAMENTAL, INSTITUTIONAL FLOW & MACRO BREADTH (5 Factors)
     # =========================================================================
 
     # 24. FII / DII Cash & FII Index Futures Long-Short % (4.5%)
@@ -1269,22 +1382,18 @@ def evaluate_scanner(
     # v4.0 QUANTITATIVE VOLATILITY, GEX FLIP & MICROSTRUCTURE FACTORS (#29-#32)
     # =========================================================================
 
-    atr_now = max(atrs[-1], 15.0)
-    t_years = max(snapshot.dte_days, 0.15) / 365.0
-    atm_iv = (atm_row.ce_iv + atm_row.pe_iv) / 2.0
-
     # 29. IV vs Realized Volatility (VRP Edge & Squeeze Expansion) (3.0% base)
     realized_vol = compute_realized_volatility(candles, snapshot.timeframe_min)
     vrp_spread = round(atm_iv - realized_vol, 2)
     vol_squeeze_breakout = (vix < 17.0) and (vrp_spread > 2.0) and (straddle_chg_pct >= 0.5)
     if vrp_spread <= -1.0:
-        f29_score = clamp(spot_dir * 0.90)
+        f29_score = clamp(opt_eff_dir * 0.90)
         f29_note = f"Cheap IV ({atm_iv:.1f}% < RV {realized_vol:.1f}%): strong buyer convexity edge."
     elif vol_squeeze_breakout:
-        f29_score = clamp(spot_dir * 0.70)
+        f29_score = clamp(opt_eff_dir * 0.70)
         f29_note = f"Vol-Compression Breakout (VIX {vix:.1f}%, RV {realized_vol:.1f}% expanding): prime Gamma launch."
     elif vrp_spread <= 4.5 and vix < 18.0:
-        f29_score = clamp(spot_dir * 0.45)
+        f29_score = clamp(opt_eff_dir * 0.45)
         f29_note = f"Fair VRP ({vrp_spread:+.1f}%): IV aligned with intraday realized volatility."
     else:
         f29_score = 0.0
@@ -1308,14 +1417,14 @@ def evaluate_scanner(
     if chasing_exhausted:
         f30_score = clamp(-spot_dir * 0.35)
         f30_note = f"Range {range_exhaustion_pct:.0f}% of ±{expected_move_pts:.0f}pt expected move consumed — late-chase exhaustion risk."
-    elif gex_flip_dist < -25 and spot_dir < 0:
+    elif gex_flip_dist < -25 and opt_eff_dir < 0:
         f30_score = -0.85
         f30_note = f"Below Zero-Gamma Flip ({gamma_flip_strike:,}) with {100.0 - range_exhaustion_pct:.0f}% room — dealer hedging accelerates downside."
-    elif gex_flip_dist > 25 and spot_dir > 0 and range_exhaustion_pct < 78.0:
+    elif gex_flip_dist > 25 and opt_eff_dir > 0 and range_exhaustion_pct < 78.0:
         f30_score = 0.75
         f30_note = f"Above Gamma Flip ({gamma_flip_strike:,}) with {range_exhaustion_pct:.0f}% range used — clean trend runway."
     else:
-        f30_score = clamp(spot_dir * (0.45 if range_exhaustion_pct < 75.0 else 0.15))
+        f30_score = clamp(opt_eff_dir * (0.45 if range_exhaustion_pct < 75.0 else 0.15))
         f30_note = f"Gamma Flip {gamma_flip_strike:,} ({gex_flip_dist:+.0f}pts) | Range used {range_exhaustion_pct:.0f}%."
     factors.append(FactorResult(
         30, "Gamma Flip & Range Exhaustion", "Options & Vol", 3.0, f30_score, f30_score * 3.0,
@@ -1323,15 +1432,8 @@ def evaluate_scanner(
         _status_from_score(f30_score), f30_note,
     ))
 
-    # 31. Synthetic Futures Basis & Put-Call Parity Arbitrage (3.0% base)
-    synthetic_spot = atm_strike + atm_row.ce_ltp - atm_row.pe_ltp
-    synthetic_basis = round(synthetic_spot - spot, 1)
-    fair_carry = spot * (math.exp(RISK_FREE_RATE * t_years) - 1.0)
-    excess_synth = synthetic_basis - fair_carry
-    parity_arb_spread = round(synthetic_spot - snapshot.futures_price, 1)
-    f31_score = clamp((excess_synth / 22.0) * 0.60 + (parity_arb_spread / 18.0) * 0.40)
     factors.append(FactorResult(
-        31, "Synthetic Futures & Parity Arb", "Open Interest", 3.0, f31_score, f31_score * 3.0,
+        31, "Synthetic Futures & Parity Arb", "Open Interest", 3.5, f31_score, f31_score * 3.5,
         f"Syn {synthetic_basis:+.1f} | Arb {parity_arb_spread:+.1f}", "K+CE−PE vs Fut",
         _status_from_score(f31_score),
         "Option synthetic trading rich to spot/futures — institutional Call demand." if f31_score > 0.2
@@ -1340,12 +1442,13 @@ def evaluate_scanner(
     ))
 
     # 32. Gamma-Theta Convexity Efficiency & 1-Hour Breakeven Velocity (3.0% base)
-    active_ltp = atm_row.ce_ltp if spot_dir >= 0 else atm_row.pe_ltp
-    active_delta = atm_row.ce_delta if spot_dir >= 0 else atm_row.pe_delta
-    active_gamma = atm_row.ce_gamma if spot_dir >= 0 else atm_row.pe_gamma
-    active_theta = atm_row.ce_theta if spot_dir >= 0 else atm_row.pe_theta
-    active_bid = atm_row.ce_bid_qty if spot_dir >= 0 else atm_row.pe_bid_qty
-    active_ask = atm_row.ce_ask_qty if spot_dir >= 0 else atm_row.pe_ask_qty
+    conv_side_bull = opt_vwap_dir >= 0
+    active_ltp = atm_row.ce_ltp if conv_side_bull else atm_row.pe_ltp
+    active_delta = atm_row.ce_delta if conv_side_bull else atm_row.pe_delta
+    active_gamma = atm_row.ce_gamma if conv_side_bull else atm_row.pe_gamma
+    active_theta = atm_row.ce_theta if conv_side_bull else atm_row.pe_theta
+    active_bid = atm_row.ce_bid_qty if conv_side_bull else atm_row.pe_bid_qty
+    active_ask = atm_row.ce_ask_qty if conv_side_bull else atm_row.pe_ask_qty
     conv_stats = score_strike_efficiency(
         active_ltp, active_delta, active_gamma, active_theta,
         active_bid, active_ask, atr_now, snapshot.dte_days, "ATM",
@@ -1353,13 +1456,13 @@ def evaluate_scanner(
     convexity_ratio = conv_stats["convexity_ratio"]
     breakeven_1h_pts = conv_stats["breakeven_1h_pts"]
     if convexity_ratio >= 2.6:
-        f32_score = clamp(spot_dir * 0.85)
+        f32_score = clamp(opt_eff_dir * 0.85)
         f32_note = f"Strong Γ/Θ convexity ({convexity_ratio:.2f}x); only {breakeven_1h_pts:.1f}pt/h needed to beat Theta."
     elif convexity_ratio < 1.25:
         f32_score = 0.0
         f32_note = f"Poor convexity ({convexity_ratio:.2f}x): Theta demands {breakeven_1h_pts:.1f}pt/h — sellers favored."
     else:
-        f32_score = clamp(spot_dir * 0.40)
+        f32_score = clamp(opt_eff_dir * 0.40)
         f32_note = f"Balanced convexity ({convexity_ratio:.2f}x) | 1h Breakeven {breakeven_1h_pts:.1f} pts."
     factors.append(FactorResult(
         32, "Gamma-Theta Convexity & 1h BE", "Options & Vol", 3.0, f32_score, f32_score * 3.0,
@@ -1411,7 +1514,7 @@ def evaluate_scanner(
         active_factors[0].weighted_points = round(active_factors[0].score * active_factors[0].weight, 4)
 
     # =========================================================================
-    # COMPOSITE SCORING & 9-GATE INSTITUTIONAL CONFLUENCE FILTER (v4.0)
+    # COMPOSITE SCORING & OPTION-CHAIN-FIRST 9-GATE CONFLUENCE FILTER
     # =========================================================================
 
     total_weight = sum(f.weight for f in active_factors)  # 100.0
@@ -1432,17 +1535,29 @@ def evaluate_scanner(
     opt_sc = pillar_scores["Options & Vol"]
     fund_sc = pillar_scores["Fundamental"]
 
+    oi_wt = target_pillar_weights["Open Interest"]
+    opt_wt = target_pillar_weights["Options & Vol"]
+    oc_pillar_sc = (oi_sc * oi_wt + opt_sc * opt_wt) / max(oi_wt + opt_wt, 1.0)
+
     bull_pillars = sum(1 for s in (tech_sc, oi_sc, opt_sc, fund_sc) if s >= 12.0)
     bear_pillars = sum(1 for s in (tech_sc, oi_sc, opt_sc, fund_sc) if s <= -12.0)
 
     trend_ok = adx >= 18.0 or abs(f13_score) >= 0.9
     straddle_not_dead = straddle_chg_pct > -5.0
-    no_tech_oi_conflict = not ((tech_sc > 25 and oi_sc < -25) or (tech_sc < -25 and oi_sc > 25))
+    no_tech_oi_conflict = (
+        not ((tech_sc > 15.0 and oi_sc < -10.0) or (tech_sc < -15.0 and oi_sc > 10.0))
+        if use_v4
+        else not ((tech_sc > 25.0 and oi_sc < -25.0) or (tech_sc < -25.0 and oi_sc > 25.0))
+    )
     htf_bull_ok = htf_bias != "BEARISH"
     htf_bear_ok = htf_bias != "BULLISH"
     htf_aligned = htf_bull_ok if composite >= 0 else htf_bear_ok
     session_ok = not session_cutoff
-    alpha_ok = (not iv_crush_trap) and active_opt_above_vwap
+    # Option-Chain Directional Confirmation (Mandatory on v4 for BOTH Strong and Moderate signals!)
+    oc_bull_ok = (oi_sc >= 12.0) and (oc_pillar_sc >= 14.0) and ce_above_vwap
+    oc_bear_ok = (oi_sc <= -12.0) and (oc_pillar_sc <= -14.0) and pe_above_vwap
+    oc_aligned = oc_bull_ok if composite >= 0 else oc_bear_ok
+    alpha_ok = (not iv_crush_trap) and (ce_above_vwap if composite >= 0 else pe_above_vwap)
     range_not_exhausted = not chasing_exhausted
     vol_edge_ok = (vrp_spread <= 7.0) and (convexity_ratio >= 1.15)
     min_strong_factors = 18 if use_v4 else (16 if ver == "v3" else 13)
@@ -1453,8 +1568,9 @@ def evaluate_scanner(
     mod_thresh = 21.0 + (session_penalty * 0.7 if use_v3_plus else 0.0) + (exhaust_pen * 0.6)
 
     gates = {
+        "Option Chain Priority Confirmation (OI + CE/PE)": oc_aligned,
+        "Tech + Option Chain Alignment (No Divergence)": no_tech_oi_conflict,
         "Trend Strength (ADX >= 18 or Squeeze)": trend_ok,
-        "Tech + OI Pillar Alignment": no_tech_oi_conflict,
         "HTF (15m) Trend Alignment": htf_aligned,
         f"NSE Session Window ({session_regime.replace('_', ' ')})": session_ok,
         "Straddle Expansion (No Dead Chop)": straddle_not_dead,
@@ -1465,7 +1581,6 @@ def evaluate_scanner(
             else (bear_pillars >= 3 and bearish_count >= min_strong_factors)
         ),
         "Range Not Exhausted (< 96% Exp. Move)": range_not_exhausted,
-        "Vol & Convexity Edge (VRP / Γ-Θ)": vol_edge_ok,
     }
 
     extreme_exhaustion_block = use_v4 and chasing_exhausted and range_exhaustion_pct >= 115.0
@@ -1474,8 +1589,9 @@ def evaluate_scanner(
         signal: SignalType = "NEUTRAL"
     elif (
         composite >= strong_thresh
-        and tech_sc >= 20.0
-        and oi_sc >= 15.0
+        and tech_sc >= 18.0
+        and oi_sc >= (22.0 if use_v4 else 15.0)
+        and (oc_bull_ok or not use_v4)
         and bull_pillars >= 3
         and trend_ok
         and bullish_count >= min_strong_factors
@@ -1488,14 +1604,17 @@ def evaluate_scanner(
         composite >= mod_thresh
         and no_tech_oi_conflict
         and straddle_not_dead
+        and (trend_ok or not use_v4)
+        and (oc_bull_ok or not use_v4)
         and (not iv_crush_trap or not use_v3_plus)
         and not extreme_exhaustion_block
     ):
         signal = "BUY"
     elif (
         composite <= -strong_thresh
-        and tech_sc <= -20.0
-        and oi_sc <= -15.0
+        and tech_sc <= -18.0
+        and oi_sc <= (-22.0 if use_v4 else -15.0)
+        and (oc_bear_ok or not use_v4)
         and bear_pillars >= 3
         and trend_ok
         and bearish_count >= min_strong_factors
@@ -1508,6 +1627,8 @@ def evaluate_scanner(
         composite <= -mod_thresh
         and no_tech_oi_conflict
         and straddle_not_dead
+        and (trend_ok or not use_v4)
+        and (oc_bear_ok or not use_v4)
         and (not iv_crush_trap or not use_v3_plus)
         and not extreme_exhaustion_block
     ):
