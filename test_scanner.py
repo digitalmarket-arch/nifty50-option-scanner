@@ -1246,6 +1246,30 @@ class TestFullStackAppServerV4(unittest.TestCase):
         self.assertIsNot(prev_chain, engine.option_chain)
         self.assertLessEqual(len(engine._chain_hist), 12)
 
+    def test_atm_ce_pe_live_twin_charts_wired_in_all_frontends(self) -> None:
+        from pathlib import Path
+
+        root = Path(__file__).resolve().parent
+        docs = (root / "docs" / "index.html").read_text(encoding="utf-8")
+        standalone = (root / "nifty50_option_scanner.html").read_text(encoding="utf-8")
+        self.assertEqual(docs, standalone)  # GitHub Pages and standalone single-file build must stay identical
+        web_html = (root / "web" / "index.html").read_text(encoding="utf-8")
+        web_app = (root / "web" / "src" / "app.js").read_text(encoding="utf-8")
+        web_chart = (root / "web" / "src" / "chart.js").read_text(encoding="utf-8")
+        for html in (docs, web_html):
+            for token in ('id="atmTwinPanel"', 'id="atmCeChart"', 'id="atmPeChart"', 'id="atmCeHdr"', 'id="atmPeHdr"',
+                          'id="atmStraddle"', 'id="btnTwinZoomIn"', 'id="btnTwinZoomOut"', 'id="chkTwinLevels"'):
+                self.assertIn(token, html)
+        # Pages build: twins always pinned to live edge, synced crosshair, 1-click paper buy, keyboard + tape navigation
+        for token in ("function drawAtmTwin(", "function renderAtmTwinHeaders(", "function syncHoverToBar(", "function openPaperLeg(",
+                      "data-twin-buy", "data-twin-open", "data-sig-time", "'arrowleft'", "drawAtmTwins(); updateToolUi();"):
+            self.assertIn(token, docs)
+        # Full-stack build
+        self.assertIn("export function drawAtmTwinChart(", web_chart)
+        self.assertIn("export function getTwinViewport(", web_chart)
+        for token in ("renderAtmTwinHeaders(data)", "drawAtmTwins();", "openPaperTrade(lots, optType, 'atm')", "'arrowleft'"):
+            self.assertIn(token, web_app)
+
 
 if __name__ == "__main__":
     unittest.main()

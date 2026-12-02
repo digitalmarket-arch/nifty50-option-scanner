@@ -1245,3 +1245,169 @@ export function drawBacktestEquityChart(canvas, bt) {
   drawCurve(c3, c4 ? col.warn : col.bull, 1.9, false);
   if (c4) drawCurve(c4, col.bull, 2.7, false);
 }
+
+/* ===========================================================================
+ * ATM CALL vs ATM PUT · ALWAYS-LIVE TWIN PREMIUM CHARTS
+ * Always pinned to the live edge (independent of main-chart pan); crosshair synced via ui.hoverIdx.
+ * =========================================================================== */
+export const TWIN_BARS_MIN = 12;
+export const TWIN_BARS_MAX = 150;
+export const TWIN_BARS_DEFAULT = 42;
+
+export function getTwinViewport(canvas, data, ui, key) {
+  const spec = data && data.option_charts && data.option_charts[key];
+  if (!canvas || !canvas.parentElement || !spec || !spec.candles || !spec.candles.length) return null;
+  const rect = canvas.parentElement.getBoundingClientRect();
+  if (rect.width < 10 || rect.height < 10) return null;
+  const w = Math.max(200, Math.floor(rect.width));
+  const h = Math.max(100, Math.floor(rect.height));
+  const cs = spec.candles;
+  const total = cs.length;
+  const count = Math.min(total, Math.max(TWIN_BARS_MIN, Math.round(ui.twinBars || TWIN_BARS_DEFAULT)));
+  const startIdx = total - count;
+  const endIdx = total;
+  const padL = 6, padR = 64, padT = 22, padB = 20;
+  const plotW = Math.max(60, w - padL - padR);
+  const plotH = Math.max(40, h - padT - padB);
+  const totalSlots = count + 3;
+  let lo = Infinity, hi = -Infinity;
+  for (let i = startIdx; i < endIdx; i++) { lo = Math.min(lo, cs[i].low); hi = Math.max(hi, cs[i].high); }
+  if (ui.twinShowLevels) { lo = Math.min(lo, spec.sl); hi = Math.max(hi, spec.t1); }
+  const padP = Math.max((hi - lo) * 0.1, 1.5);
+  const minP = Math.max(0.05, lo - padP);
+  const maxP = Math.max(minP + 2, hi + padP);
+  const xOfBar = (i) => padL + ((i - startIdx + 0.5) / totalSlots) * plotW;
+  const yOf = (p) => padT + ((maxP - p) / Math.max(maxP - minP, 1e-6)) * plotH;
+  const barFromX = (px) => startIdx + ((px - padL) / Math.max(plotW, 1)) * totalSlots - 0.5;
+  const priceFromY = (py) => maxP - ((py - padT) / Math.max(plotH, 1)) * (maxP - minP);
+  return { key, spec, cs, w, h, padL, padR, padT, padB, plotW, plotH, total, count, startIdx, endIdx, totalSlots, minP, maxP, xOfBar, yOf, barFromX, priceFromY };
+}
+
+export function drawAtmTwinChart(canvas, data, ui, key) {
+  const vp = getTwinViewport(canvas, data, ui, key);
+  if (!vp) return;
+  const { ctx, w, h } = prepCanvas(canvas);
+  const col = readColors();
+  const { spec, cs, startIdx, endIdx, padL, padR, padT, padB, plotW, xOfBar, yOf } = vp;
+  const isCe = spec.option_type === 'CE';
+  const sideClr = isCe ? col.bull : col.bear;
+  const plotBottom = h - padB;
+  const meta = data.bar_meta || [];
+  ctx.clearRect(0, 0, w, h);
+  ctx.fillStyle = col.bg; ctx.fillRect(0, 0, w, h);
+
+  ctx.font = '600 10px ui-monospace, monospace'; ctx.textAlign = 'left'; ctx.lineWidth = 1;
+  for (let g = 0; g <= 4; g++) {
+    const p = vp.minP + ((vp.maxP - vp.minP) * g) / 4;
+    const y = Math.round(yOf(p)) + 0.5;
+    ctx.strokeStyle = col.border; ctx.globalAlpha = 0.45;
+    ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(w - padR, y); ctx.stroke();
+    ctx.globalAlpha = 1; ctx.fillStyle = col.muted; ctx.fillText(`₹${p.toFixed(1)}`, w - padR + 5, y + 3);
+  }
+  ctx.textAlign = 'center'; ctx.fillStyle = col.muted;
+  const tStep = Math.max(1, Math.round(vp.count / 4));
+  for (let i = endIdx - 1; i >= startIdx; i -= tStep) ctx.fillText(cs[i].timestamp, Math.max(padL + 16, Math.min(w - padR - 16, xOfBar(i))), h - 6);
+
+  ctx.save();
+  ctx.beginPath(); ctx.rect(padL, padT, plotW, vp.plotH); ctx.clip();
+  ctx.beginPath();
+  for (let i = startIdx; i < endIdx; i++) {
+    const x = xOfBar(i), y = yOf(cs[i].close);
+    if (i === startIdx) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+  }
+  ctx.lineTo(xOfBar(endIdx - 1), plotBottom); ctx.lineTo(xOfBar(startIdx), plotBottom); ctx.closePath();
+  const grad = ctx.createLinearGradient(0, padT, 0, plotBottom);
+  grad.addColorStop(0, sideClr); grad.addColorStop(1, 'transparent');
+  ctx.globalAlpha = 0.12; ctx.fillStyle = grad; ctx.fill(); ctx.globalAlpha = 1;
+
+  const bw = Math.max(1, (plotW / vp.totalSlots) * 0.62);
+  for (let i = startIdx; i < endIdx; i++) {
+    const c = cs[i], x = xOfBar(i), clr = c.close >= c.open ? col.bull : col.bear;
+    ctx.strokeStyle = clr; ctx.fillStyle = clr;
+    ctx.beginPath(); ctx.moveTo(Math.round(x) + 0.5, yOf(c.high)); ctx.lineTo(Math.round(x) + 0.5, yOf(c.low)); ctx.stroke();
+    const yT = yOf(Math.max(c.open, c.close)), yB = yOf(Math.min(c.open, c.close));
+    ctx.fillRect(x - bw / 2, yT, bw, Math.max(1, yB - yT));
+  }
+
+  if (ui.twinShowLevels) {
+    ctx.setLineDash([4, 3]); ctx.font = '700 10px ui-monospace, monospace'; ctx.textAlign = 'left';
+    for (const [p, clr, lbl] of [[spec.sl, col.bear, 'SL'], [spec.t1, col.bull, 'T1']]) {
+      const y = Math.round(yOf(p)) + 0.5;
+      ctx.strokeStyle = clr; ctx.globalAlpha = 0.85;
+      ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(w - padR, y); ctx.stroke();
+      ctx.globalAlpha = 1; ctx.fillStyle = clr; ctx.fillText(`${lbl} ₹${Number(p).toFixed(1)}`, padL + 4, y - 3);
+    }
+    ctx.setLineDash([]);
+  }
+
+  ctx.font = '700 9px sans-serif'; ctx.textAlign = 'center';
+  for (let i = startIdx; i < endIdx; i++) {
+    const m = meta[i];
+    if (!m || !m.signal) continue;
+    const sBull = m.signal.includes('BUY');
+    const aligned = isCe ? sBull : !sBull;
+    const x = xOfBar(i);
+    if (aligned) {
+      const y = yOf(cs[i].low) + 4;
+      ctx.fillStyle = sideClr; ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x - 5, y + 8); ctx.lineTo(x + 5, y + 8); ctx.closePath(); ctx.fill();
+      ctx.fillText(m.signal.startsWith('STRONG') ? 'S.BUY' : 'BUY', x, Math.min(plotBottom - 2, y + 18));
+    } else {
+      const y = yOf(cs[i].high) - 6;
+      ctx.strokeStyle = col.warn; ctx.lineWidth = 1.6;
+      ctx.beginPath(); ctx.moveTo(x - 4, y - 4); ctx.lineTo(x + 4, y + 4); ctx.moveTo(x + 4, y - 4); ctx.lineTo(x - 4, y + 4); ctx.stroke();
+      ctx.lineWidth = 1; ctx.fillStyle = col.warn; ctx.fillText('EXIT', x, Math.max(padT + 8, y - 7));
+    }
+  }
+  ctx.restore();
+
+  const last = cs[endIdx - 1], ly = yOf(last.close);
+  ctx.save();
+  ctx.setLineDash([3, 3]); ctx.strokeStyle = sideClr;
+  ctx.beginPath(); ctx.moveTo(padL, ly); ctx.lineTo(w - padR, ly); ctx.stroke(); ctx.setLineDash([]);
+  ctx.fillStyle = sideClr; ctx.globalAlpha = 0.25; ctx.beginPath(); ctx.arc(xOfBar(endIdx - 1), ly, 6, 0, Math.PI * 2); ctx.fill();
+  ctx.globalAlpha = 1; ctx.beginPath(); ctx.arc(xOfBar(endIdx - 1), ly, 2.8, 0, Math.PI * 2); ctx.fill();
+  const pillY = Math.max(padT, Math.min(plotBottom - 19, ly - 10));
+  ctx.beginPath(); ctx.roundRect(w - padR + 2, pillY, padR - 4, 19, 3); ctx.fill();
+  ctx.fillStyle = '#ffffff'; ctx.font = '700 11px ui-monospace, monospace'; ctx.textAlign = 'left';
+  ctx.fillText(`₹${last.close.toFixed(1)}`, w - padR + 6, pillY + 13);
+  if (ui.barCountdownText && pillY + 34 <= h) {
+    ctx.fillStyle = col.surface; ctx.strokeStyle = sideClr;
+    ctx.beginPath(); ctx.roundRect(w - padR + 2, pillY + 20, padR - 4, 15, 3); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = col.fg; ctx.font = '600 10px ui-monospace, monospace'; ctx.textAlign = 'center';
+    ctx.fillText(ui.barCountdownText, w - padR / 2, pillY + 31);
+  }
+  ctx.restore();
+
+  const hi = ui.hoverIdx;
+  const hovering = hi >= startIdx && hi < endIdx;
+  if (hovering) {
+    const x = Math.round(xOfBar(hi)) + 0.5;
+    ctx.save();
+    ctx.setLineDash([4, 4]); ctx.strokeStyle = col.muted;
+    ctx.beginPath(); ctx.moveTo(x, padT); ctx.lineTo(x, plotBottom); ctx.stroke();
+    const ownY = ui.twinHoverKey === key && ui.twinHoverY >= padT && ui.twinHoverY <= plotBottom;
+    const cy = ownY ? ui.twinHoverY : yOf(cs[hi].close);
+    const cp = ownY ? vp.priceFromY(ui.twinHoverY) : cs[hi].close;
+    ctx.beginPath(); ctx.moveTo(padL, cy); ctx.lineTo(w - padR, cy); ctx.stroke(); ctx.setLineDash([]);
+    ctx.fillStyle = col.fg; ctx.beginPath(); ctx.roundRect(w - padR + 2, cy - 9, padR - 4, 18, 3); ctx.fill();
+    ctx.fillStyle = col.bg; ctx.font = '700 10px ui-monospace, monospace'; ctx.textAlign = 'left';
+    ctx.fillText(`₹${cp.toFixed(1)}`, w - padR + 6, cy + 4);
+    const tl = cs[hi].timestamp, tw = ctx.measureText(tl).width + 10;
+    ctx.fillStyle = col.fg; ctx.beginPath(); ctx.roundRect(Math.max(padL, Math.min(w - padR - tw, x - tw / 2)), h - padB + 2, tw, 16, 3); ctx.fill();
+    ctx.fillStyle = col.bg; ctx.textAlign = 'center'; ctx.fillText(tl, Math.max(padL + tw / 2, Math.min(w - padR - tw / 2, x)), h - padB + 13);
+    ctx.restore();
+  }
+
+  const li = hovering ? hi : endIdx - 1;
+  const c = cs[li];
+  const pc = li > 0 ? cs[li - 1].close : c.open;
+  const chg = ((c.close - pc) / Math.max(pc, 0.05)) * 100;
+  ctx.save();
+  ctx.font = '600 10px ui-monospace, monospace'; ctx.textAlign = 'left';
+  let lx = padL + 4;
+  const seg = (t, clr) => { ctx.fillStyle = clr; ctx.fillText(t, lx, 14); lx += ctx.measureText(t).width + 6; };
+  seg(`${c.timestamp}${hovering ? '' : ' LIVE'}`, hovering ? col.fg : sideClr);
+  seg(`O ${c.open.toFixed(1)}`, col.muted); seg(`H ${c.high.toFixed(1)}`, col.muted); seg(`L ${c.low.toFixed(1)}`, col.muted);
+  seg(`C ${c.close.toFixed(1)}`, col.fg); seg(`${chg >= 0 ? '+' : ''}${chg.toFixed(1)}%`, chg >= 0 ? col.bull : col.bear);
+  ctx.restore();
+}

@@ -213,6 +213,37 @@
         <div id="subChartWrap" class="canvas-frame canvas-sub">
           <canvas id="subChart"></canvas>
         </div>
+
+        <!-- ATM CALL vs ATM PUT · ALWAYS-LIVE SIDE-BY-SIDE PREMIUM CHARTS -->
+        <div id="atmTwinPanel" class="atm-twin-panel">
+          <div class="atm-twin-bar mono">
+            <div class="controls-group">
+              <span id="atmTwinDot" class="atm-live-dot pulse"></span>
+              <strong class="atm-twin-title">ATM Call vs Put · Always Live</strong>
+              <span id="atmTwinStrike" class="atm-chip muted">ATM --</span>
+            </div>
+            <div class="controls-group">
+              <span class="muted" title="ATM Straddle = CE + PE premium">Straddle <b id="atmStraddle">--</b></span>
+              <span class="muted" title="CE premium minus PE premium">CE−PE <b id="atmSkew">--</b></span>
+              <span class="muted" title="Which side's premium is gaining faster">Momentum <b id="atmMomentum">--</b></span>
+              <label class="muted atm-chk"><input type="checkbox" id="chkTwinLevels" checked> SL/T1</label>
+              <button type="button" id="btnTwinZoomOut" class="btn btn-sm" title="Show more bars (scroll down on chart)">−</button>
+              <span id="atmTwinBarsLbl" class="muted">42 bars</span>
+              <button type="button" id="btnTwinZoomIn" class="btn btn-sm" title="Show fewer bars (scroll up on chart)">+</button>
+            </div>
+          </div>
+          <div id="atmTwinGrid" class="atm-twin-grid">
+            <div id="atmCeCard" class="atm-twin-card">
+              <div id="atmCeHdr" class="atm-twin-hdr mono"></div>
+              <div class="canvas-frame atm-twin-wrap"><canvas id="atmCeChart"></canvas></div>
+            </div>
+            <div id="atmPeCard" class="atm-twin-card">
+              <div id="atmPeHdr" class="atm-twin-hdr mono"></div>
+              <div class="canvas-frame atm-twin-wrap"><canvas id="atmPeChart"></canvas></div>
+            </div>
+          </div>
+          <div class="atm-twin-help mono muted">Hover = synced crosshair across all charts · Scroll/pinch = zoom (pinned to live edge) · Click = open in main chart · Double-click = reset zoom · Keys over chart: ← → pan, ↑ ↓ zoom, End = live</div>
+        </div>
       </section>
 
       <aside class="right-rail" aria-label="Live Confluence Signal and Trade Desk">

@@ -1017,3 +1017,26 @@ tr.atm-row { background: var(--surface-hover); font-weight: 700; }
   align-items: center;
   gap: 4px;
 }
+
+.atm-twin-panel { display: flex; flex-direction: column; gap: 6px; padding-top: 6px; }
+.atm-twin-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; }
+.atm-twin-title { text-transform: uppercase; letter-spacing: 0.05em; }
+.atm-chip { padding: 1px 6px; border: 1px solid var(--border); border-radius: 6px; }
+.atm-chk { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
+.atm-twin-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+@media (max-width: 760px) { .atm-twin-grid { grid-template-columns: 1fr; } }
+.atm-twin-card { border: 1px solid var(--border); border-radius: var(--radius-sm); overflow: hidden; background: var(--surface-2); transition: border-color 140ms ease, box-shadow 140ms ease; }
+.atm-twin-card.selected { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.atm-twin-hdr { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 2px 8px; padding: 5px 8px; font-size: 12px; border-bottom: 1px solid var(--border); }
+.atm-twin-hdr .row { width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 11px; }
+.atm-twin-wrap { height: 205px; border: 0; border-radius: 0; }
+.atm-twin-wrap canvas { cursor: crosshair; }
+.atm-twin-help { font-size: 11px; }
+.twin-btn { padding: 2px 8px; border-radius: 6px; font-size: 11px; font-weight: 700; cursor: pointer; border: 1px solid var(--border); background: var(--surface); color: var(--fg); }
+.twin-btn:hover { border-color: var(--accent); }
+.twin-btn.buy-ce { background: var(--bull-soft); border-color: var(--bull); color: var(--bull); }
+.twin-btn.buy-pe { background: var(--bear-soft); border-color: var(--bear); color: var(--bear); }
+.atm-live-dot { width: 9px; height: 9px; border-radius: 999px; background: var(--bull); display: inline-block; }
+.atm-live-dot.paused { background: var(--warn, #f5a623); }
+@keyframes atmLivePulse { 0% { box-shadow: 0 0 0 0 var(--bull-soft); } 100% { box-shadow: 0 0 0 7px transparent; } }
+.atm-live-dot.pulse { animation: atmLivePulse 1.4s ease-out infinite; }
