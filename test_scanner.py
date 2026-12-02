@@ -965,6 +965,40 @@ class TestFullStackAppServerV4(unittest.TestCase):
             server.shutdown()
             server.server_close()
 
+    def test_github_pages_broker_modal_and_pna_cors(self) -> None:
+        from http.server import ThreadingHTTPServer
+        from pathlib import Path
+        from app_server import FullStackHandler, LiveScannerEngine
+
+        docs_html = (Path(__file__).resolve().parent / "docs" / "index.html").read_text(encoding="utf-8")
+        for token in (
+            'id="btnBrokerCfg"',
+            'id="brokerModal"',
+            'UPSTOX_ACCESS_TOKEN',
+            'FYERS_APP_ID',
+            'FYERS_ACCESS_TOKEN',
+            'KITE_ACCESS_TOKEN',
+            'DHAN_ACCESS_TOKEN',
+            'fetchUpstoxDirect',
+            'fetchFyersDirect',
+        ):
+            self.assertIn(token, docs_html)
+
+        engine = LiveScannerEngine(broker="sim", regime="adaptive")
+        FullStackHandler.engine = engine
+        server = ThreadingHTTPServer(("127.0.0.1", 0), FullStackHandler)
+        port = server.server_address[1]
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            req_opt = urllib.request.Request(f"http://127.0.0.1:{port}/api/control", method="OPTIONS")
+            with urllib.request.urlopen(req_opt, timeout=3) as resp:
+                self.assertEqual(resp.headers.get("Access-Control-Allow-Origin"), "*")
+                self.assertEqual(resp.headers.get("Access-Control-Allow-Private-Network"), "true")
+        finally:
+            engine.stop()
+            server.shutdown()
+            server.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

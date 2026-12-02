@@ -72,6 +72,7 @@
           </div>
         </div>
         <div class="flex flex-wrap items-center gap-1.5">
+          <button id="btnBrokerCfg" class="px-2.5 py-1 rounded-lg text-xs font-semibold bg-[var(--secondary)] text-[var(--secondary-foreground)] border border-[var(--border)] cursor-pointer hover:border-[var(--primary)]" title="Configure Upstox, Fyers, Zerodha, DhanHQ, or NSE Live Feed">Broker: SIM (API)</button>
           <button id="btnPlayPause" class="px-2.5 py-1 rounded-lg text-xs font-semibold bg-[var(--primary)] text-[var(--primary-foreground)] cursor-pointer border-0">Pause Live</button>
           <button id="btnStepBar" class="px-2.5 py-1 rounded-lg text-xs font-semibold bg-[var(--secondary)] text-[var(--secondary-foreground)] border border-[var(--border)] cursor-pointer">+1 Bar</button>
           <select id="selSpeed" class="px-2 py-1 rounded-lg text-xs bg-[var(--background)] text-[var(--foreground)] border border-[var(--border)]">
@@ -318,7 +319,7 @@
           <button data-tab="risk" class="tab-btn px-3 py-1 rounded-lg text-xs font-semibold bg-[var(--secondary)] border border-[var(--border)] cursor-pointer">9-Gate Audit &amp; Lot Sizer</button>
           <button data-tab="backtest" class="tab-btn px-3 py-1 rounded-lg text-xs font-semibold bg-[var(--secondary)] border border-[var(--border)] cursor-pointer">3-Way Backtest (v2 vs v3 vs v4)</button>
         </div>
-        <span class="mono text-xs text-[var(--muted-foreground)] whitespace-nowrap hidden sm:inline">Standalone Live Engine · Zero Server Needed</span>
+        <button id="btnFeedStatusChip" type="button" class="mono text-xs text-[var(--muted-foreground)] hover:text-[var(--foreground)] whitespace-nowrap hidden sm:inline bg-transparent border-0 cursor-pointer" title="Click to configure Upstox, Fyers, Zerodha, or DhanHQ API">SIM · Standalone Engine · Connect Upstox / Fyers API</button>
       </div>
 
       <!-- TAB 1: 32 FACTORS -->
@@ -490,6 +491,115 @@
       </div>
     </section>
   </div>
+
+  <!-- BROKER ADAPTER & CREDENTIALS MODAL (UPSTOX / FYERS / ZERODHA / DHAN / NSE) -->
+  <div id="brokerModal" class="fixed inset-0 z-[1100] bg-black/65 flex items-center justify-center p-3 hidden" role="dialog" aria-modal="true" aria-labelledby="brokerModalTitle">
+    <div class="w-full max-w-xl max-h-[92vh] overflow-y-auto scroll-thin bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 space-y-3 shadow-2xl">
+      <div class="flex items-center justify-between gap-2 border-b border-[var(--border)] pb-2.5">
+        <div>
+          <h2 id="brokerModalTitle" class="text-sm sm:text-base font-bold m-0">Live Indian Broker Feed &amp; API Configuration</h2>
+          <p class="text-xs text-[var(--muted-foreground)] m-0 mt-0.5">Connect Upstox, Fyers, Zerodha Kite, DhanHQ, or NSE Direct — directly or via Scanner Backend Bridge</p>
+        </div>
+        <button id="btnCloseBrokerModal" type="button" class="px-2.5 py-1 rounded-lg text-xs font-semibold bg-[var(--secondary)] text-[var(--secondary-foreground)] border border-[var(--border)] cursor-pointer">Close</button>
+      </div>
+
+      <!-- Quick-Pick Broker Pills -->
+      <div class="space-y-1.5">
+        <div class="text-xs text-[var(--muted-foreground)] font-medium">Quick Select Data Source</div>
+        <div id="brokerQuickPills" class="flex flex-wrap gap-1.5">
+          <button type="button" data-broker-pill="upstox" class="broker-pill px-2.5 py-1 rounded-lg text-xs font-semibold bg-[var(--secondary)] border border-[var(--border)] cursor-pointer">Upstox v2/v3</button>
+          <button type="button" data-broker-pill="fyers" class="broker-pill px-2.5 py-1 rounded-lg text-xs font-semibold bg-[var(--secondary)] border border-[var(--border)] cursor-pointer">Fyers v3</button>
+          <button type="button" data-broker-pill="zerodha" class="broker-pill px-2.5 py-1 rounded-lg text-xs font-semibold bg-[var(--secondary)] border border-[var(--border)] cursor-pointer">Zerodha Kite</button>
+          <button type="button" data-broker-pill="dhan" class="broker-pill px-2.5 py-1 rounded-lg text-xs font-semibold bg-[var(--secondary)] border border-[var(--border)] cursor-pointer">DhanHQ v2</button>
+          <button type="button" data-broker-pill="nse" class="broker-pill px-2.5 py-1 rounded-lg text-xs font-semibold bg-[var(--secondary)] border border-[var(--border)] cursor-pointer">NSE Direct</button>
+          <button type="button" data-broker-pill="sim" class="broker-pill px-2.5 py-1 rounded-lg text-xs font-semibold bg-[var(--secondary)] border border-[var(--border)] cursor-pointer">Simulator (SIM)</button>
+        </div>
+      </div>
+
+      <div class="space-y-1">
+        <label for="selBrokerModal" class="block text-xs font-medium text-[var(--muted-foreground)]">Active Data Source / Broker Adapter</label>
+        <select id="selBrokerModal" class="w-full px-2.5 py-1.5 rounded-lg text-xs bg-[var(--background)] text-[var(--foreground)] border border-[var(--border)]">
+          <option value="sim">Built-In Calibrated Real-Time Simulator (Zero Keys)</option>
+          <option value="upstox">Upstox API v2 / v3 (Option Chain + Quotes + V3 Candles)</option>
+          <option value="fyers">Fyers API v3 (options-chain-v3 + Heavyweights + History)</option>
+          <option value="zerodha">Zerodha Kite Connect v3 (REST + KiteTicker WS)</option>
+          <option value="dhan">DhanHQ v2 (Option Chain + Greeks + DhanFeed WS)</option>
+          <option value="nse">NSE Direct Public Option Chain (No API Key)</option>
+        </select>
+      </div>
+
+      <!-- Dynamic Credential Inputs (Upstox / Fyers / Zerodha / Dhan) -->
+      <div id="brokerCredFields" class="space-y-2.5"></div>
+
+      <!-- Connection Transport Mode (Direct Browser API vs Backend Bridge) -->
+      <div id="brokerTransportWrap" class="p-2.5 rounded-lg border border-[var(--border)] bg-[var(--background)] space-y-2">
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+          <label class="block text-xs space-y-1">
+            <span class="text-[var(--muted-foreground)] font-medium">Connection Mode</span>
+            <select id="selTransportMode" class="w-full px-2 py-1.5 rounded-lg text-xs bg-[var(--card)] text-[var(--foreground)] border border-[var(--border)]">
+              <option value="direct">Direct Browser API (Optional CORS Proxy)</option>
+              <option value="backend">Scanner Backend Bridge (app_server.py)</option>
+            </select>
+          </label>
+          <label class="block text-xs space-y-1">
+            <span class="text-[var(--muted-foreground)] font-medium">Live Refresh Interval</span>
+            <select id="selBrokerPoll" class="w-full px-2 py-1.5 rounded-lg text-xs bg-[var(--card)] text-[var(--foreground)] border border-[var(--border)]">
+              <option value="5000" selected>Every 5 seconds</option>
+              <option value="10000">Every 10 seconds</option>
+              <option value="15000">Every 15 seconds</option>
+              <option value="30000">Every 30 seconds</option>
+            </select>
+          </label>
+        </div>
+
+        <div id="directProxyBox" class="space-y-1">
+          <label for="inCorsProxy" class="block text-xs text-[var(--muted-foreground)]">Optional CORS Proxy Prefix URL <span class="mono">(leave blank for direct call)</span></label>
+          <input id="inCorsProxy" type="url" class="w-full px-2.5 py-1.5 rounded-lg text-xs mono bg-[var(--card)] text-[var(--foreground)] border border-[var(--border)]" placeholder="e.g. https://your-worker.workers.dev/?url=" />
+          <div class="text-[11px] text-[var(--muted-foreground)] leading-relaxed">
+            Calls Upstox / Fyers / Dhan REST APIs directly from your browser. If a broker blocks cross-origin browser requests (CORS), enter your own CORS proxy prefix above or switch to <strong>Scanner Backend Bridge</strong>.
+          </div>
+        </div>
+
+        <div id="backendUrlBox" class="space-y-1.5 hidden">
+          <label for="inBackendUrl" class="block text-xs text-[var(--muted-foreground)]">Scanner Backend URL <span class="mono">(run <code>./start.sh</code> locally or deploy Docker)</span></label>
+          <input id="inBackendUrl" type="url" value="http://127.0.0.1:8850" class="w-full px-2.5 py-1.5 rounded-lg text-xs mono bg-[var(--card)] text-[var(--foreground)] border border-[var(--border)]" placeholder="http://127.0.0.1:8850" />
+          <label class="flex items-center gap-2 text-xs text-[var(--muted-foreground)] cursor-pointer">
+            <input type="checkbox" id="chkEnableWs" checked />
+            <span>Enable Live WebSocket Tick Streaming (official broker SDK on backend)</span>
+          </label>
+          <div class="text-[11px] text-[var(--muted-foreground)] leading-relaxed">
+            Sends your API key / access token only to your own <code>app_server.py</code> (RAM only) and streams live SSE ticks &amp; option chains with zero CORS limits.
+          </div>
+        </div>
+      </div>
+
+      <!-- Credential Storage Preferences -->
+      <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+        <label class="flex items-center gap-1.5 text-[var(--muted-foreground)] cursor-pointer">
+          <input type="checkbox" id="chkRememberCreds" />
+          <span>Remember API credentials in this browser (localStorage)</span>
+        </label>
+        <button id="btnClearCreds" type="button" class="px-2 py-0.5 rounded-md text-xs bg-[var(--secondary)] text-[var(--muted-foreground)] hover:text-[var(--error)] border border-[var(--border)] cursor-pointer">Clear Saved Keys</button>
+      </div>
+
+      <!-- Status & Diagnostics -->
+      <div id="brokerDiagBox" class="p-2.5 rounded-lg border border-[var(--border)] bg-[var(--background)] mono text-xs space-y-1">
+        <div id="brokerStatusTable" class="text-[var(--muted-foreground)]"></div>
+        <div id="brokerLiveDiag" class="text-[var(--muted-foreground)] break-words"></div>
+      </div>
+
+      <!-- Actions -->
+      <div class="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-[var(--border)]">
+        <button id="btnDisconnectBroker" type="button" class="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-[var(--secondary)] text-[var(--muted-foreground)] border border-[var(--border)] cursor-pointer">Back to SIM</button>
+        <div class="flex flex-wrap items-center gap-1.5">
+          <button id="btnTestBroker" type="button" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-[var(--secondary)] text-[var(--secondary-foreground)] border border-[var(--border)] cursor-pointer">Test Connection</button>
+          <button id="btnCancelBroker" type="button" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-[var(--secondary)] text-[var(--secondary-foreground)] border border-[var(--border)] cursor-pointer">Cancel</button>
+          <button id="btnApplyBroker" type="button" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-[var(--primary)] text-[var(--primary-foreground)] border-0 cursor-pointer">Apply &amp; Connect</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <div id="toastBanner" class="toast-banner mono hidden" role="status" aria-live="polite"></div>
 
 <script>
@@ -598,6 +708,19 @@
     const theta = thAnn / 365;
     const vega = (spot * pdf * sqT) / 100;
     return { price: Math.max(0.05, price), delta, gamma, theta, vega };
+  }
+
+  function solveIv(marketPrice, spot, strike, tYears, type = 'CE') {
+    const t = Math.max(tYears, 1e-4);
+    const intrinsic = type === 'CE' ? Math.max(0, spot - strike) : Math.max(0, strike - spot);
+    if (!Number.isFinite(marketPrice) || marketPrice <= intrinsic + 0.05) return 14.0;
+    let lo = 0.04, hi = 1.8;
+    for (let i = 0; i < 28; i++) {
+      const mid = 0.5 * (lo + hi);
+      const p = bsGreeks(spot, strike, t, mid, type).price;
+      if (p > marketPrice) hi = mid; else lo = mid;
+    }
+    return Number((0.5 * (lo + hi) * 100).toFixed(2));
   }
 
   // Technical & Quantitative Helpers
@@ -2612,21 +2735,969 @@
     }
   }
 
+  // =========================================================================
+  // LIVE INDIAN BROKER ENGINE (UPSTOX / FYERS / ZERODHA / DHAN / NSE + BRIDGE)
+  // =========================================================================
+  const BROKER_STORAGE_KEY = 'nifty50_scanner_broker_cfg_v1';
+  const BROKER_CRED_SPEC = {
+    sim: [],
+    nse: [],
+    upstox: [
+      { key: 'UPSTOX_ACCESS_TOKEN', label: 'Upstox OAuth2 Access Token', secret: true, placeholder: 'Paste daily Upstox Access Token (Bearer prefix optional)' },
+      { key: 'UPSTOX_EXPIRY_ISO', label: 'Option Expiry YYYY-MM-DD (Optional)', secret: false, placeholder: 'Leave blank to auto-discover nearest active Tuesday expiry' },
+    ],
+    fyers: [
+      { key: 'FYERS_APP_ID', label: 'Fyers App ID', secret: false, placeholder: 'e.g. XXXXXXXXXX-100' },
+      { key: 'FYERS_ACCESS_TOKEN', label: 'Fyers v3 Access Token', secret: true, placeholder: 'Paste raw JWT or APP_ID:JWT' },
+    ],
+    zerodha: [
+      { key: 'KITE_API_KEY', label: 'Kite Connect API Key', secret: false, placeholder: 'Enter KITE_API_KEY' },
+      { key: 'KITE_ACCESS_TOKEN', label: 'Daily Access Token', secret: true, placeholder: 'Enter KITE_ACCESS_TOKEN' },
+    ],
+    dhan: [
+      { key: 'DHAN_CLIENT_ID', label: 'Dhan Client ID', secret: false, placeholder: 'Enter DHAN_CLIENT_ID' },
+      { key: 'DHAN_ACCESS_TOKEN', label: 'DhanHQ v2 Access Token', secret: true, placeholder: 'Enter DHAN_ACCESS_TOKEN' },
+      { key: 'DHAN_EXPIRY_ISO', label: 'Option Expiry YYYY-MM-DD (Optional)', secret: false, placeholder: 'Leave blank to auto-discover nearest expiry' },
+    ],
+  };
+
+  const brokerState = {
+    activeBroker: 'sim',       // 'sim' | 'upstox' | 'fyers' | 'zerodha' | 'dhan' | 'nse'
+    transport: 'direct',       // 'direct' | 'backend'
+    corsProxy: '',
+    backendUrl: 'http://127.0.0.1:8850',
+    enableWs: true,
+    pollMs: 5000,
+    rememberCreds: false,
+    credentials: {},
+    status: 'sim',             // 'sim' | 'connecting' | 'live' | 'error'
+    lastSyncIst: '',
+    lastError: '',
+    lastInfo: 'Built-in calibrated simulator active. Click to add Upstox / Fyers / Zerodha / DhanHQ API keys.',
+    pollTimer: null,
+    sse: null,
+    syncBusy: false,
+  };
+
+  function escHtml(str) {
+    return String(str ?? '').replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+  }
+  function istNowDate() {
+    return new Date(Date.now() + 330 * 60000);
+  }
+  function istTodayIso(offsetDays = 0) {
+    const d = new Date(Date.now() + (330 * 60000) + offsetDays * 86400000);
+    return d.toISOString().slice(0, 10);
+  }
+  function istNowTimeStr() {
+    return istNowDate().toISOString().slice(11, 19) + ' IST';
+  }
+  function nextTuesdayIso() {
+    const d = istNowDate();
+    const dow = d.getUTCDay(); // 0=Sun, 2=Tue
+    let add = (2 - dow + 7) % 7;
+    if (add === 0 && (d.getUTCHours() > 15 || (d.getUTCHours() === 15 && d.getUTCMinutes() >= 30))) add = 7;
+    return istTodayIso(add);
+  }
+  function computeDteFromIso(isoStr) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(isoStr || '').trim());
+    if (!m) return state.dteDays || 5.0;
+    const expMs = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 15, 30, 0);
+    const nowMs = istNowDate().getTime();
+    return Number(Math.max(0.25, (expMs - nowMs) / 86400000).toFixed(2));
+  }
+  function formatExpiryFromIso(isoStr) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(isoStr || '').trim());
+    if (!m) return state.expiryLabel;
+    const months = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
+    return `${m[3]} ${months[Number(m[2]) - 1] || 'DEC'} ${m[1]}`;
+  }
+  function buildProxiedUrl(targetUrl, proxyPrefix) {
+    const p = String(proxyPrefix || '').trim();
+    if (!p) return targetUrl;
+    if (p.includes('{url}')) return p.replace('{url}', encodeURIComponent(targetUrl));
+    if (p.endsWith('=') || p.endsWith('?')) return p + encodeURIComponent(targetUrl);
+    return p.endsWith('/') ? (p + targetUrl) : (p + '/' + targetUrl);
+  }
+
+  async function brokerFetchJson(url, options = {}, proxyPrefix = '') {
+    const finalUrl = buildProxiedUrl(url, proxyPrefix);
+    let resp;
+    try {
+      resp = await fetch(finalUrl, { cache: 'no-store', ...options });
+    } catch (err) {
+      throw new Error('Browser blocked direct request (CORS or network error). Add a CORS Proxy Prefix URL above or switch Connection Mode to "Scanner Backend Bridge" (run ./start.sh on http://127.0.0.1:8850).');
+    }
+    const text = await resp.text();
+    let parsed = null;
+    try { parsed = JSON.parse(text); } catch (_) { parsed = null; }
+    if (!resp.ok) {
+      const detail = (parsed && (parsed.message || parsed.error || (parsed.errors && parsed.errors[0] && parsed.errors[0].message))) || text.slice(0, 180) || `HTTP ${resp.status}`;
+      if (resp.status === 401 || resp.status === 403) throw new Error(`Auth Error (HTTP ${resp.status}): ${detail}`);
+      throw new Error(`HTTP ${resp.status}: ${detail}`);
+    }
+    return parsed ?? {};
+  }
+
+  function loadSavedBrokerPrefs() {
+    try {
+      const raw = localStorage.getItem(BROKER_STORAGE_KEY);
+      if (!raw) return;
+      const saved = JSON.parse(raw);
+      if (saved && typeof saved === 'object') {
+        brokerState.transport = saved.transport === 'backend' ? 'backend' : 'direct';
+        brokerState.corsProxy = String(saved.corsProxy || '');
+        brokerState.backendUrl = String(saved.backendUrl || 'http://127.0.0.1:8850');
+        brokerState.enableWs = saved.enableWs !== false;
+        brokerState.pollMs = Number(saved.pollMs || 5000);
+        brokerState.rememberCreds = Boolean(saved.rememberCreds);
+        if (saved.credentials && typeof saved.credentials === 'object') {
+          brokerState.credentials = { ...saved.credentials };
+        }
+      }
+    } catch (_) {
+      // Ignore storage errors in private browsing modes
+    }
+  }
+  function saveBrokerPrefs() {
+    try {
+      if (!brokerState.rememberCreds) {
+        localStorage.removeItem(BROKER_STORAGE_KEY);
+        return;
+      }
+      localStorage.setItem(BROKER_STORAGE_KEY, JSON.stringify({
+        transport: brokerState.transport,
+        corsProxy: brokerState.corsProxy,
+        backendUrl: brokerState.backendUrl,
+        enableWs: brokerState.enableWs,
+        pollMs: brokerState.pollMs,
+        rememberCreds: true,
+        credentials: brokerState.credentials,
+      }));
+    } catch (_) {
+      // Ignore storage errors
+    }
+  }
+
+  function isBrokerConfiguredLocally(bk) {
+    const c = brokerState.credentials || {};
+    if (bk === 'sim' || bk === 'nse') return true;
+    if (bk === 'upstox') return Boolean((c.UPSTOX_ACCESS_TOKEN || '').trim());
+    if (bk === 'fyers') {
+      const raw = (c.FYERS_ACCESS_TOKEN || '').trim();
+      const id = (c.FYERS_APP_ID || '').trim();
+      return Boolean((id && raw) || raw.includes(':'));
+    }
+    if (bk === 'zerodha') return Boolean((c.KITE_API_KEY || '').trim() && (c.KITE_ACCESS_TOKEN || '').trim());
+    if (bk === 'dhan') return Boolean((c.DHAN_CLIENT_ID || '').trim() && (c.DHAN_ACCESS_TOKEN || '').trim());
+    return false;
+  }
+
+  function updateBrokerBadges() {
+    const btn = $('btnBrokerCfg');
+    const chip = $('btnFeedStatusChip');
+    const bk = brokerState.activeBroker.toUpperCase();
+    const via = brokerState.transport === 'backend' ? 'Bridge' : 'Direct';
+    if (brokerState.activeBroker === 'sim') {
+      btn.textContent = 'Broker: SIM (API)';
+      btn.style.borderColor = 'var(--border)';
+      btn.style.color = 'var(--secondary-foreground)';
+      if (chip) chip.textContent = 'SIM · Standalone Engine · Connect Upstox / Fyers API';
+    } else if (brokerState.status === 'live') {
+      btn.textContent = `Broker: ${bk} · LIVE`;
+      btn.style.borderColor = 'var(--success)';
+      btn.style.color = 'var(--success)';
+      if (chip) chip.textContent = `${bk} LIVE (${via}) · Last Sync ${brokerState.lastSyncIst || 'now'}`;
+    } else if (brokerState.status === 'connecting') {
+      btn.textContent = `Broker: ${bk} · ...`;
+      btn.style.borderColor = 'var(--warning)';
+      btn.style.color = 'var(--warning)';
+      if (chip) chip.textContent = `Connecting ${bk} (${via})...`;
+    } else {
+      btn.textContent = `Broker: ${bk} · ERR`;
+      btn.style.borderColor = 'var(--error)';
+      btn.style.color = 'var(--error)';
+      if (chip) chip.textContent = `${bk} Error — Click to inspect Broker API settings`;
+    }
+    const statusEl = $('brokerStatusTable');
+    if (statusEl) {
+      statusEl.innerHTML = ['upstox', 'fyers', 'zerodha', 'dhan'].map((k) => {
+        const ok = isBrokerConfiguredLocally(k);
+        return `<span style="color:${ok ? 'var(--success)' : 'var(--muted-foreground)'}">${k.toUpperCase()}: ${ok ? 'Key Set' : 'Needs Key'}</span>`;
+      }).join(' · ');
+    }
+    const diagEl = $('brokerLiveDiag');
+    if (diagEl) {
+      if (brokerState.lastError) {
+        diagEl.style.color = 'var(--error)';
+        diagEl.textContent = `Last Error: ${brokerState.lastError}`;
+      } else {
+        diagEl.style.color = brokerState.status === 'live' ? 'var(--success)' : 'var(--muted-foreground)';
+        diagEl.textContent = brokerState.lastInfo;
+      }
+    }
+  }
+
+  function cleanUpstoxToken(raw) {
+    let tok = String(raw || '').trim();
+    if (tok.toLowerCase().startsWith('bearer ')) tok = tok.slice(7).trim();
+    return tok;
+  }
+
+  function cleanFyersCreds(creds) {
+    let appId = String(creds.FYERS_APP_ID || '').trim();
+    let raw = String(creds.FYERS_ACCESS_TOKEN || '').trim();
+    if (appId && raw.startsWith(appId + ':')) raw = raw.slice(appId.length + 1).trim();
+    else if (!appId && raw.includes(':')) {
+      const idx = raw.indexOf(':');
+      appId = raw.slice(0, idx).trim();
+      raw = raw.slice(idx + 1).trim();
+    }
+    return { appId, raw, authToken: `${appId}:${raw}` };
+  }
+
+  function parseUpstoxChainPayload(payload, dteDays) {
+    const items = Array.isArray(payload?.data) ? payload.data : [];
+    const tY = Math.max(dteDays, 0.15) / 365;
+    let spot = 0;
+    const rows = [];
+    for (const item of items) {
+      if (Number(item?.underlying_spot_price) > 0) spot = Number(item.underlying_spot_price);
+    }
+    if (spot <= 0) spot = state.candles.at(-1)?.close || 25893.25;
+    for (const item of items) {
+      const k = Math.round(Number(item?.strike_price || 0));
+      if (!k) continue;
+      const ce = item.call_options || {};
+      const pe = item.put_options || {};
+      const cm = ce.market_data || {};
+      const cg = ce.option_greeks || {};
+      const pm = pe.market_data || {};
+      const pg = pe.option_greeks || {};
+      const ceLtp = Math.max(0.05, Number(cm.ltp || 0.05));
+      const peLtp = Math.max(0.05, Number(pm.ltp || 0.05));
+      const ceOi = Math.round(Number(cm.oi || 0));
+      const peOi = Math.round(Number(pm.oi || 0));
+      const cePrevOi = Math.round(Number(cm.prev_oi ?? ceOi));
+      const pePrevOi = Math.round(Number(pm.prev_oi ?? peOi));
+      const ceIv = Number(cg.iv) > 0 ? Number(cg.iv) : solveIv(ceLtp, spot, k, tY, 'CE');
+      const peIv = Number(pg.iv) > 0 ? Number(pg.iv) : solveIv(peLtp, spot, k, tY, 'PE');
+      const bsC = bsGreeks(spot, k, tY, ceIv / 100, 'CE');
+      const bsP = bsGreeks(spot, k, tY, peIv / 100, 'PE');
+      rows.push({
+        strike: k,
+        ce_oi: ceOi, ce_chg_oi: ceOi - cePrevOi, ce_iv: Number(ceIv.toFixed(2)),
+        ce_ltp: Number(ceLtp.toFixed(2)), ce_prev_ltp: Number((Number(cm.close_price) || ceLtp).toFixed(2)),
+        ce_bid_qty: Math.max(1, Math.round(Number(cm.bid_qty || 100))),
+        ce_ask_qty: Math.max(1, Math.round(Number(cm.ask_qty || 100))),
+        ce_delta: Number((Number(cg.delta) || bsC.delta).toFixed(3)),
+        ce_gamma: Number((Number(cg.gamma) || bsC.gamma).toFixed(6)),
+        ce_theta: Number((Number(cg.theta) || bsC.theta).toFixed(2)),
+        ce_vega: Number((Number(cg.vega) || bsC.vega).toFixed(2)),
+        pe_oi: peOi, pe_chg_oi: peOi - pePrevOi, pe_iv: Number(peIv.toFixed(2)),
+        pe_ltp: Number(peLtp.toFixed(2)), pe_prev_ltp: Number((Number(pm.close_price) || peLtp).toFixed(2)),
+        pe_bid_qty: Math.max(1, Math.round(Number(pm.bid_qty || 100))),
+        pe_ask_qty: Math.max(1, Math.round(Number(pm.ask_qty || 100))),
+        pe_delta: Number((Number(pg.delta) || bsP.delta).toFixed(3)),
+        pe_gamma: Number((Number(pg.gamma) || bsP.gamma).toFixed(6)),
+        pe_theta: Number((Number(pg.theta) || bsP.theta).toFixed(2)),
+        pe_vega: Number((Number(pg.vega) || bsP.vega).toFixed(2)),
+      });
+    }
+    rows.sort((a, b) => a.strike - b.strike);
+    const atm = Math.round(spot / STEP) * STEP;
+    const near = rows.filter(r => Math.abs(r.strike - atm) <= 6 * STEP);
+    return { spot, chain: near.length >= 5 ? near : rows.slice(0, 15) };
+  }
+
+  async function fetchUpstoxDirect(creds, proxyPrefix) {
+    const token = cleanUpstoxToken(creds.UPSTOX_ACCESS_TOKEN);
+    if (!token) throw new Error('Enter your Upstox OAuth2 Access Token (UPSTOX_ACCESS_TOKEN).');
+    const headers = { Authorization: `Bearer ${token}`, Accept: 'application/json' };
+    const NIFTY_KEY = 'NSE_INDEX|Nifty 50';
+    const VIX_KEY = 'NSE_INDEX|India VIX';
+    const BNF_KEY = 'NSE_INDEX|Nifty Bank';
+    const base = 'https://api.upstox.com';
+
+    let expiryIso = String(creds.UPSTOX_EXPIRY_ISO || '').trim() || nextTuesdayIso();
+    const fetchChain = async (expParam) => {
+      const qs = new URLSearchParams({ instrument_key: NIFTY_KEY, expiry_date: expParam }).toString();
+      const res = await brokerFetchJson(`${base}/v2/option/chain?${qs}`, { headers }, proxyPrefix);
+      if (String(res?.status || '').toLowerCase() === 'error') {
+        const msg = res?.errors?.[0]?.message || res?.message || 'Upstox option chain error';
+        throw new Error(`Upstox API Error: ${msg}`);
+      }
+      return res;
+    };
+
+    let oc = await fetchChain(expiryIso);
+    if (!Array.isArray(oc?.data) || !oc.data.length) {
+      try {
+        const alt = await fetchChain('current_week');
+        if (Array.isArray(alt?.data) && alt.data.length) oc = alt;
+      } catch (_) { /* ignore and try contracts */ }
+    }
+    if (!Array.isArray(oc?.data) || !oc.data.length) {
+      try {
+        const cQs = new URLSearchParams({ instrument_key: NIFTY_KEY }).toString();
+        const contracts = await brokerFetchJson(`${base}/v2/option/contract?${cQs}`, { headers }, proxyPrefix);
+        const today = istTodayIso(0);
+        const exps = [...new Set((contracts?.data || []).map(x => String(x?.expiry || '').trim()).filter(Boolean))].sort();
+        const nextExp = exps.find(e => e >= today) || exps[0];
+        if (nextExp && nextExp !== expiryIso) {
+          expiryIso = nextExp;
+          oc = await fetchChain(expiryIso);
+        }
+      } catch (_) { /* keep existing */ }
+    }
+    if (!Array.isArray(oc?.data) || !oc.data.length) {
+      throw new Error(`Upstox option chain returned empty strikes for expiry ${expiryIso}. Verify expiry date or market session.`);
+    }
+    const resolvedExpiry = String(oc.data[0]?.expiry || expiryIso);
+    const dte = computeDteFromIso(resolvedExpiry);
+    let { spot, chain } = parseUpstoxChainPayload(oc, dte);
+
+    // Quotes for Nifty 50, India VIX, Nifty Bank
+    let vix = state.vix, vixPrev = state.vixPrev, bnfChg = state.macro.bank_nifty_chg_pct, prevClose = state.prevClose;
+    try {
+      const qSyms = encodeURIComponent(`${NIFTY_KEY},${VIX_KEY},${BNF_KEY}`);
+      const qResp = await brokerFetchJson(`${base}/v2/market-quote/quotes?instrument_key=${qSyms}`, { headers }, proxyPrefix);
+      const qd = qResp?.data || {};
+      const nq = qd['NSE_INDEX:Nifty 50'] || qd[NIFTY_KEY] || {};
+      const vq = qd['NSE_INDEX:India VIX'] || qd[VIX_KEY] || {};
+      const bq = qd['NSE_INDEX:Nifty Bank'] || qd[BNF_KEY] || {};
+      if (Number(nq.last_price) > 0 && !oc.data[0]?.underlying_spot_price) spot = Number(nq.last_price);
+      if (Number(nq.ohlc?.close) > 0) prevClose = Number(nq.ohlc.close);
+      if (Number(vq.last_price) > 0) {
+        vix = Number(vq.last_price);
+        vixPrev = Number(vq.ohlc?.close || vix);
+      }
+      if (Number(bq.last_price) > 0 && Number(bq.ohlc?.close) > 0) {
+        bnfChg = Number((((Number(bq.last_price) - Number(bq.ohlc.close)) / Number(bq.ohlc.close)) * 100).toFixed(2));
+      }
+    } catch (_) { /* optional */ }
+
+    // V3 Intraday Candles -> fallback 5-day V3 Historical
+    let candles = [];
+    const tf = Math.max(1, Math.min(60, Number(state.timeframeMin || 5)));
+    const encKey = encodeURIComponent(NIFTY_KEY);
+    const tryCandles = async (u) => {
+      try {
+        const r = await brokerFetchJson(u, { headers }, proxyPrefix);
+        return Array.isArray(r?.data?.candles) ? r.data.candles : [];
+      } catch (_) { return []; }
+    };
+    let rawC = await tryCandles(`${base}/v3/historical-candle/intraday/${encKey}/minutes/${tf}`);
+    if (!rawC.length) {
+      rawC = await tryCandles(`${base}/v3/historical-candle/${encKey}/minutes/${tf}/${istTodayIso(0)}/${istTodayIso(-5)}`);
+    }
+    if (rawC.length >= 2 && String(rawC[0][0]) > String(rawC[rawC.length - 1][0])) rawC = rawC.slice().reverse();
+    candles = rawC.slice(-120).map(r => ({
+      timestamp: String(r[0]).slice(11, 16) || '09:15',
+      open: Number(r[1]), high: Number(r[2]), low: Number(r[3]), close: Number(r[4]),
+      volume: Number(r[5] || 120000),
+    })).filter(c => Number.isFinite(c.close) && c.close > 0);
+
+    return {
+      broker: 'upstox', spot, prevClose, vix, vixPrev, bnfChg, candles, chain,
+      expiryIso: resolvedExpiry, expiryLabel: formatExpiryFromIso(resolvedExpiry), dteDays: dte,
+    };
+  }
+
+  async function fetchFyersDirect(creds, proxyPrefix) {
+    const { appId, raw, authToken } = cleanFyersCreds(creds);
+    if (!appId || !raw) throw new Error('Enter both Fyers App ID (e.g. XXXXX-100) and Fyers v3 Access Token.');
+    const headers = { Authorization: authToken, Accept: 'application/json' };
+    const base = 'https://api-t1.fyers.in/data';
+    const NIFTY_SYM = 'NSE:NIFTY50-INDEX';
+    const BNF_SYM = 'NSE:NIFTYBANK-INDEX';
+
+    const ocQs = new URLSearchParams({ symbol: NIFTY_SYM, strikecount: '6' }).toString();
+    const oc = await brokerFetchJson(`${base}/options-chain-v3?${ocQs}`, { headers }, proxyPrefix);
+    if (String(oc?.s || '').toLowerCase() === 'error') {
+      throw new Error(`Fyers API Error (${oc.code ?? ''}): ${oc.message || 'Authentication or symbol error'}`);
+    }
+    const data = oc?.data || oc || {};
+    const vixObj = data.indiavixData || {};
+    const vix = Number(vixObj.ltp || state.vix || 15.75);
+    const vixChgPct = Number(vixObj.ltpchp || 0);
+    const vixPrev = Number((vix / (1 + vixChgPct / 100)).toFixed(2)) || vix;
+    const rawChain = Array.isArray(data.optionsChain) ? data.optionsChain : [];
+
+    let spot = state.candles.at(-1)?.close || 25893.25;
+    const byStrike = {};
+    for (const item of rawChain) {
+      const ot = item?.option_type || '';
+      if (!ot || Number(item?.strike_price) === -1) {
+        if (Number(item?.ltp) > 0) spot = Number(item.ltp);
+        continue;
+      }
+      const k = Math.round(Number(item.strike_price || 0));
+      if (!k) continue;
+      if (!byStrike[k]) byStrike[k] = {};
+      byStrike[k][ot] = item;
+    }
+
+    const expiryIso = nextTuesdayIso();
+    const dte = computeDteFromIso(expiryIso);
+    const tY = Math.max(dte, 0.15) / 365;
+    const chain = Object.keys(byStrike).map(Number).sort((a, b) => a - b).map((k) => {
+      const ce = byStrike[k].CE || {};
+      const pe = byStrike[k].PE || {};
+      const ceLtp = Math.max(0.05, Number(ce.ltp || 0.05));
+      const peLtp = Math.max(0.05, Number(pe.ltp || 0.05));
+      const cePrev = Math.max(0.05, ceLtp - Number(ce.ltpch || 0));
+      const pePrev = Math.max(0.05, peLtp - Number(pe.ltpch || 0));
+      const ceIv = solveIv(ceLtp, spot, k, tY, 'CE');
+      const peIv = solveIv(peLtp, spot, k, tY, 'PE');
+      const ceG = bsGreeks(spot, k, tY, ceIv / 100, 'CE');
+      const peG = bsGreeks(spot, k, tY, peIv / 100, 'PE');
+      return {
+        strike: k,
+        ce_oi: Math.round(Number(ce.oi || 0)), ce_chg_oi: Math.round(Number(ce.oich || 0)),
+        ce_iv: ceIv, ce_ltp: Number(ceLtp.toFixed(2)), ce_prev_ltp: Number(cePrev.toFixed(2)),
+        ce_bid_qty: Math.max(1, Math.round(Number(ce.bidQty || ce.volume || 100))),
+        ce_ask_qty: Math.max(1, Math.round(Number(ce.askQty || ce.volume || 100))),
+        ce_delta: Number(ceG.delta.toFixed(3)), ce_gamma: Number(ceG.gamma.toFixed(6)), ce_theta: Number(ceG.theta.toFixed(2)), ce_vega: Number(ceG.vega.toFixed(2)),
+        pe_oi: Math.round(Number(pe.oi || 0)), pe_chg_oi: Math.round(Number(pe.oich || 0)),
+        pe_iv: peIv, pe_ltp: Number(peLtp.toFixed(2)), pe_prev_ltp: Number(pePrev.toFixed(2)),
+        pe_bid_qty: Math.max(1, Math.round(Number(pe.bidQty || pe.volume || 100))),
+        pe_ask_qty: Math.max(1, Math.round(Number(pe.askQty || pe.volume || 100))),
+        pe_delta: Number(peG.delta.toFixed(3)), pe_gamma: Number(peG.gamma.toFixed(6)), pe_theta: Number(peG.theta.toFixed(2)), pe_vega: Number(peG.vega.toFixed(2)),
+      };
+    });
+    if (!chain.length) throw new Error('Fyers option chain returned empty strikes.');
+
+    // Bank Nifty + Top 10 Heavyweights quotes
+    let bnfChg = state.macro.bank_nifty_chg_pct;
+    let constituents = null;
+    try {
+      const syms = [BNF_SYM, ...TOP10.map(([s]) => `NSE:${s}-EQ`)].join(',');
+      const qResp = await brokerFetchJson(`${base}/quotes?symbols=${encodeURIComponent(syms)}`, { headers }, proxyPrefix);
+      if (Array.isArray(qResp?.d)) {
+        const qMap = {};
+        for (const it of qResp.d) qMap[it.n] = it.v || {};
+        if (qMap[BNF_SYM] && Number.isFinite(Number(qMap[BNF_SYM].chp))) bnfChg = Number(Number(qMap[BNF_SYM].chp).toFixed(2));
+        constituents = TOP10.map(([symbol, weight]) => ({
+          symbol, weight, chg_pct: Number(Number(qMap[`NSE:${symbol}-EQ`]?.chp || 0).toFixed(2)),
+        }));
+      }
+    } catch (_) { /* optional */ }
+
+    // 4-day intraday candles
+    let candles = [];
+    try {
+      const hQs = new URLSearchParams({
+        symbol: NIFTY_SYM,
+        resolution: String(state.timeframeMin || 5),
+        date_format: '1',
+        range_from: istTodayIso(-4),
+        range_to: istTodayIso(0),
+        cont_flag: '1',
+      }).toString();
+      const hist = await brokerFetchJson(`${base}/history?${hQs}`, { headers }, proxyPrefix);
+      candles = (Array.isArray(hist?.candles) ? hist.candles : []).slice(-120).map(r => {
+        const dIst = new Date(Number(r[0]) * 1000 + 330 * 60000);
+        return {
+          timestamp: dIst.toISOString().slice(11, 16),
+          open: Number(r[1]), high: Number(r[2]), low: Number(r[3]), close: Number(r[4]),
+          volume: Number(r[5] || 120000),
+        };
+      }).filter(c => Number.isFinite(c.close) && c.close > 0);
+    } catch (_) { /* optional */ }
+
+    const prevClose = candles.length ? candles[0].open : spot;
+    return {
+      broker: 'fyers', spot, prevClose, vix, vixPrev, bnfChg, constituents, candles, chain,
+      expiryIso, expiryLabel: formatExpiryFromIso(expiryIso), dteDays: dte,
+    };
+  }
+
+  async function fetchDhanDirect(creds, proxyPrefix) {
+    const cid = String(creds.DHAN_CLIENT_ID || '').trim();
+    const tok = String(creds.DHAN_ACCESS_TOKEN || '').trim();
+    if (!cid || !tok) throw new Error('Enter both Dhan Client ID (DHAN_CLIENT_ID) and DhanHQ v2 Access Token (DHAN_ACCESS_TOKEN).');
+    const headers = { 'access-token': tok, 'client-id': cid, 'Content-Type': 'application/json', Accept: 'application/json' };
+    let expiryIso = String(creds.DHAN_EXPIRY_ISO || '').trim();
+    if (!expiryIso) {
+      try {
+        const expResp = await brokerFetchJson('https://api.dhan.co/v2/optionchain/expirylist', {
+          method: 'POST', headers, body: JSON.stringify({ UnderlyingScrip: 13, UnderlyingSeg: 'IDX_I' }),
+        }, proxyPrefix);
+        const list = expResp?.data || [];
+        if (Array.isArray(list) && list.length) expiryIso = String(list[0]);
+      } catch (_) { /* fallback */ }
+    }
+    expiryIso = expiryIso || nextTuesdayIso();
+    const oc = await brokerFetchJson('https://api.dhan.co/v2/optionchain', {
+      method: 'POST', headers, body: JSON.stringify({ UnderlyingScrip: 13, UnderlyingSeg: 'IDX_I', Expiry: expiryIso }),
+    }, proxyPrefix);
+    const data = oc?.data || {};
+    const spot = Number(data.last_price || state.candles.at(-1)?.close || 25893.25);
+    const rawMap = data.oc || {};
+    const dte = computeDteFromIso(expiryIso);
+    const tY = Math.max(dte, 0.15) / 365;
+    const rows = Object.entries(rawMap).map(([kStr, legs]) => {
+      const k = Math.round(Number(kStr));
+      const ce = legs?.ce || {}, pe = legs?.pe || {};
+      const ceLtp = Math.max(0.05, Number(ce.last_price || 0.05));
+      const peLtp = Math.max(0.05, Number(pe.last_price || 0.05));
+      const ceIv = Number(ce.implied_volatility) > 0 ? Number(ce.implied_volatility) : solveIv(ceLtp, spot, k, tY, 'CE');
+      const peIv = Number(pe.implied_volatility) > 0 ? Number(pe.implied_volatility) : solveIv(peLtp, spot, k, tY, 'PE');
+      const bsC = bsGreeks(spot, k, tY, ceIv / 100, 'CE');
+      const bsP = bsGreeks(spot, k, tY, peIv / 100, 'PE');
+      const cg = ce.greeks || {}, pg = pe.greeks || {};
+      return {
+        strike: k,
+        ce_oi: Math.round(Number(ce.oi || 0)), ce_chg_oi: Math.round(Number(ce.oi || 0) - Number(ce.previous_oi ?? ce.oi ?? 0)),
+        ce_iv: Number(ceIv.toFixed(2)), ce_ltp: Number(ceLtp.toFixed(2)), ce_prev_ltp: Number((Number(ce.previous_close_price) || ceLtp).toFixed(2)),
+        ce_bid_qty: Math.max(1, Math.round(Number(ce.top_bid_quantity || 100))), ce_ask_qty: Math.max(1, Math.round(Number(ce.top_ask_quantity || 100))),
+        ce_delta: Number((Number(cg.delta) || bsC.delta).toFixed(3)), ce_gamma: Number((Number(cg.gamma) || bsC.gamma).toFixed(6)),
+        ce_theta: Number((Number(cg.theta) || bsC.theta).toFixed(2)), ce_vega: Number((Number(cg.vega) || bsC.vega).toFixed(2)),
+        pe_oi: Math.round(Number(pe.oi || 0)), pe_chg_oi: Math.round(Number(pe.oi || 0) - Number(pe.previous_oi ?? pe.oi ?? 0)),
+        pe_iv: Number(peIv.toFixed(2)), pe_ltp: Number(peLtp.toFixed(2)), pe_prev_ltp: Number((Number(pe.previous_close_price) || peLtp).toFixed(2)),
+        pe_bid_qty: Math.max(1, Math.round(Number(pe.top_bid_quantity || 100))), pe_ask_qty: Math.max(1, Math.round(Number(pe.top_ask_quantity || 100))),
+        pe_delta: Number((Number(pg.delta) || bsP.delta).toFixed(3)), pe_gamma: Number((Number(pg.gamma) || bsP.gamma).toFixed(6)),
+        pe_theta: Number((Number(pg.theta) || bsP.theta).toFixed(2)), pe_vega: Number((Number(pg.vega) || bsP.vega).toFixed(2)),
+      };
+    }).filter(r => r.strike > 0).sort((a, b) => a.strike - b.strike);
+    const atm = Math.round(spot / STEP) * STEP;
+    const near = rows.filter(r => Math.abs(r.strike - atm) <= 6 * STEP);
+    if (!rows.length) throw new Error(`DhanHQ option chain returned empty strikes for expiry ${expiryIso}.`);
+    return {
+      broker: 'dhan', spot, prevClose: state.prevClose, vix: state.vix, vixPrev: state.vixPrev,
+      bnfChg: state.macro.bank_nifty_chg_pct, candles: [], chain: near.length >= 5 ? near : rows.slice(0, 15),
+      expiryIso, expiryLabel: formatExpiryFromIso(expiryIso), dteDays: dte,
+    };
+  }
+
+  function rebuildBarMetaForLiveCandles() {
+    if (!state.candles.length) return;
+    const closes = state.candles.map(c => c.close);
+    const { vwap } = calcVwap(state.candles);
+    const st = calcSupertrend(state.candles, 10, 3.0);
+    const rsiArr = calcRsi(closes, 14);
+    const adxArr = calcAdx(state.candles, 14);
+    const oldByTs = {};
+    state.barMeta.forEach((m, i) => {
+      const ts = state.candles[i]?.timestamp;
+      if (ts && m?.signal) oldByTs[ts] = m;
+    });
+    state.barMeta = state.candles.map((c, i) => {
+      const prev = oldByTs[c.timestamp];
+      return {
+        vwap: vwap[i] || c.close,
+        supertrend: st.st[i] || c.close,
+        supertrend_dir: st.dirs[i] || 1,
+        score: prev?.score ?? 0,
+        rsi: rsiArr[i] || 50,
+        adx: adxArr[i] || 20,
+        net_oi_l: prev?.net_oi_l ?? 0,
+        signal: prev?.signal || null,
+        option_prices: prev?.option_prices || null,
+        ce_snapshot: prev?.ce_snapshot || null,
+        pe_snapshot: prev?.pe_snapshot || null,
+      };
+    });
+  }
+
+  function ingestLiveSnapshot(live) {
+    if (live.expiryLabel) state.expiryLabel = live.expiryLabel;
+    if (Number.isFinite(live.dteDays) && live.dteDays > 0) state.dteDays = live.dteDays;
+    if (Array.isArray(live.chain) && live.chain.length) state.optionChain = live.chain;
+    if (Number.isFinite(live.vix) && live.vix > 0) state.vix = Number(live.vix.toFixed(2));
+    if (Number.isFinite(live.vixPrev) && live.vixPrev > 0) state.vixPrev = Number(live.vixPrev.toFixed(2));
+    if (Number.isFinite(live.bnfChg)) state.macro.bank_nifty_chg_pct = live.bnfChg;
+    if (Array.isArray(live.constituents) && live.constituents.length) state.constituents = live.constituents;
+
+    if (Array.isArray(live.candles) && live.candles.length) {
+      const prevLen = state.candles.length;
+      const prevLastTs = state.candles.at(-1)?.timestamp;
+      state.candles = live.candles.slice(-130);
+      const newLast = state.candles.at(-1);
+      if (Number.isFinite(live.spot) && live.spot > 0 && newLast) {
+        newLast.close = Number(live.spot.toFixed(2));
+        newLast.high = Number(Math.max(newLast.high, newLast.close).toFixed(2));
+        newLast.low = Number(Math.min(newLast.low, newLast.close).toFixed(2));
+      }
+      state.barCounter = Math.max(state.barCounter, state.candles.length);
+      state.prevClose = Number((live.prevClose || state.candles[0].open || live.spot).toFixed(2));
+      state.pdc = state.prevClose;
+      state.pdh = Number(Math.max(...state.candles.map(c => c.high)).toFixed(2));
+      state.pdl = Number(Math.min(...state.candles.map(c => c.low)).toFixed(2));
+      state.dayHigh = state.pdh;
+      state.dayLow = state.pdl;
+      rebuildBarMetaForLiveCandles();
+      const isNewBar = prevLastTs !== newLast?.timestamp || prevLen !== state.candles.length;
+      evaluateAndStamp(state.candles.length - 1, isNewBar);
+    } else if (Number.isFinite(live.spot) && live.spot > 0 && state.candles.length) {
+      const cur = state.candles.at(-1);
+      cur.close = Number(live.spot.toFixed(2));
+      cur.high = Number(Math.max(cur.high, cur.close).toFixed(2));
+      cur.low = Number(Math.min(cur.low, cur.close).toFixed(2));
+      evaluateAndStamp(state.candles.length - 1, false);
+    }
+
+    if (state.optionChain.length) {
+      const spotNow = state.candles.at(-1)?.close || live.spot || 25893.25;
+      const atmRow = state.optionChain.reduce((a, b) => Math.abs(b.strike - spotNow) < Math.abs(a.strike - spotNow) ? b : a, state.optionChain[0]);
+      if (atmRow) state.straddleVwap = state.straddleVwap * 0.9 + (atmRow.ce_ltp + atmRow.pe_ltp) * 0.1;
+    }
+    renderAll();
+  }
+
+  function ingestBackendPayload(payload) {
+    if (!payload || typeof payload !== 'object') return;
+    if (Array.isArray(payload.candles) && payload.candles.length) {
+      state.candles = payload.candles.slice(-130);
+      state.barCounter = Math.max(state.barCounter, state.candles.length);
+    }
+    if (Array.isArray(payload.option_chain) && payload.option_chain.length) state.optionChain = payload.option_chain;
+    if (Array.isArray(payload.constituents) && payload.constituents.length) state.constituents = payload.constituents;
+    if (Number.isFinite(Number(payload.prev_close))) { state.prevClose = Number(payload.prev_close); state.pdc = state.prevClose; }
+    if (Number.isFinite(Number(payload.pdh))) { state.pdh = Number(payload.pdh); state.dayHigh = state.pdh; }
+    if (Number.isFinite(Number(payload.pdl))) { state.pdl = Number(payload.pdl); state.dayLow = state.pdl; }
+    if (Number.isFinite(Number(payload.fut_basis))) state.futBasis = Number(payload.fut_basis);
+    if (Number.isFinite(Number(payload.fut_oi_chg_pct))) state.futOiChg = Number(payload.fut_oi_chg_pct);
+    if (Number.isFinite(Number(payload.india_vix))) {
+      state.vix = Number(payload.india_vix);
+      const chg = Number(payload.india_vix_chg_pct || 0);
+      state.vixPrev = Number((state.vix / (1 + chg / 100)).toFixed(2)) || state.vix;
+    }
+    if (payload.expiry_label) state.expiryLabel = payload.expiry_label;
+    if (Number.isFinite(Number(payload.dte_days))) state.dteDays = Number(payload.dte_days);
+    if (payload.macro && typeof payload.macro === 'object') state.macro = { ...state.macro, ...payload.macro };
+    if (Array.isArray(payload.bar_meta) && payload.bar_meta.length === state.candles.length) {
+      state.barMeta = payload.bar_meta;
+    } else {
+      rebuildBarMetaForLiveCandles();
+    }
+    if (state.candles.length && state.optionChain.length) {
+      evaluateAndStamp(state.candles.length - 1, false);
+    }
+    brokerState.lastSyncIst = istNowTimeStr();
+    if (payload.warning) {
+      brokerState.lastError = String(payload.warning);
+      brokerState.status = 'error';
+    } else {
+      brokerState.lastError = '';
+      brokerState.status = brokerState.activeBroker === 'sim' ? 'sim' : 'live';
+      brokerState.lastInfo = `Connected via Backend Bridge (${brokerState.backendUrl}) · ${String(payload.broker || brokerState.activeBroker).toUpperCase()} · Spot ${fmt(payload.spot || state.candles.at(-1)?.close || 0, 2)} · ${state.optionChain.length} strikes · ${brokerState.lastSyncIst}`;
+    }
+    updateBrokerBadges();
+    renderAll();
+  }
+
+  function stopLiveBrokerTransport() {
+    if (brokerState.pollTimer) { clearInterval(brokerState.pollTimer); brokerState.pollTimer = null; }
+    if (brokerState.sse) { brokerState.sse.close(); brokerState.sse = null; }
+  }
+
+  async function fetchDirectForBroker(bk, creds, proxyPrefix) {
+    if (bk === 'upstox') return fetchUpstoxDirect(creds, proxyPrefix);
+    if (bk === 'fyers') return fetchFyersDirect(creds, proxyPrefix);
+    if (bk === 'dhan') return fetchDhanDirect(creds, proxyPrefix);
+    if (bk === 'zerodha' || bk === 'nse') {
+      throw new Error(`${bk.toUpperCase()} requires the Scanner Backend Bridge (app_server.py). Switch Connection Mode to "Scanner Backend Bridge" and run ./start.sh.`);
+    }
+    throw new Error(`Unsupported direct broker: ${bk}`);
+  }
+
+  async function syncLiveBrokerNow(isManualTest = false) {
+    const bk = brokerState.activeBroker;
+    if (bk === 'sim' || brokerState.syncBusy) return;
+    brokerState.syncBusy = true;
+    try {
+      if (brokerState.transport === 'backend') {
+        const base = brokerState.backendUrl.replace(/\/+$/, '');
+        const snap = await brokerFetchJson(`${base}/api/snapshot`, {});
+        ingestBackendPayload(snap);
+      } else {
+        const live = await fetchDirectForBroker(bk, brokerState.credentials, brokerState.corsProxy);
+        ingestLiveSnapshot(live);
+        brokerState.lastSyncIst = istNowTimeStr();
+        brokerState.lastError = '';
+        brokerState.status = 'live';
+        brokerState.lastInfo = `${bk.toUpperCase()} Direct Live · Spot ${fmt(live.spot, 2)} · ${live.chain.length} strikes · Expiry ${live.expiryLabel} · ${brokerState.lastSyncIst}`;
+        updateBrokerBadges();
+      }
+      if (isManualTest) showToast(`${bk.toUpperCase()} live snapshot synced`, 'ok');
+    } catch (err) {
+      brokerState.status = 'error';
+      brokerState.lastError = err.message || String(err);
+      updateBrokerBadges();
+      if (isManualTest) showToast(brokerState.lastError, 'err');
+    } finally {
+      brokerState.syncBusy = false;
+    }
+  }
+
+  function startBackendSse(baseUrl) {
+    if (brokerState.sse) { brokerState.sse.close(); brokerState.sse = null; }
+    try {
+      const es = new EventSource(`${baseUrl}/api/stream`);
+      es.onmessage = (evt) => {
+        if (!state.playing || brokerState.activeBroker === 'sim') return;
+        try { ingestBackendPayload(JSON.parse(evt.data)); } catch (_) { /* ignore */ }
+      };
+      es.onerror = () => {
+        if (brokerState.activeBroker !== 'sim' && brokerState.transport === 'backend') {
+          brokerState.status = 'error';
+          brokerState.lastError = `Lost SSE stream to ${baseUrl}. Ensure ./start.sh is running.`;
+          updateBrokerBadges();
+        }
+      };
+      brokerState.sse = es;
+    } catch (_) {
+      // Fallback polling timer handles updates if EventSource is unavailable
+    }
+  }
+
+  function readModalInputsIntoCreds() {
+    const out = { ...brokerState.credentials };
+    document.querySelectorAll('#brokerCredFields [data-cred]').forEach((el) => {
+      out[el.dataset.cred] = el.value.trim();
+    });
+    return out;
+  }
+
+  function renderBrokerCredInputs() {
+    const bk = $('selBrokerModal').value;
+    const fields = BROKER_CRED_SPEC[bk] || [];
+    const transport = $('selTransportMode').value;
+
+    document.querySelectorAll('.broker-pill').forEach((btn) => {
+      const on = btn.dataset.brokerPill === bk;
+      btn.className = `broker-pill px-2.5 py-1 rounded-lg text-xs font-semibold cursor-pointer ${on ? 'bg-[var(--primary)] text-[var(--primary-foreground)] border-0' : 'bg-[var(--secondary)] text-[var(--secondary-foreground)] border border-[var(--border)]'}`;
+    });
+
+    $('brokerTransportWrap').classList.toggle('hidden', bk === 'sim');
+    $('directProxyBox').classList.toggle('hidden', transport !== 'direct');
+    $('backendUrlBox').classList.toggle('hidden', transport !== 'backend');
+
+    if (fields.length) {
+      $('brokerCredFields').innerHTML = fields.map((f) => {
+        const val = escHtml(brokerState.credentials[f.key] || '');
+        return `<div class="space-y-1">
+          <label for="cred_${f.key}" class="block text-xs text-[var(--muted-foreground)] font-medium">${escHtml(f.label)} <code class="mono text-[11px] text-[var(--primary)]">${f.key}</code></label>
+          <div class="flex items-center gap-1.5">
+            <input id="cred_${f.key}" data-cred="${f.key}" type="${f.secret ? 'password' : 'text'}" value="${val}" autocomplete="off" spellcheck="false"
+              class="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg text-xs mono bg-[var(--background)] text-[var(--foreground)] border border-[var(--border)]"
+              placeholder="${escHtml(f.placeholder || '')}" />
+            ${f.secret ? `<button type="button" data-toggle-secret="cred_${f.key}" class="px-2 py-1.5 rounded-lg text-xs bg-[var(--secondary)] text-[var(--muted-foreground)] border border-[var(--border)] cursor-pointer shrink-0">Show</button>` : ''}
+          </div>
+        </div>`;
+      }).join('');
+    } else if (bk === 'nse') {
+      $('brokerCredFields').innerHTML = `<div class="p-2.5 rounded-lg border border-[var(--border)] bg-[var(--background)] text-xs text-[var(--muted-foreground)]">No API key required for <strong>NSE Direct</strong>. Select <strong>Scanner Backend Bridge</strong> (<code>./start.sh</code>) so the Python server handles NSE session cookies.</div>`;
+    } else {
+      $('brokerCredFields').innerHTML = `<div class="p-2.5 rounded-lg border border-[var(--border)] bg-[var(--background)] text-xs text-[var(--muted-foreground)]">Built-in calibrated real-time Nifty 50 simulator — zero API keys or backend required.</div>`;
+    }
+    updateBrokerBadges();
+  }
+
+  function openBrokerModal(preselectBroker = null) {
+    $('selBrokerModal').value = preselectBroker || (brokerState.activeBroker !== 'sim' ? brokerState.activeBroker : 'upstox');
+    $('selTransportMode').value = brokerState.transport;
+    $('selBrokerPoll').value = String(brokerState.pollMs);
+    $('inCorsProxy').value = brokerState.corsProxy;
+    $('inBackendUrl').value = brokerState.backendUrl;
+    $('chkEnableWs').checked = brokerState.enableWs;
+    $('chkRememberCreds').checked = brokerState.rememberCreds;
+    renderBrokerCredInputs();
+    $('brokerModal').classList.remove('hidden');
+  }
+  function closeBrokerModal() {
+    $('brokerModal').classList.add('hidden');
+  }
+
+  async function executeBrokerConnect(testOnly = false) {
+    const bk = $('selBrokerModal').value;
+    const transport = $('selTransportMode').value;
+    const corsProxy = $('inCorsProxy').value.trim();
+    const backendUrl = ($('inBackendUrl').value.trim() || 'http://127.0.0.1:8850').replace(/\/+$/, '');
+    const enableWs = $('chkEnableWs').checked;
+    const pollMs = Number($('selBrokerPoll').value || 5000);
+    const rememberCreds = $('chkRememberCreds').checked;
+    const creds = readModalInputsIntoCreds();
+
+    brokerState.credentials = creds;
+    brokerState.transport = transport;
+    brokerState.corsProxy = corsProxy;
+    brokerState.backendUrl = backendUrl;
+    brokerState.enableWs = enableWs;
+    brokerState.pollMs = pollMs;
+    brokerState.rememberCreds = rememberCreds;
+    saveBrokerPrefs();
+
+    if (bk === 'sim') {
+      stopLiveBrokerTransport();
+      brokerState.activeBroker = 'sim';
+      brokerState.status = 'sim';
+      brokerState.lastError = '';
+      brokerState.lastInfo = 'Built-in calibrated simulator active.';
+      updateBrokerBadges();
+      restartTimer();
+      if (!testOnly) closeBrokerModal();
+      showToast('Switched to Built-In Simulator (SIM)', 'ok');
+      return;
+    }
+
+    const activeBtn = testOnly ? $('btnTestBroker') : $('btnApplyBroker');
+    const origTxt = activeBtn.textContent;
+    activeBtn.disabled = true;
+    activeBtn.textContent = testOnly ? 'Testing...' : 'Connecting...';
+    brokerState.status = 'connecting';
+    brokerState.lastError = '';
+    brokerState.lastInfo = `Connecting to ${bk.toUpperCase()} via ${transport === 'backend' ? backendUrl : 'Direct Browser API'}...`;
+    updateBrokerBadges();
+
+    try {
+      if (transport === 'backend') {
+        const expiryIso = creds.UPSTOX_EXPIRY_ISO || creds.DHAN_EXPIRY_ISO || nextTuesdayIso();
+        const payload = await brokerFetchJson(`${backendUrl}/api/control`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            broker: bk,
+            credentials: creds,
+            enable_ws: enableWs,
+            expiry_iso: expiryIso,
+            timeframe_min: state.timeframeMin,
+            step_bar: true,
+          }),
+        });
+        if (payload.warning) {
+          throw new Error(payload.warning);
+        }
+        if (testOnly) {
+          brokerState.status = brokerState.activeBroker === 'sim' ? 'sim' : 'live';
+          brokerState.lastError = '';
+          brokerState.lastInfo = `Test OK via Backend Bridge · ${bk.toUpperCase()} Spot ${fmt(payload.spot || 0, 2)} · ${(payload.option_chain || []).length} strikes.`;
+          updateBrokerBadges();
+          showToast(`${bk.toUpperCase()} backend test succeeded!`, 'ok');
+        } else {
+          stopLiveBrokerTransport();
+          brokerState.activeBroker = bk;
+          ingestBackendPayload(payload);
+          startBackendSse(backendUrl);
+          brokerState.pollTimer = setInterval(() => { if (state.playing && !brokerState.sse) syncLiveBrokerNow(false); }, pollMs);
+          restartTimer();
+          closeBrokerModal();
+          showToast(`Connected live to ${bk.toUpperCase()} via Backend Bridge`, 'ok');
+        }
+      } else {
+        const live = await fetchDirectForBroker(bk, creds, corsProxy);
+        if (testOnly) {
+          brokerState.status = brokerState.activeBroker === 'sim' ? 'sim' : 'live';
+          brokerState.lastError = '';
+          brokerState.lastInfo = `Test OK (${bk.toUpperCase()} Direct) · Spot ${fmt(live.spot, 2)} · ${live.chain.length} strikes · Expiry ${live.expiryLabel}.`;
+          updateBrokerBadges();
+          showToast(`${bk.toUpperCase()} direct connection succeeded!`, 'ok');
+        } else {
+          stopLiveBrokerTransport();
+          brokerState.activeBroker = bk;
+          ingestLiveSnapshot(live);
+          brokerState.lastSyncIst = istNowTimeStr();
+          brokerState.status = 'live';
+          brokerState.lastError = '';
+          brokerState.lastInfo = `${bk.toUpperCase()} Direct Live · Spot ${fmt(live.spot, 2)} · ${live.chain.length} strikes · Expiry ${live.expiryLabel} · ${brokerState.lastSyncIst}`;
+          updateBrokerBadges();
+          brokerState.pollTimer = setInterval(() => { if (state.playing) syncLiveBrokerNow(false); }, pollMs);
+          restartTimer();
+          closeBrokerModal();
+          showToast(`Connected live to ${bk.toUpperCase()} (${live.chain.length} strikes)`, 'ok');
+        }
+      }
+    } catch (err) {
+      brokerState.status = 'error';
+      brokerState.lastError = err.message || String(err);
+      updateBrokerBadges();
+      showToast(brokerState.lastError, 'err');
+    } finally {
+      activeBtn.disabled = false;
+      activeBtn.textContent = origTxt;
+    }
+  }
+
+  // Broker Modal Event Listeners
+  $('btnBrokerCfg').addEventListener('click', () => openBrokerModal());
+  if ($('btnFeedStatusChip')) $('btnFeedStatusChip').addEventListener('click', () => openBrokerModal());
+  $('btnCloseBrokerModal').addEventListener('click', closeBrokerModal);
+  $('btnCancelBroker').addEventListener('click', closeBrokerModal);
+  $('brokerModal').addEventListener('click', (e) => { if (e.target === $('brokerModal')) closeBrokerModal(); });
+  $('brokerQuickPills').addEventListener('click', (e) => {
+    const pill = e.target.closest('[data-broker-pill]');
+    if (!pill) return;
+    const bk = pill.dataset.brokerPill;
+    $('selBrokerModal').value = bk;
+    if ((bk === 'zerodha' || bk === 'nse') && $('selTransportMode').value === 'direct') {
+      $('selTransportMode').value = 'backend';
+    }
+    renderBrokerCredInputs();
+  });
+  $('selBrokerModal').addEventListener('change', () => {
+    const bk = $('selBrokerModal').value;
+    if ((bk === 'zerodha' || bk === 'nse') && $('selTransportMode').value === 'direct') {
+      $('selTransportMode').value = 'backend';
+    }
+    renderBrokerCredInputs();
+  });
+  $('selTransportMode').addEventListener('change', renderBrokerCredInputs);
+  $('brokerCredFields').addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-toggle-secret]');
+    if (!btn) return;
+    const inp = $(btn.dataset.toggleSecret);
+    if (!inp) return;
+    const showing = inp.type === 'text';
+    inp.type = showing ? 'password' : 'text';
+    btn.textContent = showing ? 'Show' : 'Hide';
+  });
+  $('btnClearCreds').addEventListener('click', () => {
+    brokerState.credentials = {};
+    brokerState.rememberCreds = false;
+    $('chkRememberCreds').checked = false;
+    try { localStorage.removeItem(BROKER_STORAGE_KEY); } catch (_) { /* ignore */ }
+    renderBrokerCredInputs();
+    showToast('Cleared saved broker API keys & tokens', 'ok');
+  });
+  $('btnDisconnectBroker').addEventListener('click', () => {
+    $('selBrokerModal').value = 'sim';
+    executeBrokerConnect(false);
+  });
+  $('btnTestBroker').addEventListener('click', () => executeBrokerConnect(true));
+  $('btnApplyBroker').addEventListener('click', () => executeBrokerConnect(false));
+
   // Event Wiring
   let timer = null;
-  function restartTimer() { clearInterval(timer); timer = setInterval(() => { if (state.playing) stepEngine(false); }, state.speedMs); }
+  function restartTimer() {
+    clearInterval(timer);
+    if (brokerState.activeBroker !== 'sim') { timer = null; return; }
+    timer = setInterval(() => { if (state.playing) stepEngine(false); }, state.speedMs);
+  }
   $('btnPlayPause').addEventListener('click', () => { state.playing = !state.playing; $('btnPlayPause').textContent = state.playing ? 'Pause Live' : 'Resume Live'; $('liveDot').classList.toggle('paused', !state.playing); });
-  $('btnStepBar').addEventListener('click', () => stepEngine(true));
+  $('btnStepBar').addEventListener('click', () => { if (brokerState.activeBroker !== 'sim') syncLiveBrokerNow(true); else stepEngine(true); });
   $('selSpeed').addEventListener('change', (e) => { state.speedMs = Number(e.target.value); restartTimer(); });
-  $('selRegime').addEventListener('change', (e) => { state.regime = e.target.value; state.macroLocked = false; for (let k = 0; k < 4; k++) stepEngine(true); });
+  $('selRegime').addEventListener('change', (e) => { state.regime = e.target.value; state.macroLocked = false; if (brokerState.activeBroker === 'sim') { for (let k = 0; k < 4; k++) stepEngine(true); } });
   $('selTimeframe').addEventListener('change', (e) => {
     state.timeframeMin = Number(e.target.value);
+    if (brokerState.activeBroker !== 'sim') {
+      if (brokerState.transport === 'backend') {
+        brokerFetchJson(`${brokerState.backendUrl.replace(/\/+$/, '')}/api/control`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ timeframe_min: state.timeframeMin }),
+        }).then(ingestBackendPayload).catch((err) => showToast(err.message, 'err'));
+      } else {
+        syncLiveBrokerNow(false);
+      }
+      return;
+    }
     const firstAbs = state.barCounter - state.candles.length;
     state.candles.forEach((c, i) => { c.timestamp = formatTime(firstAbs + i); });
     evaluateAndStamp(state.candles.length - 1, false);
     renderAll();
   });
-  $('selExpiry').addEventListener('change', (e) => { const [lbl, dte] = e.target.value.split('|'); state.expiryLabel = lbl; state.dteDays = Number(dte); stepEngine(true); });
+  $('selExpiry').addEventListener('change', (e) => { const [lbl, dte] = e.target.value.split('|'); state.expiryLabel = lbl; state.dteDays = Number(dte); if (brokerState.activeBroker !== 'sim') syncLiveBrokerNow(false); else stepEngine(true); });
   function getInstDrawings() {
     const k = ui.chartInstrument || 'spot';
     if (!ui.drawings[k]) ui.drawings[k] = [];
@@ -2951,12 +4022,16 @@
 
   // TradingView Keyboard Shortcuts
   window.addEventListener('keydown', (e) => {
+    const k = e.key.toLowerCase();
+    if (k === 'escape' && !$('brokerModal').classList.contains('hidden')) {
+      closeBrokerModal();
+      return;
+    }
     const tag = (e.target && e.target.tagName) || '';
     if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); $('btnDrawUndo').click(); return; }
-    if (e.altKey && e.key.toLowerCase() === 'r') { e.preventDefault(); $('btnAutoScale').click(); return; }
+    if ((e.ctrlKey || e.metaKey) && k === 'z') { e.preventDefault(); $('btnDrawUndo').click(); return; }
+    if (e.altKey && k === 'r') { e.preventDefault(); $('btnAutoScale').click(); return; }
     if (e.ctrlKey || e.metaKey || e.altKey) return;
-    const k = e.key.toLowerCase();
     if (k === 'escape') { if (ui.draftDrawing || ui.measureBox) { ui.draftDrawing = null; ui.measureBox = null; redrawCharts(); } else if (ui.activeTool !== 'crosshair') setActiveTool('crosshair'); else if (ui.isFullscreen) toggleFullscreen(false); }
     else if (k === 'v') setActiveTool('crosshair');
     else if (k === 't') setActiveTool('trendline');
@@ -2993,7 +4068,9 @@
   }).observe($('mainChartWrap'));
   window.addEventListener('themechange', () => { drawMainChart(); drawSubChart(); if (ui.activeTab === 'chain') drawOiChart(); if (ui.activeTab === 'backtest' && ui.btData) drawBtChart(ui.btData); });
 
+  loadSavedBrokerPrefs();
   seedSession();
+  updateBrokerBadges();
   renderAll();
   restartTimer();
 })();
