@@ -250,6 +250,10 @@
               <span>+100 Buy</span>
             </div>
           </div>
+          <div id="ocConfidenceLine" class="flex items-center justify-between gap-2 px-2 py-1 rounded-lg border border-[var(--border)] bg-[var(--background)] text-xs mono" title="Option Chain Confidence: data completeness × factor agreement × flow strength × ΔOI churn × fresh 15-min OI velocity. BUY/SELL require ≥ 45.">
+            <span class="text-[var(--muted-foreground)]">OC Confidence</span><strong id="ocConfidenceVal">—</strong>
+            <span class="text-[var(--muted-foreground)]">15m OI Flow</span><strong id="ocRecentVal">—</strong>
+          </div>
           <div id="pillarGrid" class="grid grid-cols-2 gap-1.5"></div>
         </section>
 
@@ -977,6 +981,54 @@
   }
   const statusOf = (s) => s >= 0.2 ? 'BULLISH' : s <= -0.2 ? 'BEARISH' : 'NEUTRAL';
 
+  // v4.3 Option Chain Flow Helpers (1:1 with scoring_engine.py)
+  const OC_NEAR_BAND = 200, OC_FULL_CHURN = 0.05, OC_FLOOR_CONV = 0.35, OC_RECENT_FULL_CHURN = 0.015, OC_REVERSAL_TH = 0.40;
+  function oiFlowConviction(rows) {
+    const churn = rows.reduce((a, r) => a + Math.abs(r.ce_chg_oi) + Math.abs(r.pe_chg_oi), 0);
+    const base = rows.reduce((a, r) => a + Math.max(r.ce_oi, 0) + Math.max(r.pe_oi, 0), 0);
+    if (base <= 0) return { conv: OC_FLOOR_CONV, ratio: 0 };
+    const ratio = churn / base;
+    return { conv: OC_FLOOR_CONV + (1 - OC_FLOOR_CONV) * Math.min(1, ratio / OC_FULL_CHURN), ratio };
+  }
+  function recentOiVelocity(chain, prevChain, spot, atmK) {
+    if (!prevChain || !prevChain.length) return { score: 0, ratio: 0, avail: false };
+    const pm = new Map(prevChain.map(r => [r.strike, r]));
+    let num = 0, den = 0, churn = 0, base = 0, matched = 0;
+    for (const r of chain) {
+      if (Math.abs(r.strike - atmK) > OC_NEAR_BAND) continue;
+      const p = pm.get(r.strike);
+      if (!p) continue;
+      matched++;
+      const prox = Math.exp(-Math.abs(r.strike - spot) / 160);
+      const dCe = r.ce_oi - p.ce_oi, dPe = r.pe_oi - p.pe_oi;
+      const wCe = Math.max(Math.abs(r.ce_delta || 0.5), 0.15) * prox, wPe = Math.max(Math.abs(r.pe_delta || 0.5), 0.15) * prox;
+      num += dPe * wPe - dCe * wCe;
+      den += Math.abs(dPe) * wPe + Math.abs(dCe) * wCe;
+      churn += Math.abs(dCe) + Math.abs(dPe);
+      base += Math.max(r.ce_oi, 0) + Math.max(r.pe_oi, 0);
+    }
+    if (matched < 3 || den <= 0 || base <= 0) return { score: 0, ratio: 0, avail: matched >= 3 };
+    const ratio = churn / base;
+    return { score: clamp((num / den) * 1.5) * Math.min(1, ratio / OC_RECENT_FULL_CHURN), ratio, avail: true };
+  }
+  // Writer-centric quadrant: OI sign sets polarity; premium only flags buyer-led moves AGAINST spot (no spot echo)
+  function writerCentricQuadrant(chgOi, ltp, prevLtp, spotMove, isCall) {
+    if (chgOi === 0) return 0;
+    const dp = ltp - prevLtp;
+    const thr = Math.max(0.5, 0.02 * Math.max(prevLtp, 0.05));
+    const fav = isCall ? spotMove : -spotMove;
+    let q;
+    if (chgOi > 0) q = (dp > thr && fav < -10) ? 0.70 : dp < -thr ? -1.0 : -0.60;
+    else q = (dp < -thr && fav > 10) ? -0.60 : dp > thr ? 1.0 : 0.60;
+    return isCall ? q : -q;
+  }
+  function ocDataQuality(rows) {
+    if (!rows.length) return 0;
+    const oiOk = rows.filter(r => r.ce_chg_oi !== 0 || r.pe_chg_oi !== 0).length;
+    const pxOk = rows.filter(r => Math.abs(r.ce_ltp - r.ce_prev_ltp) > 0.01 || Math.abs(r.pe_ltp - r.pe_prev_ltp) > 0.01).length;
+    return 0.5 * (oiOk / rows.length) + 0.5 * (pxOk / rows.length);
+  }
+
   // Core v4.0 32-Factor Evaluator (supports ver = 'v2' | 'v3' | 'v4')
   function evaluateScanner(snap, ver = 'v4') {
     const useV3Plus = ver === 'v3' || ver === 'v4';
@@ -1074,7 +1126,8 @@
       : (ceChg > 0 && peChg < 0) ? clamp(intraOiFlow * 1.35 - 0.25)
       : clamp(intraOiFlow * 1.55);
     const totPcrSc = clamp((pcrTot - 0.98) / 0.42);
-    const f11 = clamp(0.28 * totPcrSc + 0.72 * intraPcrSc);
+    const chainConv = oiFlowConviction(chain).conv;
+    const f11 = clamp(0.28 * totPcrSc + 0.72 * intraPcrSc * chainConv);
     addF(11, 'PCR (Total OI & ΔOI)', 'Open Interest', 6.5, f11, `Tot ${pcrTot.toFixed(2)} | Δ ${pcrIntra.toFixed(2)}`, 'ΔOI Flow Priority', f11 > 0.35 ? 'Put writing + Call unwinding dominating chain.' : f11 < -0.35 ? 'Call writing + Put unwinding capping rallies.' : f11 > 0.15 ? 'Put writers edging ahead.' : f11 < -0.15 ? 'Call writers edging ahead.' : 'Balanced OI.');
 
     const atmK = Math.round(spot / STEP) * STEP;
@@ -1084,8 +1137,12 @@
     const wNearPe = nearUse.reduce((a, r) => a + r.pe_chg_oi * Math.max(Math.abs(r.pe_delta || 0.5), 0.15), 0);
     const wNearCe = nearUse.reduce((a, r) => a + r.ce_chg_oi * Math.max(Math.abs(r.ce_delta || 0.5), 0.15), 0);
     const wNearDen = Math.max(nearUse.reduce((a, r) => a + Math.abs(r.pe_chg_oi) * Math.max(Math.abs(r.pe_delta || 0.5), 0.15) + Math.abs(r.ce_chg_oi) * Math.max(Math.abs(r.ce_delta || 0.5), 0.15), 0), 1);
-    const f12 = clamp(((wNearPe - wNearCe) / wNearDen) * 1.65);
-    addF(12, 'Near-ATM ΔOI Differential', 'Open Interest', 6.5, f12, `Net ${(netNear / 1e5) >= 0 ? '+' : ''}${(netNear / 1e5).toFixed(2)}L`, 'Delta-Wt ATM ±4', f12 > 0.2 ? 'Delta-weighted Put writing building institutional floor.' : f12 < -0.2 ? 'Delta-weighted Call writing creating supply wall.' : 'Straddle equilibrium.');
+    const f12Raw = clamp(((wNearPe - wNearCe) / wNearDen) * 1.65);
+    const { conv: nearConv, ratio: nearChurn } = oiFlowConviction(nearUse);
+    const f12 = clamp(f12Raw * nearConv);
+    const recentV = recentOiVelocity(chain, snap.option_chain_prev, spot, atmK);
+    const ocRecent = recentV.score, ocRecentAvail = recentV.avail;
+    addF(12, 'Near-ATM ΔOI Differential', 'Open Interest', 6.5, f12, `Net ${(netNear / 1e5) >= 0 ? '+' : ''}${(netNear / 1e5).toFixed(2)}L${ocRecentAvail ? ` | 15m ${(ocRecent * 100) >= 0 ? '+' : ''}${(ocRecent * 100).toFixed(0)}` : ''}`, `Delta-Wt ATM ±4 | Churn ${(nearChurn * 100).toFixed(1)}%`, f12 > 0.2 ? 'Delta-weighted Put writing building institutional floor.' : f12 < -0.2 ? 'Delta-weighted Call writing creating supply wall.' : 'Straddle equilibrium.');
 
     const ceCand = chain.filter(r => r.strike >= atmK - 50);
     const peCand = chain.filter(r => r.strike <= atmK + 50);
@@ -1101,6 +1158,7 @@
       f13 = clamp(wFlow * 0.85);
       f13Note = `Inside OI corridor ${maxPeR.strike}–${maxCeR.strike}; wall flow ${wFlow >= 0 ? '+' : ''}${wFlow.toFixed(2)}.`;
     }
+    f13 = clamp(f13 * nearConv);
     addF(13, 'OI Walls & Squeeze Trigger', 'Open Interest', 6.0, f13, `S:${maxPeR.strike} | R:${maxCeR.strike}`, 'Wall Defense/Unwind', f13Note);
 
     const dayChg = spot - snap.prev_close;
@@ -1115,24 +1173,21 @@
     const f15 = clamp(((maxPain - spot) / 140) * mpWt);
     addF(15, 'Max Pain Gravity', 'Open Interest', 2.5, f15, `${fmtInt(maxPain)} (${(maxPain - spot) >= 0 ? '+' : ''}${Math.round(maxPain - spot)})`, `DTE ${snap.dte_days.toFixed(1)}d`, `Writer pin gravity around ${fmtInt(maxPain)} (${Math.round(mpWt * 100)}% wt).`);
 
-    // 16. 4-Quadrant Option Chain Strike Buildup & OI Migration
+    // 16. Writer-Centric 4-Quadrant Option Chain Buildup (OI sign = polarity; no spot echo)
     const quadRows = chain.filter(r => Math.abs(r.strike - atmK) <= 250);
     let qNum = 0, qDen = 0;
     for (const r of (quadRows.length ? quadRows : chain)) {
       const prox = Math.exp(-Math.abs(r.strike - spot) / 160);
-      const ceDp = r.ce_ltp - r.ce_prev_ltp, peDp = r.pe_ltp - r.pe_prev_ltp;
       if (r.ce_chg_oi !== 0) {
-        const ceQ = (r.ce_chg_oi < 0 && ceDp >= -0.5) ? 1.0 : (r.ce_chg_oi > 0 && ceDp <= 0.5) ? -1.0 : (r.ce_chg_oi > 0 && ceDp > 0.5) ? 0.70 : -0.60;
-        const w = prox * Math.abs(r.ce_chg_oi); qNum += ceQ * w; qDen += w;
+        const w = prox * Math.abs(r.ce_chg_oi); qNum += writerCentricQuadrant(r.ce_chg_oi, r.ce_ltp, r.ce_prev_ltp, dayChg, true) * w; qDen += w;
       }
       if (r.pe_chg_oi !== 0) {
-        const peQ = (r.pe_chg_oi > 0 && peDp <= 0.5) ? 1.0 : (r.pe_chg_oi < 0 && peDp >= -0.5) ? -1.0 : (r.pe_chg_oi > 0 && peDp > 0.5) ? -0.70 : 0.60;
-        const w = prox * Math.abs(r.pe_chg_oi); qNum += peQ * w; qDen += w;
+        const w = prox * Math.abs(r.pe_chg_oi); qNum += writerCentricQuadrant(r.pe_chg_oi, r.pe_ltp, r.pe_prev_ltp, dayChg, false) * w; qDen += w;
       }
     }
-    const ocQuadSc = qDen > 0 ? clamp(qNum / qDen) : 0;
+    const ocQuadSc = qDen > 0 ? clamp(qNum / qDen) * nearConv : 0;
     const f16 = Math.abs(snap.oi_shift_score || 0) > 0.01 ? clamp(0.75 * ocQuadSc + 0.25 * clamp(snap.oi_shift_score)) : ocQuadSc;
-    addF(16, 'Option Chain 4Q Buildup & Shift', 'Open Interest', 5.5, f16, `${(f16 * 100) >= 0 ? '+' : ''}${(f16 * 100).toFixed(0)} idx (4Q ${(ocQuadSc * 100) >= 0 ? '+' : ''}${(ocQuadSc * 100).toFixed(0)})`, 'ΔOI × ΔLTP Flow', f16 > 0.25 ? 'Put writing + Call short-covering dominating chain.' : f16 < -0.25 ? 'Call writing + Put unwinding dominating chain.' : 'Mixed option chain buildup.');
+    addF(16, 'Option Chain 4Q Buildup & Shift', 'Open Interest', 5.5, f16, `${(f16 * 100) >= 0 ? '+' : ''}${(f16 * 100).toFixed(0)} idx (4Q ${(ocQuadSc * 100) >= 0 ? '+' : ''}${(ocQuadSc * 100).toFixed(0)})`, 'Writer-Centric ΔOI×ΔLTP', f16 > 0.25 ? 'Put writing + Call short-covering dominating chain.' : f16 < -0.25 ? 'Call writing + Put unwinding dominating chain.' : 'Mixed option chain buildup.');
 
     // PILLAR 3: Options, Vol, VRP, GEX Flip & Convexity (10)
     const atmR = chain.reduce((a, b) => Math.abs(b.strike - atmK) < Math.abs(a.strike - atmK) ? b : a, chain[0]);
@@ -1172,6 +1227,16 @@
       : Math.abs(ocFlowBias) < 0.12 ? 0
       : (ocFlowBias * spotDir > 0) ? (ocFlowBias > 0 ? 1 : -1)
       : Math.abs(ocFlowBias) >= 0.35 ? (ocFlowBias > 0 ? 0.45 : -0.45) : 0;
+
+    // v4.3 Option Chain Confidence (0–100) & fresh-flow reversal
+    const ocDir = ocFlowBias > 0.05 ? 1 : ocFlowBias < -0.05 ? -1 : 0;
+    const ocCore = [f11, f12, f13, f16, f20];
+    const ocAgree = ocDir !== 0 ? ocCore.filter(s => s * ocDir > 0.10).length / ocCore.length : 0;
+    const ocStrength = Math.min(1, Math.abs(ocFlowBias) / 0.45);
+    const ocDq = ocDataQuality(nearUse);
+    const recentTerm = ocRecentAvail ? (ocRecent * ocDir > 0.10 ? 1 : ocRecent * ocDir < -0.10 ? 0 : 0.5) : 0.5;
+    const ocConfidence = Number((100 * ocDq * (0.35 * ocAgree + 0.30 * ocStrength + 0.20 * nearConv + 0.15 * recentTerm)).toFixed(1));
+    const ocFlowReversal = !!(ocRecentAvail && Math.abs(ocRecent) >= OC_REVERSAL_TH && ocRecent * ocFlowBias < 0);
 
     const f17 = (dayChg > 0 && vixChg <= 0.5) ? 0.7 : (dayChg < 0 && vixChg > 2.5) ? -0.9 : (dayChg < 0 && vixChg < -1.5) ? -0.25 : (dayChg > 0 && vixChg > 3) ? 0.25 : clamp(-vixChg / 5);
     addF(17, 'India VIX & Divergence', 'Options & Vol', 3.0, f17, `VIX ${vix.toFixed(2)} (${vixChg >= 0 ? '+' : ''}${vixChg.toFixed(1)}%)`, 'Normal 12–18', f17 > 0.2 ? 'Stable/cooling VIX supports bull trend.' : f17 < -0.4 ? 'Spiking VIX accelerates PE gains.' : 'Neutral VIX.');
@@ -1301,8 +1366,9 @@
       ? !((techSc > 15 && oiSc < -10) || (techSc < -15 && oiSc > 10))
       : !((techSc > 25 && oiSc < -25) || (techSc < -25 && oiSc > 25));
     const htfBullOk = htfBias !== 'BEARISH', htfBearOk = htfBias !== 'BULLISH';
-    const ocBullOk = oiSc >= 12 && ocPillarSc >= 14 && ceAboveVwap;
-    const ocBearOk = oiSc <= -12 && ocPillarSc <= -14 && peAboveVwap;
+    const ocConfOk = useV4 ? ocConfidence >= 45 : true;
+    const ocBullOk = oiSc >= 12 && ocPillarSc >= 14 && ceAboveVwap && ocConfOk && !(useV4 && ocRecentAvail && ocRecent <= -OC_REVERSAL_TH);
+    const ocBearOk = oiSc <= -12 && ocPillarSc <= -14 && peAboveVwap && ocConfOk && !(useV4 && ocRecentAvail && ocRecent >= OC_REVERSAL_TH);
     const minStrongF = useV4 ? 18 : ver === 'v3' ? 16 : 13;
     const exhPen = (useV4 && chasingExh) ? 6 : 0;
     const strongTh = 45 + (useV3Plus ? sess.penalty : 0) + exhPen;
@@ -1323,9 +1389,9 @@
 
     let signal = 'NEUTRAL';
     if (useV3Plus && sess.cutoff) signal = 'NEUTRAL';
-    else if (composite >= strongTh && techSc >= 18 && oiSc >= (useV4 ? 22 : 15) && (ocBullOk || !useV4) && bullPil >= 3 && trendOk && bullCnt >= minStrongF && (htfBullOk || !useV3Plus) && (!ivCrushTrap || !useV3Plus) && !exhBlock) signal = 'STRONG BUY';
+    else if (composite >= strongTh && techSc >= 18 && oiSc >= (useV4 ? 22 : 15) && (ocBullOk || !useV4) && (nearConv >= 0.60 || !useV4) && bullPil >= 3 && trendOk && bullCnt >= minStrongF && (htfBullOk || !useV3Plus) && (!ivCrushTrap || !useV3Plus) && !exhBlock) signal = 'STRONG BUY';
     else if (composite >= modTh && noConf && stradOk && (trendOk || !useV4) && (ocBullOk || !useV4) && (!ivCrushTrap || !useV3Plus) && !exhBlock) signal = 'BUY';
-    else if (composite <= -strongTh && techSc <= -18 && oiSc <= (useV4 ? -22 : -15) && (ocBearOk || !useV4) && bearPil >= 3 && trendOk && bearCnt >= minStrongF && (htfBearOk || !useV3Plus) && (!ivCrushTrap || !useV3Plus) && !exhBlock) signal = 'STRONG SELL';
+    else if (composite <= -strongTh && techSc <= -18 && oiSc <= (useV4 ? -22 : -15) && (ocBearOk || !useV4) && (nearConv >= 0.60 || !useV4) && bearPil >= 3 && trendOk && bearCnt >= minStrongF && (htfBearOk || !useV3Plus) && (!ivCrushTrap || !useV3Plus) && !exhBlock) signal = 'STRONG SELL';
     else if (composite <= -modTh && noConf && stradOk && (trendOk || !useV4) && (ocBearOk || !useV4) && (!ivCrushTrap || !useV3Plus) && !exhBlock) signal = 'SELL';
 
     // 4-Regime Strategy Playbook
@@ -1422,6 +1488,8 @@
     }
 
     return {
+      oc_confidence: ocConfidence, oc_flow_bias: Number(ocFlowBias.toFixed(3)), oc_flow_recent: Number(ocRecent.toFixed(3)),
+      oc_flow_reversal: ocFlowReversal, oc_flow_intensity_pct: Number((nearChurn * 100).toFixed(2)), oc_data_quality: Number(ocDq.toFixed(2)),
       signal, composite_score: Number(composite.toFixed(2)), pillar_scores: pillarScores, pillar_weights: tgtWts,
       bullish_count: bullCnt, bearish_count: bearCnt, neutral_count: neutCnt, gates,
       pcr_total: Number(pcrTot.toFixed(2)), pcr_intraday: Number(pcrIntra.toFixed(2)), max_pain: maxPain,
@@ -1676,6 +1744,19 @@
     if (dayPnl <= state.dailyLossLimit) state.breakerLocked = true;
   }
 
+  // v4.3: bar-open option chain per candle timestamp -> option_chain_prev (~15 min / 3 bars back) for fresh OI velocity
+  function prevChainForVelocity(barIdx, lookback = 3) {
+    if (!(state.chainHist instanceof Map)) state.chainHist = new Map();
+    const c = state.candles[barIdx];
+    if (!c || !state.optionChain || !state.optionChain.length) return null;
+    if (!state.chainHist.has(c.timestamp)) {
+      state.chainHist.set(c.timestamp, state.optionChain);
+      while (state.chainHist.size > 12) state.chainHist.delete(state.chainHist.keys().next().value);
+    }
+    const back = state.candles[barIdx - lookback];
+    return back ? (state.chainHist.get(back.timestamp) || null) : null;
+  }
+
   function evaluateAndStamp(barIdx, newBar) {
     const c = state.candles[barIdx];
     const snap = {
@@ -1685,6 +1766,7 @@
       iv_percentile: Math.max(15, Math.min(88, (state.vix - 10) * 8)), dte_days: state.dteDays, expiry_label: state.expiryLabel,
       straddle_vwap: state.straddleVwap, oi_shift_score: state.oiShift, option_chain: state.optionChain,
       fundamentals: { ...state.macro, constituents: state.constituents }, timeframe_min: state.timeframeMin,
+      option_chain_prev: prevChainForVelocity(barIdx),
     };
     const ev = evaluateScanner(snap, 'v4');
     state.latestEval = ev;
@@ -1777,6 +1859,7 @@
 
   function seedSession() {
     let px = 25885;
+    state.chainHist = new Map();
     state.sessionAnchor = state.prevClose;
     state.dayHigh = px;
     state.dayLow = px;
@@ -1873,7 +1956,9 @@
       for (const day of days) {
         let pos = null, lastEx = -10, dayPnl = 0, cLoss = 0;
         for (let i = 16; i < day.length; i++) {
-          const item = day[i], ev = evaluateScanner(item.snap, ver);
+          const item = day[i];
+          item.snap.option_chain_prev = i >= 3 ? day[i - 3].snap.option_chain : null;
+          const ev = evaluateScanner(item.snap, ver);
           if (pos) {
             pos.bars++;
             const lp = getP(item.snap.option_chain, pos.k, pos.t);
@@ -2613,6 +2698,13 @@
     $('compositeBar').style.width = `${hw}%`;
     $('compositeBar').style.background = ev.composite_score >= 21 ? 'var(--success)' : ev.composite_score <= -21 ? 'var(--error)' : 'var(--warning)';
     $('factorVoteCounts').textContent = `${ev.bullish_count} Bull · ${ev.neutral_count} Neut · ${ev.bearish_count} Bear`;
+    if ($('ocConfidenceVal')) {
+      const ocC = Number(ev.oc_confidence || 0), ocR = Number(ev.oc_flow_recent || 0);
+      $('ocConfidenceVal').textContent = `${ocC.toFixed(0)}%`;
+      $('ocConfidenceVal').style.color = ocC >= 65 ? 'var(--success)' : ocC >= 45 ? 'var(--warning, #f59e0b)' : 'var(--error)';
+      $('ocRecentVal').textContent = ev.oc_flow_reversal ? `REVERSAL ${ocR >= 0 ? '+' : ''}${(ocR * 100).toFixed(0)}` : `${ocR >= 0 ? '+' : ''}${(ocR * 100).toFixed(0)}`;
+      $('ocRecentVal').style.color = ev.oc_flow_reversal ? 'var(--error)' : ocR > 0.1 ? 'var(--success)' : ocR < -0.1 ? 'var(--error)' : 'var(--muted-foreground)';
+    }
 
     $('pillarGrid').innerHTML = ['Technical', 'Open Interest', 'Options & Vol', 'Fundamental'].map(k => {
       const s = ev.pillar_scores[k] || 0, wt = Math.round(ev.pillar_weights[k] || 25);
@@ -3408,7 +3500,10 @@
   function ingestLiveSnapshot(live) {
     if (live.expiryLabel) state.expiryLabel = live.expiryLabel;
     if (Number.isFinite(live.dteDays) && live.dteDays > 0) state.dteDays = live.dteDays;
-    if (Array.isArray(live.chain) && live.chain.length) state.optionChain = live.chain;
+    if (Array.isArray(live.chain) && live.chain.length) {
+      if (!brokerState.liveSeeded) state.chainHist = new Map();
+      state.optionChain = live.chain;
+    }
     if (Number.isFinite(live.vix) && live.vix > 0) state.vix = Number(live.vix.toFixed(2));
     if (Number.isFinite(live.vixPrev) && live.vixPrev > 0) state.vixPrev = Number(live.vixPrev.toFixed(2));
     if (Number.isFinite(live.bnfChg)) state.macro.bank_nifty_chg_pct = live.bnfChg;

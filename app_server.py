@@ -182,6 +182,8 @@ class LiveScannerEngine:
         self.candles: List[Candle] = []
         self.bar_meta: List[Dict[str, Any]] = []
         self.option_chain: List[OptionStrikeRow] = []
+        # Bar-open option chain per candle timestamp (rolling) -> feeds ~15-min fresh OI velocity to the engine
+        self._chain_hist: Dict[str, List[OptionStrikeRow]] = {}
         self.signals_log: List[Dict[str, Any]] = []
         self.positions: List[PaperPosition] = []
         self._pos_seq = 1
@@ -482,9 +484,23 @@ class LiveScannerEngine:
             constituents=[ConstituentTick(c.symbol, c.weight, c.chg_pct) for c in self.constituents],
         )
 
+    def _prev_chain_for_velocity(self, lookback_bars: int = 3) -> Optional[List[OptionStrikeRow]]:
+        """Store the bar-open chain per candle and return the chain from ~15 min (3 x 5m bars) earlier."""
+        if not self.candles or not self.option_chain:
+            return None
+        cur_ts = self.candles[-1].timestamp
+        if cur_ts not in self._chain_hist:
+            self._chain_hist[cur_ts] = self.option_chain
+            while len(self._chain_hist) > 12:
+                self._chain_hist.pop(next(iter(self._chain_hist)))
+        if len(self.candles) <= lookback_bars:
+            return None
+        return self._chain_hist.get(self.candles[-1 - lookback_bars].timestamp)
+
     def _evaluate_and_stamp(self, bar_idx: int) -> None:
         spot = self.candles[-1].close
         vix_chg = ((self.vix - self.vix_prev) / self.vix_prev) * 100.0
+        prev_chain = self._prev_chain_for_velocity()
         snap = MarketSnapshot(
             candles=self.candles,
             spot=spot,
@@ -504,6 +520,7 @@ class LiveScannerEngine:
             oi_shift_score=self.oi_shift_vel,
             option_chain=self.option_chain,
             fundamentals=self._current_fundamentals(),
+            option_chain_prev=prev_chain,
         )
         ev = evaluate_scanner(snap)
         ev_dict = ev.to_dict()
@@ -583,6 +600,7 @@ class LiveScannerEngine:
             self.candles = []
             self.bar_meta = []
             self.signals_log = []
+            self._chain_hist = {}
             self._last_signal_bar = -20
             self._last_signal_type = "NEUTRAL"
             self._bar_counter = 0

@@ -290,6 +290,15 @@ function renderRightRail(data) {
   bar.style.background = comp >= 20 ? 'var(--bull)' : comp <= -20 ? 'var(--bear)' : 'var(--warn)';
 
   $('factorVoteCounts').textContent = `${ev.bullish_count} Bull · ${ev.neutral_count} Neut · ${ev.bearish_count} Bear`;
+  if ($('ocConfidenceVal')) {
+    const ocC = Number(ev.oc_confidence || 0);
+    const ocR = Number(ev.oc_flow_recent || 0);
+    $('ocConfidenceVal').textContent = `${ocC.toFixed(0)}%`;
+    $('ocConfidenceVal').style.color = ocC >= 65 ? 'var(--bull)' : ocC >= 45 ? 'var(--warn)' : 'var(--bear)';
+    const rTxt = `${ocR >= 0 ? '+' : ''}${(ocR * 100).toFixed(0)}`;
+    $('ocRecentVal').textContent = ev.oc_flow_reversal ? `REVERSAL ${rTxt}` : rTxt;
+    $('ocRecentVal').style.color = ev.oc_flow_reversal ? 'var(--bear)' : ocR > 0.1 ? 'var(--bull)' : ocR < -0.1 ? 'var(--bear)' : '';
+  }
 
   const pillars = ev.pillar_scores || {};
   const pWts = ev.pillar_weights || {};

@@ -253,6 +253,8 @@ def _simulate_strategy(dataset: List[List[Dict[str, Any]]], ver: str) -> Backtes
             if i < 16:
                 continue
             snap: MarketSnapshot = item["snap"]
+            # Rolling ~15-min (3 x 5m bars) option chain for fresh OI velocity / flow-reversal detection
+            snap.option_chain_prev = day[i - 3]["snap"].option_chain if i >= 3 else None
             ev = evaluate_scanner(snap, strategy_version=ver)  # type: ignore[arg-type]
 
             # Manage open position
