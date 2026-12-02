@@ -38,6 +38,8 @@ from broker_adapters import (
     BaseBrokerAdapter,
     broker_status_summary,
     compute_dte_days,
+    exchange_fyers_auth_code,
+    exchange_upstox_auth_code,
     format_expiry_label,
     get_broker_adapter,
     next_tuesday_expiry_iso,
@@ -1352,6 +1354,30 @@ class FullStackHandler(BaseHTTPRequestHandler):
             try:
                 payload = self.engine.apply_control(body)
                 self._send_json(payload)
+            except Exception as exc:
+                self._send_json({"error": str(exc)}, status=400)
+            return
+
+        if path == "/api/oauth/exchange":
+            bk = str(body.get("broker", "")).lower().strip()
+            try:
+                if bk == "fyers":
+                    result = exchange_fyers_auth_code(
+                        app_id=str(body.get("app_id", "")),
+                        secret_id=str(body.get("secret_id", "")),
+                        auth_code_or_url=str(body.get("code") or body.get("auth_code") or ""),
+                    )
+                elif bk == "upstox":
+                    result = exchange_upstox_auth_code(
+                        api_key=str(body.get("api_key", "")),
+                        api_secret=str(body.get("api_secret", "")),
+                        redirect_uri=str(body.get("redirect_uri", "")),
+                        code_or_url=str(body.get("code") or body.get("auth_code") or ""),
+                    )
+                else:
+                    self._send_json({"error": "broker must be 'fyers' or 'upstox'"}, status=400)
+                    return
+                self._send_json({"status": "ok", **result, "brokers": broker_status_summary()})
             except Exception as exc:
                 self._send_json({"error": str(exc)}, status=400)
             return

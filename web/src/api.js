@@ -25,6 +25,17 @@ export async function postControl(patch) {
   return data;
 }
 
+export async function exchangeOauthCode(payload) {
+  const resp = await fetch('/api/oauth/exchange', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await resp.json();
+  if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+  return data;
+}
+
 export async function openPaperTrade(lots, optionType = null, moneyness = null) {
   const resp = await fetch('/api/paper-trade', {
     method: 'POST',

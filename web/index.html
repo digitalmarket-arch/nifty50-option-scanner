@@ -506,6 +506,23 @@
         </select>
       </div>
       <div id="brokerCredFields" class="field-stack"></div>
+      <div id="brokerOauthBox" class="field-stack hidden" style="padding:10px;border:1px solid var(--border);border-radius:8px;background:var(--bg)">
+        <div style="font-size:12px;font-weight:700;color:var(--accent)" id="oauthTitle">Generate Daily Access Token (OAuth 2.0)</div>
+        <div class="muted" style="font-size:11px" id="oauthSubtitle">Generate today's Access Token via broker OAuth login.</div>
+        <div id="oauthCredInputs" class="field-stack"></div>
+        <div class="controls-group">
+          <button id="btnOauthOpenLogin" type="button" class="btn btn-primary btn-sm">1. Open Broker Login</button>
+          <button id="btnOauthCopyUrl" type="button" class="btn btn-sm">Copy Login URL</button>
+        </div>
+        <div class="field-stack">
+          <label for="inOauthCode">2. Paste Redirected URL or <code>auth_code</code> / <code>code</code></label>
+          <div class="controls-group">
+            <input id="inOauthCode" type="text" class="input mono" style="flex:1" placeholder="Paste full redirected URL (?auth_code=...) or raw code" />
+            <button id="btnOauthExchange" type="button" class="btn btn-primary btn-sm">Generate Token</button>
+          </div>
+        </div>
+        <div id="oauthStatusMsg" class="mono muted" style="font-size:11px"></div>
+      </div>
       <label class="field-inline">
         <input type="checkbox" id="chkEnableWs" checked />
         <span>Enable Live WebSocket Tick Streaming (requires broker SDK installed)</span>

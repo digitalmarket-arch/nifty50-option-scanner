@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import csv
 import gzip
+import hashlib
 import io
 import json
 import math
@@ -1422,3 +1423,169 @@ def broker_status_summary() -> Dict[str, Dict[str, Any]]:
             "ws_supported": True,
         }
     return out
+
+
+# ---------------------------------------------------------------------------
+# OAuth 2.0 Token Exchange Helpers (Fyers API v3 & Upstox API v2)
+# ---------------------------------------------------------------------------
+
+def _http_form_json(
+    url: str,
+    form_data: Dict[str, str],
+    headers: Optional[Dict[str, str]] = None,
+    timeout: float = 10.0,
+) -> dict:
+    """Perform an HTTPS application/x-www-form-urlencoded POST returning JSON with browser headers."""
+    req_headers = _browser_headers(headers)
+    req_headers["Content-Type"] = "application/x-www-form-urlencoded"
+    req_headers["Accept"] = "application/json"
+
+    try:
+        import requests  # type: ignore
+    except ImportError:
+        requests = None
+
+    if requests is not None:
+        resp = requests.post(url, data=form_data, headers=req_headers, timeout=timeout)
+        if resp.status_code >= 400:
+            snippet = (resp.text or "").strip()[:240]
+            raise RuntimeError(f"HTTP {resp.status_code} from {urllib.parse.urlparse(url).netloc}: {snippet or resp.reason}")
+        return resp.json()
+
+    encoded = urllib.parse.urlencode(form_data).encode("utf-8")
+    req = urllib.request.Request(url, data=encoded, headers=req_headers, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw_bytes = resp.read()
+            if resp.headers.get("Content-Encoding", "").lower() == "gzip" or raw_bytes[:2] == b"\x1f\x8b":
+                raw_bytes = gzip.decompress(raw_bytes)
+            return json.loads(raw_bytes.decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        err_bytes = exc.read() if exc.fp else b""
+        if err_bytes[:2] == b"\x1f\x8b":
+            try:
+                err_bytes = gzip.decompress(err_bytes)
+            except Exception:
+                pass
+        snippet = err_bytes.decode("utf-8", errors="replace").strip()[:240]
+        raise RuntimeError(f"HTTP {exc.code} from {urllib.parse.urlparse(url).netloc}: {snippet or exc.reason}") from exc
+
+
+def extract_oauth_code(raw_value: str, param_names: Tuple[str, ...] = ("auth_code", "code")) -> str:
+    """Extract an OAuth authorization code from either a full redirected callback URL or raw code string."""
+    text = str(raw_value or "").strip()
+    if not text:
+        return ""
+    if "://" in text or "?" in text or "&" in text or "=" in text:
+        parsed = urllib.parse.urlparse(text)
+        qs_str = parsed.query if parsed.query else (text.split("?", 1)[-1] if "?" in text else text)
+        params = urllib.parse.parse_qs(qs_str, keep_blank_values=False)
+        for name in param_names:
+            vals = params.get(name)
+            if vals and vals[0].strip():
+                return vals[0].strip()
+    return text
+
+
+def build_fyers_auth_url(app_id: str, redirect_uri: str, state: str = "nifty50_fyers") -> str:
+    """Build Fyers API v3 OAuth login URL (`generate-authcode`)."""
+    qs = urllib.parse.urlencode({
+        "client_id": app_id.strip(),
+        "redirect_uri": redirect_uri.strip(),
+        "response_type": "code",
+        "state": state,
+    })
+    return f"https://api-t1.fyers.in/api/v3/generate-authcode?{qs}"
+
+
+def exchange_fyers_auth_code(
+    app_id: str,
+    secret_id: str,
+    auth_code_or_url: str,
+    timeout: float = 10.0,
+) -> Dict[str, Any]:
+    """Exchange a Fyers v3 `auth_code` (or redirected URL) for a daily `access_token` via `validate-authcode`."""
+    clean_app = app_id.strip()
+    clean_secret = secret_id.strip()
+    code = extract_oauth_code(auth_code_or_url, ("auth_code", "code"))
+    if not clean_app or not clean_secret:
+        raise BrokerAuthError("Both FYERS_APP_ID and FYERS_SECRET_ID are required to exchange an auth_code.")
+    if not code:
+        raise BrokerAuthError("Provide the Fyers auth_code or the full redirected URL.")
+
+    app_id_hash = hashlib.sha256(f"{clean_app}:{clean_secret}".encode("utf-8")).hexdigest()
+    resp = _http_json(
+        "https://api-t1.fyers.in/api/v3/validate-authcode",
+        headers={"Accept": "application/json"},
+        method="POST",
+        payload={
+            "grant_type": "authorization_code",
+            "appIdHash": app_id_hash,
+            "code": code,
+        },
+        timeout=timeout,
+    )
+    if str(resp.get("s", "")).lower() == "error" or not resp.get("access_token"):
+        msg = resp.get("message") or str(resp)
+        raise BrokerAuthError(f"Fyers validate-authcode failed: {msg}")
+    token = str(resp["access_token"]).strip()
+    os.environ["FYERS_APP_ID"] = clean_app
+    os.environ["FYERS_ACCESS_TOKEN"] = token
+    return {
+        "broker": "fyers",
+        "app_id": clean_app,
+        "access_token": token,
+        "refresh_token": str(resp.get("refresh_token", "") or ""),
+    }
+
+
+def build_upstox_auth_url(api_key: str, redirect_uri: str, state: str = "nifty50_upstox") -> str:
+    """Build Upstox API v2 OAuth login dialog URL."""
+    qs = urllib.parse.urlencode({
+        "response_type": "code",
+        "client_id": api_key.strip(),
+        "redirect_uri": redirect_uri.strip(),
+        "state": state,
+    })
+    return f"https://api.upstox.com/v2/login/authorization/dialog?{qs}"
+
+
+def exchange_upstox_auth_code(
+    api_key: str,
+    api_secret: str,
+    redirect_uri: str,
+    code_or_url: str,
+    timeout: float = 10.0,
+) -> Dict[str, Any]:
+    """Exchange an Upstox v2 OAuth `code` (or redirected URL) for a daily `access_token`."""
+    clean_key = api_key.strip()
+    clean_secret = api_secret.strip()
+    clean_uri = redirect_uri.strip()
+    code = extract_oauth_code(code_or_url, ("code", "auth_code"))
+    if not clean_key or not clean_secret or not clean_uri:
+        raise BrokerAuthError("UPSTOX_API_KEY, UPSTOX_API_SECRET, and UPSTOX_REDIRECT_URI are required.")
+    if not code:
+        raise BrokerAuthError("Provide the Upstox authorization code or the full redirected URL.")
+
+    resp = _http_form_json(
+        "https://api.upstox.com/v2/login/authorization/token",
+        form_data={
+            "code": code,
+            "client_id": clean_key,
+            "client_secret": clean_secret,
+            "redirect_uri": clean_uri,
+            "grant_type": "authorization_code",
+        },
+        timeout=timeout,
+    )
+    if str(resp.get("status", "")).lower() == "error" or not resp.get("access_token"):
+        errs = resp.get("errors") or []
+        msg = (errs[0].get("message") if errs and isinstance(errs[0], dict) else None) or resp.get("message") or str(resp)
+        raise BrokerAuthError(f"Upstox token exchange failed: {msg}")
+    token = str(resp["access_token"]).strip()
+    os.environ["UPSTOX_ACCESS_TOKEN"] = token
+    return {
+        "broker": "upstox",
+        "access_token": token,
+    }
+
