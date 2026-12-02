@@ -1,0 +1,970 @@
+"""Comprehensive unit & full-stack tests for v4.0 32-factor Pro Quant scanner, broker adapters, Multi-Leg Playbook, Portfolio Greeks & 3-way backtester."""
+
+import gzip
+import json
+import os
+import sys
+import threading
+import types
+import unittest
+import urllib.request
+from datetime import datetime
+from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
+
+from backtest_engine import run_ab_backtest
+from broker_adapters import (
+    BROWSER_USER_AGENT,
+    BrokerAuthError,
+    BrokerConfig,
+    DhanHQAdapter,
+    FyersAdapter,
+    IST,
+    LiveCandleAggregator,
+    UpstoxAdapter,
+    ZerodhaKiteAdapter,
+    _browser_headers,
+    _http_json,
+    broker_status_summary,
+    get_broker_adapter,
+    solve_implied_volatility,
+)
+from nse_live_server import ScannerHTTPHandler, ScannerService, build_synthetic_snapshot
+from scoring_engine import (
+    NIFTY_LOT_SIZE,
+    black_scholes_greeks,
+    black_scholes_vega,
+    classify_market_regime,
+    classify_nse_session,
+    compute_gamma_flip_strike,
+    compute_max_pain,
+    compute_realized_volatility,
+    evaluate_scanner,
+    resample_htf_candles,
+)
+
+
+class TestNifty50OptionScannerV4(unittest.TestCase):
+    def test_black_scholes_vega_and_iv_solver_roundtrip(self) -> None:
+        spot, strike, t, vol = 25900.0, 25950.0, 7.0 / 365.0, 0.165
+        ce_p, ce_d, ce_g, ce_th = black_scholes_greeks(spot, strike, t, vol, option_type="CE")
+        pe_p, pe_d, pe_g, pe_th = black_scholes_greeks(spot, strike, t, vol, option_type="PE")
+        vega = black_scholes_vega(spot, strike, t, vol)
+        self.assertAlmostEqual(ce_d - pe_d, 1.0, places=3)
+        self.assertAlmostEqual(ce_g, pe_g, places=5)
+        self.assertLess(ce_th, 0.0)
+        self.assertLess(pe_th, 0.0)
+        self.assertGreater(vega, 5.0)
+
+        self.assertAlmostEqual(solve_implied_volatility(ce_p, spot, strike, t, "CE"), 16.5, delta=0.15)
+        self.assertAlmostEqual(solve_implied_volatility(pe_p, spot, strike, t, "PE"), 16.5, delta=0.15)
+
+    def test_exactly_32_factors_and_dynamic_regime_100_weight(self) -> None:
+        snap = build_synthetic_snapshot("adaptive", seed=101)
+        for dte, vix, adx_case in [(0.5, 15.0, "EXPIRY_GAMMA"), (5.0, 21.0, "HIGH_VIX_EVENT"), (5.0, 14.5, "NORMAL")]:
+            snap.dte_days = dte
+            snap.india_vix = vix
+            res = evaluate_scanner(snap)
+            self.assertEqual(len(res.factors), 32)
+            self.assertAlmostEqual(sum(f.weight for f in res.factors), 100.0, places=3)
+            self.assertEqual(res.bullish_count + res.bearish_count + res.neutral_count, 32)
+            self.assertEqual(res.trade_ticket.lot_size, NIFTY_LOT_SIZE)
+            self.assertEqual(len(res.gates), 9)
+            if adx_case != "NORMAL":
+                self.assertEqual(res.market_regime, adx_case)
+
+    def test_realized_vol_and_gamma_flip_helpers(self) -> None:
+        snap = build_synthetic_snapshot("bull_breakout", seed=7)
+        rv = compute_realized_volatility(snap.candles, timeframe_min=5)
+        self.assertGreaterEqual(rv, 6.0)
+        self.assertLessEqual(rv, 48.0)
+        gflip = compute_gamma_flip_strike(snap.option_chain, snap.spot)
+        self.assertGreaterEqual(gflip, min(r.strike for r in snap.option_chain) - 50)
+        self.assertLessEqual(gflip, max(r.strike for r in snap.option_chain) + 50)
+        reg, wts = classify_market_regime(dte_days=0.8, vix=15.0, iv_percentile=40.0, adx=22.0, htf_score=0.5)
+        self.assertEqual(reg, "EXPIRY_GAMMA")
+        self.assertAlmostEqual(sum(wts.values()), 100.0, places=4)
+
+    def test_bull_breakout_triggers_strong_buy(self) -> None:
+        snap = build_synthetic_snapshot("bull_breakout", seed=7)
+        snap.candles[-1].timestamp = "10:15"
+        res = evaluate_scanner(snap)
+        self.assertEqual(res.signal, "STRONG BUY")
+        self.assertEqual(res.htf_bias, "BULLISH")
+        self.assertGreaterEqual(res.composite_score, 45.0)
+        self.assertEqual(res.trade_ticket.option_type, "CE")
+        self.assertGreater(res.trade_ticket.target_1_premium, res.trade_ticket.ltp)
+        self.assertLess(res.trade_ticket.stop_loss_premium, res.trade_ticket.ltp)
+
+    def test_bear_distribution_asymmetric_vega_and_panic_spread(self) -> None:
+        snap = build_synthetic_snapshot("bear_distribution", seed=11)
+        snap.candles[-1].timestamp = "14:00"
+        # Normal bear expansion (VIX 18.5 < 21.5): keeps Naked ITM Put convexity for Delta+Vega tailwind
+        snap.india_vix = 18.5
+        snap.iv_percentile = 58.0
+        res_naked = evaluate_scanner(snap)
+        self.assertEqual(res_naked.signal, "STRONG SELL")
+        self.assertEqual(res_naked.trade_ticket.strategy_kind, "NAKED_LONG")
+
+        # Panic IV (VIX 22.8 >= 21.5): automatically switches to 250pt Bear Put Debit Spread
+        snap.india_vix = 22.8
+        snap.iv_percentile = 84.0
+        res_panic = evaluate_scanner(snap)
+        self.assertEqual(res_panic.trade_ticket.strategy_kind, "DEBIT_SPREAD")
+        self.assertEqual(len(res_panic.trade_ticket.legs), 2)
+        self.assertIsNotNone(res_panic.trade_ticket.spread_net_debit)
+
+    def test_high_iv_bull_auto_recommends_200pt_debit_spread(self) -> None:
+        snap = build_synthetic_snapshot("bull_breakout", seed=7)
+        snap.candles[-1].timestamp = "10:15"
+        snap.india_vix = 21.2
+        snap.iv_percentile = 78.0
+        res = evaluate_scanner(snap)
+        self.assertEqual(res.trade_ticket.strategy_kind, "DEBIT_SPREAD")
+        self.assertIn("BULL CALL DEBIT SPREAD", res.trade_ticket.strategy_mode)
+        self.assertEqual(len(res.trade_ticket.legs), 2)
+        self.assertIsNotNone(res.trade_ticket.spread_hedge_contract)
+        self.assertIsNotNone(res.trade_ticket.spread_net_debit)
+
+    def test_theta_chop_suppressed_to_neutral_with_iron_condor_playbook(self) -> None:
+        snap = build_synthetic_snapshot("theta_chop", seed=19)
+        snap.candles[-1].timestamp = "12:15"
+        res = evaluate_scanner(snap)
+        self.assertEqual(res.signal, "NEUTRAL")
+        self.assertEqual(res.trade_ticket.option_type, "NONE")
+        self.assertEqual(res.trade_ticket.strategy_kind, "IRON_CONDOR")
+        self.assertEqual(len(res.trade_ticket.legs), 4)
+        self.assertGreater(res.trade_ticket.net_credit or 0.0, 5.0)
+        self.assertGreater(res.trade_ticket.pop_est_pct or 0.0, 40.0)
+
+    def test_nse_closing_cutoff_blocks_fresh_option_entry(self) -> None:
+        self.assertEqual(classify_nse_session("15:15")[2], True)
+        self.assertEqual(classify_nse_session("12:30")[0], "MIDDAY_THETA_TRAP")
+        snap = build_synthetic_snapshot("bull_breakout", seed=7)
+        snap.candles[-1].timestamp = "15:15"
+        res = evaluate_scanner(snap)
+        self.assertEqual(res.signal, "NEUTRAL")
+        self.assertEqual(res.session_regime, "CLOSING_CUTOFF")
+        self.assertEqual(res.trade_ticket.strategy_kind, "NONE")
+
+    def test_htf_15m_resampler(self) -> None:
+        snap = build_synthetic_snapshot("bull_breakout", seed=7, bars=60)
+        htf = resample_htf_candles(snap.candles, group_size=3)
+        self.assertEqual(len(htf), 20)
+        self.assertEqual(htf[0].open, snap.candles[0].open)
+        self.assertEqual(htf[0].close, snap.candles[2].close)
+
+    def test_max_pain_within_chain_strikes(self) -> None:
+        snap = build_synthetic_snapshot("adaptive", seed=5)
+        self.assertIn(compute_max_pain(snap.option_chain), [r.strike for r in snap.option_chain])
+
+    def test_3way_walk_forward_backtest_v4_beats_v2_and_v3(self) -> None:
+        bt = run_ab_backtest(sessions=5, seed=2026)
+        self.assertEqual(bt["bars_tested"], 375)
+        v2, v3, v4 = bt["v2_baseline"], bt["v3_upgraded"], bt["v4_pro"]
+        self.assertGreater(v4["net_pnl_rs"], v3["net_pnl_rs"])
+        self.assertGreater(v4["net_pnl_rs"], v2["net_pnl_rs"])
+        self.assertGreater(v4["profit_factor"], v3["profit_factor"])
+        self.assertLess(v4["max_drawdown_rs"], v3["max_drawdown_rs"])
+
+
+class TestIndianBrokerAdapters(unittest.TestCase):
+    def test_live_candle_aggregator_buckets_5m_ticks(self) -> None:
+        agg = LiveCandleAggregator(timeframe_min=5)
+        agg.on_tick(25900.0, 5000, datetime(2026, 12, 1, 9, 16, 10, tzinfo=IST))
+        agg.on_tick(25925.0, 4000, datetime(2026, 12, 1, 9, 19, 45, tzinfo=IST))
+        agg.on_tick(25918.0, 3000, datetime(2026, 12, 1, 9, 20, 5, tzinfo=IST))
+        bars = agg.snapshot()
+        self.assertEqual(len(bars), 2)
+        self.assertEqual(bars[0].high, 25925.0)
+
+    def test_zerodha_kite_quote_parser(self) -> None:
+        s_map = {25900: ("NFO:NIFTY26D0825900CE", "NFO:NIFTY26D0825900PE")}
+        quotes = {
+            "NFO:NIFTY26D0825900CE": {"last_price": 182.5, "ohlc": {"close": 165.0}, "oi": 3800000, "oi_day_low": 3400000, "buy_quantity": 9500, "sell_quantity": 5200},
+            "NFO:NIFTY26D0825900PE": {"last_price": 168.0, "ohlc": {"close": 185.0}, "oi": 4500000, "oi_day_low": 3900000, "buy_quantity": 4800, "sell_quantity": 8100},
+        }
+        rows = ZerodhaKiteAdapter.parse_zerodha_quotes(quotes, s_map, 25900.0, dte_days=5.0)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0].pe_chg_oi, 600000)
+
+    def test_dhan_v2_option_chain_parser(self) -> None:
+        payload = {
+            "data": {
+                "last_price": 25900.0,
+                "oc": {
+                    "25900.000000": {
+                        "ce": {"last_price": 185.0, "previous_close_price": 170.0, "oi": 4100000, "previous_oi": 3800000, "implied_volatility": 15.6, "top_bid_quantity": 6500, "top_ask_quantity": 4200, "greeks": {"delta": 0.53, "gamma": 0.0008, "theta": -18.5}},
+                        "pe": {"last_price": 162.0, "previous_close_price": 176.0, "oi": 4900000, "previous_oi": 4200000, "implied_volatility": 16.2, "top_bid_quantity": 5100, "top_ask_quantity": 6200, "greeks": {"delta": -0.47, "gamma": 0.0008, "theta": -17.9}},
+                    }
+                },
+            }
+        }
+        spot, rows = DhanHQAdapter.parse_dhan_option_chain(payload, dte_days=5.0)
+        self.assertEqual(spot, 25900.0)
+        self.assertEqual(rows[0].ce_delta, 0.53)
+
+    def test_upstox_v2_option_chain_parser(self) -> None:
+        payload = {
+            "data": [
+                {
+                    "strike_price": 25900,
+                    "underlying_spot_price": 25905.0,
+                    "call_options": {"market_data": {"ltp": 190.0, "close_price": 172.0, "oi": 3500000, "prev_oi": 3400000, "bid_qty": 7200, "ask_qty": 4900}, "option_greeks": {"iv": 15.8, "delta": 0.54, "gamma": 0.0008, "theta": -19.0}},
+                    "put_options": {"market_data": {"ltp": 159.0, "close_price": 175.0, "oi": 4600000, "prev_oi": 4000000, "bid_qty": 4500, "ask_qty": 7100}, "option_greeks": {"iv": 16.4, "delta": -0.46, "gamma": 0.0008, "theta": -18.2}},
+                }
+            ]
+        }
+        spot, rows = UpstoxAdapter.parse_upstox_option_chain(payload, dte_days=5.0)
+        self.assertEqual(spot, 25905.0)
+        self.assertEqual(rows[0].pe_chg_oi, 600000)
+
+    def test_fyers_v3_option_chain_parser(self) -> None:
+        payload = {
+            "data": {
+                "indiavixData": {"ltp": 15.75, "ltpchp": -2.49},
+                "optionsChain": [
+                    {"option_type": "", "strike_price": -1, "ltp": 25895.0},
+                    {"option_type": "CE", "strike_price": 25900, "ltp": 180.0, "ltpch": 15.0, "oi": 3600000, "oich": -120000, "volume": 500000},
+                    {"option_type": "PE", "strike_price": 25900, "ltp": 166.0, "ltpch": -18.0, "oi": 4800000, "oich": 540000, "volume": 620000},
+                ],
+            }
+        }
+        spot, vix, _, rows = FyersAdapter.parse_fyers_option_chain(payload, dte_days=5.0)
+        self.assertEqual(spot, 25895.0)
+        self.assertEqual(vix, 15.75)
+        self.assertEqual(rows[0].pe_chg_oi, 540000)
+
+    def test_browser_headers_and_http_json_user_agent_gzip_and_error_body(self) -> None:
+        hdrs = _browser_headers({"Authorization": "APP-100:tok123"})
+        self.assertEqual(hdrs["User-Agent"], BROWSER_USER_AGENT)
+        self.assertTrue(hdrs["User-Agent"].startswith("Mozilla/5.0"))
+        self.assertNotIn("Python-urllib", hdrs["User-Agent"])
+        self.assertEqual(hdrs["Authorization"], "APP-100:tok123")
+
+        captured_headers: list[dict[str, str]] = []
+
+        class _MockHandler(BaseHTTPRequestHandler):
+            def log_message(self, fmt: str, *args: object) -> None:
+                return
+
+            def do_GET(self) -> None:
+                captured_headers.append({k.lower(): v for k, v in self.headers.items()})
+                if self.path == "/plain":
+                    body = json.dumps({"ok": True, "ua": self.headers.get("User-Agent", "")}).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                elif self.path == "/gzip":
+                    body = gzip.compress(json.dumps({"compressed": True, "val": 42}).encode("utf-8"))
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Encoding", "gzip")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                else:
+                    body = json.dumps({"s": "error", "message": "Cloudflare blocked"}).encode("utf-8")
+                    self.send_response(403)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), _MockHandler)
+        port = server.server_address[1]
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        base = f"http://127.0.0.1:{port}"
+        orig_requests = sys.modules.get("requests", ...)
+        try:
+            # 1. Default transport (requests if installed, else urllib)
+            plain = _http_json(f"{base}/plain", {"Authorization": "APP-100:tok123"}, timeout=3)
+            self.assertTrue(plain["ok"])
+            self.assertEqual(plain["ua"], BROWSER_USER_AGENT)
+            self.assertEqual(_http_json(f"{base}/gzip", {}, timeout=3)["val"], 42)
+            with self.assertRaises(RuntimeError) as ctx:
+                _http_json(f"{base}/forbidden", {}, timeout=3)
+            self.assertIn("HTTP 403", str(ctx.exception))
+            self.assertIn("Cloudflare blocked", str(ctx.exception))
+
+            # 2. Force pure stdlib urllib fallback (no requests installed)
+            sys.modules["requests"] = None  # type: ignore[assignment]
+            plain_urllib = _http_json(f"{base}/plain", {"Authorization": "APP-100:tok123"}, timeout=3)
+            self.assertEqual(plain_urllib["ua"], BROWSER_USER_AGENT)
+            self.assertEqual(_http_json(f"{base}/gzip", {}, timeout=3)["val"], 42)
+            with self.assertRaises(RuntimeError) as ctx2:
+                _http_json(f"{base}/forbidden", {}, timeout=3)
+            self.assertIn("HTTP 403", str(ctx2.exception))
+            self.assertIn("Cloudflare blocked", str(ctx2.exception))
+
+            for seen in captured_headers:
+                self.assertTrue(seen.get("user-agent", "").startswith("Mozilla/5.0"))
+                self.assertNotIn("Python-urllib", seen.get("user-agent", ""))
+        finally:
+            if orig_requests is ...:
+                sys.modules.pop("requests", None)
+            else:
+                sys.modules["requests"] = orig_requests  # type: ignore[assignment]
+            server.shutdown()
+            server.server_close()
+
+    def test_fyers_credentials_normalization(self) -> None:
+        orig_app = os.environ.get("FYERS_APP_ID")
+        orig_tok = os.environ.get("FYERS_ACCESS_TOKEN")
+        try:
+            # Bare JWT + App ID
+            os.environ["FYERS_APP_ID"] = "ABC123-100"
+            os.environ["FYERS_ACCESS_TOKEN"] = "eyJ_bare_jwt"
+            self.assertTrue(FyersAdapter.is_configured())
+            self.assertEqual(FyersAdapter._clean_credentials(), ("ABC123-100", "eyJ_bare_jwt", "ABC123-100:eyJ_bare_jwt"))
+
+            # APP_ID:JWT already prefixed -> no double APP_ID:APP_ID:
+            os.environ["FYERS_ACCESS_TOKEN"] = "ABC123-100:eyJ_prefixed_jwt"
+            self.assertEqual(FyersAdapter._clean_credentials(), ("ABC123-100", "eyJ_prefixed_jwt", "ABC123-100:eyJ_prefixed_jwt"))
+
+            # Combined APP_ID:JWT with blank FYERS_APP_ID
+            os.environ["FYERS_APP_ID"] = ""
+            self.assertTrue(FyersAdapter.is_configured())
+            self.assertEqual(FyersAdapter._clean_credentials(), ("ABC123-100", "eyJ_prefixed_jwt", "ABC123-100:eyJ_prefixed_jwt"))
+
+            # Missing credentials -> BrokerAuthError
+            os.environ["FYERS_APP_ID"] = ""
+            os.environ["FYERS_ACCESS_TOKEN"] = ""
+            self.assertFalse(FyersAdapter.is_configured())
+            with self.assertRaises(BrokerAuthError):
+                FyersAdapter(BrokerConfig(broker="fyers")).require_credentials()
+        finally:
+            if orig_app is None:
+                os.environ.pop("FYERS_APP_ID", None)
+            else:
+                os.environ["FYERS_APP_ID"] = orig_app
+            if orig_tok is None:
+                os.environ.pop("FYERS_ACCESS_TOKEN", None)
+            else:
+                os.environ["FYERS_ACCESS_TOKEN"] = orig_tok
+
+    def test_fyers_official_sdk_path_and_auth_error_handling(self) -> None:
+        orig_app = os.environ.get("FYERS_APP_ID")
+        orig_tok = os.environ.get("FYERS_ACCESS_TOKEN")
+        orig_pkg = sys.modules.get("fyers_apiv3", ...)
+        orig_mod = sys.modules.get("fyers_apiv3.fyersModel", ...)
+
+        sdk_calls: list[tuple[str, dict]] = []
+        init_args: dict[str, object] = {}
+        state = {"fail_auth": False}
+
+        class _FakeFyersModel:
+            def __init__(self, client_id: str, token: str, is_async: bool = False, log_path: str = "") -> None:
+                init_args.update({"client_id": client_id, "token": token, "is_async": is_async, "log_path": log_path})
+
+            def optionchain(self, data: dict) -> dict:
+                sdk_calls.append(("optionchain", data))
+                if state["fail_auth"]:
+                    return {"s": "error", "code": -16, "message": "Could not authenticate"}
+                return {
+                    "s": "ok",
+                    "data": {
+                        "indiavixData": {"ltp": 15.75, "ltpchp": -1.2},
+                        "optionsChain": [
+                            {"option_type": "", "strike_price": -1, "ltp": 25900.0},
+                            {"option_type": "CE", "strike_price": 25900, "ltp": 182.0, "ltpch": 12.0, "oi": 3800000, "oich": -100000, "volume": 420000},
+                            {"option_type": "PE", "strike_price": 25900, "ltp": 164.0, "ltpch": -15.0, "oi": 4900000, "oich": 520000, "volume": 510000},
+                        ],
+                    },
+                }
+
+            def quotes(self, data: dict) -> dict:
+                sdk_calls.append(("quotes", data))
+                return {"s": "ok", "d": [{"n": "NSE:NIFTYBANK-INDEX", "v": {"chp": 0.65}}, {"n": "NSE:HDFCBANK-EQ", "v": {"chp": 0.85}}]}
+
+            def history(self, data: dict) -> dict:
+                sdk_calls.append(("history", data))
+                base_ts = int(datetime(2026, 12, 1, 9, 15, tzinfo=IST).timestamp())
+                return {
+                    "s": "ok",
+                    "candles": [
+                        [base_ts + i * 300, 25850.0 + i * 2.0, 25860.0 + i * 2.0, 25845.0 + i * 2.0, 25855.0 + i * 2.0, 150000]
+                        for i in range(25)
+                    ],
+                }
+
+        fake_fyers_model_mod = types.ModuleType("fyers_apiv3.fyersModel")
+        fake_fyers_model_mod.FyersModel = _FakeFyersModel  # type: ignore[attr-defined]
+        fake_pkg = types.ModuleType("fyers_apiv3")
+        fake_pkg.fyersModel = fake_fyers_model_mod  # type: ignore[attr-defined]
+
+        try:
+            os.environ["FYERS_APP_ID"] = "XYZ123-100"
+            os.environ["FYERS_ACCESS_TOKEN"] = "XYZ123-100:eyJ_sdk_token"
+            sys.modules["fyers_apiv3"] = fake_pkg
+            sys.modules["fyers_apiv3.fyersModel"] = fake_fyers_model_mod
+
+            adapter = FyersAdapter(BrokerConfig(broker="fyers", expiry_iso="2026-12-08"))
+            snap = adapter.fetch_market_snapshot()
+            self.assertEqual(init_args["client_id"], "XYZ123-100")
+            self.assertEqual(init_args["token"], "eyJ_sdk_token")
+            self.assertEqual([name for name, _ in sdk_calls], ["optionchain", "quotes", "history"])
+            self.assertEqual(snap.spot, 25900.0)
+            self.assertEqual(snap.india_vix, 15.75)
+            self.assertEqual(len(snap.candles), 25)
+            self.assertEqual(len(snap.option_chain), 1)
+
+            state["fail_auth"] = True
+            with self.assertRaises(BrokerAuthError):
+                adapter.fetch_market_snapshot()
+        finally:
+            if orig_pkg is ...:
+                sys.modules.pop("fyers_apiv3", None)
+            else:
+                sys.modules["fyers_apiv3"] = orig_pkg  # type: ignore[assignment]
+            if orig_mod is ...:
+                sys.modules.pop("fyers_apiv3.fyersModel", None)
+            else:
+                sys.modules["fyers_apiv3.fyersModel"] = orig_mod  # type: ignore[assignment]
+            if orig_app is None:
+                os.environ.pop("FYERS_APP_ID", None)
+            else:
+                os.environ["FYERS_APP_ID"] = orig_app
+            if orig_tok is None:
+                os.environ.pop("FYERS_ACCESS_TOKEN", None)
+            else:
+                os.environ["FYERS_ACCESS_TOKEN"] = orig_tok
+
+    def test_fyers_urllib_fallback_sends_browser_user_agent(self) -> None:
+        orig_app = os.environ.get("FYERS_APP_ID")
+        orig_tok = os.environ.get("FYERS_ACCESS_TOKEN")
+        orig_pkg = sys.modules.get("fyers_apiv3", ...)
+        orig_req = sys.modules.get("requests", ...)
+        seen_ua: list[str] = []
+        seen_auth: list[str] = []
+
+        class _MockFyersHTTP(BaseHTTPRequestHandler):
+            def log_message(self, fmt: str, *args: object) -> None:
+                return
+
+            def do_GET(self) -> None:
+                seen_ua.append(self.headers.get("User-Agent", ""))
+                seen_auth.append(self.headers.get("Authorization", ""))
+                if self.path.startswith("/options-chain-v3"):
+                    payload = {
+                        "s": "ok",
+                        "data": {
+                            "indiavixData": {"ltp": 14.9, "ltpchp": -0.8},
+                            "optionsChain": [
+                                {"option_type": "", "strike_price": -1, "ltp": 25950.0},
+                                {"option_type": "CE", "strike_price": 25950, "ltp": 175.0, "ltpch": 9.0, "oi": 3100000, "oich": -80000, "volume": 310000},
+                                {"option_type": "PE", "strike_price": 25950, "ltp": 168.0, "ltpch": -11.0, "oi": 4400000, "oich": 410000, "volume": 400000},
+                            ],
+                        },
+                    }
+                elif self.path.startswith("/quotes"):
+                    payload = {"s": "ok", "d": [{"n": "NSE:NIFTYBANK-INDEX", "v": {"chp": 0.42}}]}
+                else:
+                    base_ts = int(datetime(2026, 12, 1, 9, 15, tzinfo=IST).timestamp())
+                    payload = {"s": "ok", "candles": [[base_ts + i * 300, 25910.0, 25960.0, 25900.0, 25950.0, 120000] for i in range(15)]}
+                body = json.dumps(payload).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), _MockFyersHTTP)
+        port = server.server_address[1]
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            os.environ["FYERS_APP_ID"] = "FALLBACK-100"
+            os.environ["FYERS_ACCESS_TOKEN"] = "eyJ_fallback_jwt"
+            sys.modules["fyers_apiv3"] = None  # type: ignore[assignment]
+            sys.modules["requests"] = None  # type: ignore[assignment]
+
+            adapter = FyersAdapter(BrokerConfig(broker="fyers", expiry_iso="2026-12-08"))
+            adapter.BASE_URL = f"http://127.0.0.1:{port}"
+            snap = adapter.fetch_market_snapshot()
+            self.assertEqual(snap.spot, 25950.0)
+            self.assertEqual(len(seen_ua), 3)
+            self.assertTrue(all(ua == BROWSER_USER_AGENT for ua in seen_ua))
+            self.assertTrue(all(a == "FALLBACK-100:eyJ_fallback_jwt" for a in seen_auth))
+        finally:
+            if orig_pkg is ...:
+                sys.modules.pop("fyers_apiv3", None)
+            else:
+                sys.modules["fyers_apiv3"] = orig_pkg  # type: ignore[assignment]
+            if orig_req is ...:
+                sys.modules.pop("requests", None)
+            else:
+                sys.modules["requests"] = orig_req  # type: ignore[assignment]
+            if orig_app is None:
+                os.environ.pop("FYERS_APP_ID", None)
+            else:
+                os.environ["FYERS_APP_ID"] = orig_app
+            if orig_tok is None:
+                os.environ.pop("FYERS_ACCESS_TOKEN", None)
+            else:
+                os.environ["FYERS_ACCESS_TOKEN"] = orig_tok
+            server.shutdown()
+            server.server_close()
+
+    def test_upstox_token_normalization_and_auth_guard(self) -> None:
+        orig_tok = os.environ.get("UPSTOX_ACCESS_TOKEN")
+        try:
+            os.environ["UPSTOX_ACCESS_TOKEN"] = "eyJ_upstox_raw"
+            self.assertTrue(UpstoxAdapter.is_configured())
+            self.assertEqual(UpstoxAdapter._clean_token(), "eyJ_upstox_raw")
+
+            # Accidental leading "Bearer " prefix must be stripped so Authorization never becomes "Bearer Bearer ..."
+            os.environ["UPSTOX_ACCESS_TOKEN"] = "Bearer eyJ_upstox_prefixed"
+            self.assertEqual(UpstoxAdapter._clean_token(), "eyJ_upstox_prefixed")
+            adapter = UpstoxAdapter(BrokerConfig(broker="upstox", expiry_iso="2026-12-08"))
+            hdrs = adapter._headers()
+            self.assertEqual(hdrs["Authorization"], "Bearer eyJ_upstox_prefixed")
+            self.assertEqual(hdrs["User-Agent"], BROWSER_USER_AGENT)
+
+            os.environ["UPSTOX_ACCESS_TOKEN"] = "   "
+            self.assertFalse(UpstoxAdapter.is_configured())
+            with self.assertRaises(BrokerAuthError):
+                adapter.require_credentials()
+        finally:
+            if orig_tok is None:
+                os.environ.pop("UPSTOX_ACCESS_TOKEN", None)
+            else:
+                os.environ["UPSTOX_ACCESS_TOKEN"] = orig_tok
+
+    def test_upstox_official_sdk_path_auto_expiry_and_auth_error(self) -> None:
+        orig_tok = os.environ.get("UPSTOX_ACCESS_TOKEN")
+        orig_pkg = sys.modules.get("upstox_client", ...)
+        sdk_calls: list[tuple[str, tuple]] = []
+        captured: dict[str, object] = {}
+        state = {"fail_auth": False}
+
+        class _Model:
+            def __init__(self, payload: dict) -> None:
+                self._payload = payload
+
+            def to_dict(self) -> dict:
+                return self._payload
+
+        class _FakeApiException(Exception):
+            def __init__(self, status: int, body: str) -> None:
+                super().__init__(body)
+                self.status = status
+                self.body = body
+
+        class _FakeConfiguration:
+            def __init__(self) -> None:
+                self.access_token = ""
+
+        class _FakeApiClient:
+            def __init__(self, cfg: _FakeConfiguration) -> None:
+                self.configuration = cfg
+                self.user_agent = "Swagger-Codegen/python"
+                captured["client"] = self
+
+        class _FakeOptionsApi:
+            def __init__(self, api_client: _FakeApiClient) -> None:
+                self.api_client = api_client
+
+            def get_put_call_option_chain(self, instrument_key: str, expiry_date: str) -> _Model:
+                sdk_calls.append(("optionchain", (instrument_key, expiry_date)))
+                if state["fail_auth"]:
+                    raise _FakeApiException(401, json.dumps({"status": "error", "errors": [{"errorCode": "UDAPI100050", "message": "Invalid token"}]}))
+                # Simulate holiday expiry returning empty -> adapter should auto-retry with "current_week"
+                if expiry_date == "2026-12-08":
+                    return _Model({"status": "success", "data": []})
+                return _Model({
+                    "status": "success",
+                    "data": [
+                        {
+                            "expiry": "2026-12-10",
+                            "strike_price": 25900,
+                            "underlying_spot_price": 25910.0,
+                            "call_options": {"market_data": {"ltp": 188.0, "close_price": 170.0, "oi": 3900000, "prev_oi": 3600000, "bid_qty": 6000, "ask_qty": 4500}, "option_greeks": {"iv": 15.5, "delta": 0.54, "gamma": 0.0008, "theta": -18.5}},
+                            "put_options": {"market_data": {"ltp": 160.0, "close_price": 175.0, "oi": 4700000, "prev_oi": 4200000, "bid_qty": 4200, "ask_qty": 6500}, "option_greeks": {"iv": 16.1, "delta": -0.46, "gamma": 0.0008, "theta": -17.9}},
+                        }
+                    ],
+                })
+
+        class _FakeMarketQuoteApi:
+            def __init__(self, api_client: _FakeApiClient) -> None:
+                self.api_client = api_client
+
+            def get_full_market_quote(self, symbols: str, api_version: str) -> _Model:
+                sdk_calls.append(("quotes", (symbols, api_version)))
+                return _Model({
+                    "status": "success",
+                    "data": {
+                        "NSE_INDEX:Nifty 50": {"last_price": 25910.0, "ohlc": {"close": 25850.0}},
+                        "NSE_INDEX:India VIX": {"last_price": 14.8, "ohlc": {"close": 15.2}},
+                        "NSE_INDEX:Nifty Bank": {"last_price": 63200.0, "ohlc": {"close": 62900.0}},
+                    },
+                })
+
+        class _FakeHistoryV3Api:
+            def __init__(self, api_client: _FakeApiClient) -> None:
+                self.api_client = api_client
+
+            def get_intra_day_candle_data(self, instrument_key: str, unit: str, interval: str) -> _Model:
+                sdk_calls.append(("intraday_v3", (instrument_key, unit, interval)))
+                # Simulate pre-open/after-hours empty intraday -> triggers historical V3 fallback
+                return _Model({"status": "success", "data": {"candles": []}})
+
+            def get_historical_candle_data1(self, instrument_key: str, unit: str, interval: str, to_date: str, from_date: str) -> _Model:
+                sdk_calls.append(("historical_v3", (instrument_key, unit, interval, to_date, from_date)))
+                # Return newest-first like Upstox API does
+                rows = [
+                    [f"2026-12-01T{9 + (15 + i * 5) // 60:02d}:{(15 + i * 5) % 60:02d}:00+05:30", 25850.0 + i * 2.0, 25860.0 + i * 2.0, 25845.0 + i * 2.0, 25855.0 + i * 2.0, 140000, 0]
+                    for i in range(20)
+                ]
+                return _Model({"status": "success", "data": {"candles": list(reversed(rows))}})
+
+        fake_upstox = types.ModuleType("upstox_client")
+        fake_upstox.Configuration = _FakeConfiguration  # type: ignore[attr-defined]
+        fake_upstox.ApiClient = _FakeApiClient  # type: ignore[attr-defined]
+        fake_upstox.OptionsApi = _FakeOptionsApi  # type: ignore[attr-defined]
+        fake_upstox.MarketQuoteApi = _FakeMarketQuoteApi  # type: ignore[attr-defined]
+        fake_upstox.HistoryV3Api = _FakeHistoryV3Api  # type: ignore[attr-defined]
+
+        try:
+            os.environ["UPSTOX_ACCESS_TOKEN"] = "Bearer eyJ_upstox_sdk"
+            sys.modules["upstox_client"] = fake_upstox
+
+            adapter = UpstoxAdapter(BrokerConfig(broker="upstox", expiry_iso="2026-12-08", timeframe_min=5))
+            snap = adapter.fetch_market_snapshot()
+            api_client = captured["client"]
+            self.assertEqual(api_client.configuration.access_token, "eyJ_upstox_sdk")  # type: ignore[attr-defined]
+            self.assertEqual(api_client.user_agent, BROWSER_USER_AGENT)  # type: ignore[attr-defined]
+            self.assertEqual(
+                [name for name, _ in sdk_calls],
+                ["optionchain", "optionchain", "quotes", "intraday_v3", "historical_v3"],
+            )
+            self.assertEqual(sdk_calls[1][1][1], "current_week")
+            self.assertEqual(snap.spot, 25910.0)
+            self.assertEqual(snap.india_vix, 14.8)
+            self.assertEqual(len(snap.candles), 20)
+            # Verified reversed back to chronological order (09:15 first)
+            self.assertEqual(snap.candles[0].timestamp, "09:15")
+            self.assertEqual(len(snap.option_chain), 1)
+
+            state["fail_auth"] = True
+            with self.assertRaises(BrokerAuthError):
+                adapter.fetch_market_snapshot()
+        finally:
+            if orig_pkg is ...:
+                sys.modules.pop("upstox_client", None)
+            else:
+                sys.modules["upstox_client"] = orig_pkg  # type: ignore[assignment]
+            if orig_tok is None:
+                os.environ.pop("UPSTOX_ACCESS_TOKEN", None)
+            else:
+                os.environ["UPSTOX_ACCESS_TOKEN"] = orig_tok
+
+    def test_upstox_urllib_fallback_sends_browser_user_agent_and_uses_v3_candles(self) -> None:
+        orig_tok = os.environ.get("UPSTOX_ACCESS_TOKEN")
+        orig_pkg = sys.modules.get("upstox_client", ...)
+        orig_req = sys.modules.get("requests", ...)
+        seen_ua: list[str] = []
+        seen_auth: list[str] = []
+        seen_paths: list[str] = []
+
+        class _MockUpstoxHTTP(BaseHTTPRequestHandler):
+            def log_message(self, fmt: str, *args: object) -> None:
+                return
+
+            def do_GET(self) -> None:
+                seen_ua.append(self.headers.get("User-Agent", ""))
+                seen_auth.append(self.headers.get("Authorization", ""))
+                seen_paths.append(self.path)
+                if self.path.startswith("/v2/option/chain"):
+                    payload = {
+                        "status": "success",
+                        "data": [
+                            {
+                                "expiry": "2026-12-08",
+                                "strike_price": 25900,
+                                "underlying_spot_price": 25920.0,
+                                "call_options": {"market_data": {"ltp": 192.0, "close_price": 175.0, "oi": 3400000, "prev_oi": 3300000, "bid_qty": 5500, "ask_qty": 4100}, "option_greeks": {"iv": 15.2, "delta": 0.55, "gamma": 0.0008, "theta": -18.2}},
+                                "put_options": {"market_data": {"ltp": 156.0, "close_price": 172.0, "oi": 4500000, "prev_oi": 4100000, "bid_qty": 4300, "ask_qty": 6200}, "option_greeks": {"iv": 15.8, "delta": -0.45, "gamma": 0.0008, "theta": -17.6}},
+                            }
+                        ],
+                    }
+                elif self.path.startswith("/v2/market-quote/quotes"):
+                    payload = {
+                        "status": "success",
+                        "data": {
+                            "NSE_INDEX:Nifty 50": {"last_price": 25920.0, "ohlc": {"close": 25880.0}},
+                            "NSE_INDEX:India VIX": {"last_price": 14.5, "ohlc": {"close": 14.9}},
+                            "NSE_INDEX:Nifty Bank": {"last_price": 63100.0, "ohlc": {"close": 62800.0}},
+                        },
+                    }
+                else:
+                    rows = [
+                        [f"2026-12-02T{9 + (15 + i * 5) // 60:02d}:{(15 + i * 5) % 60:02d}:00+05:30", 25890.0 + i, 25930.0 + i, 25885.0 + i, 25920.0 + i, 130000, 0]
+                        for i in range(15)
+                    ]
+                    payload = {"status": "success", "data": {"candles": list(reversed(rows))}}
+                body = json.dumps(payload).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), _MockUpstoxHTTP)
+        port = server.server_address[1]
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            os.environ["UPSTOX_ACCESS_TOKEN"] = "eyJ_upstox_http"
+            sys.modules["upstox_client"] = None  # type: ignore[assignment]
+            sys.modules["requests"] = None  # type: ignore[assignment]
+
+            adapter = UpstoxAdapter(BrokerConfig(broker="upstox", expiry_iso="2026-12-08", timeframe_min=5))
+            adapter.BASE_URL = f"http://127.0.0.1:{port}"
+            snap = adapter.fetch_market_snapshot()
+            self.assertEqual(snap.spot, 25920.0)
+            self.assertEqual(snap.india_vix, 14.5)
+            self.assertEqual(len(snap.candles), 15)
+            self.assertEqual(snap.candles[0].timestamp, "09:15")
+            self.assertEqual(len(seen_ua), 3)
+            self.assertTrue(all(ua == BROWSER_USER_AGENT for ua in seen_ua))
+            self.assertTrue(all(a == "Bearer eyJ_upstox_http" for a in seen_auth))
+            self.assertTrue(any("/v3/historical-candle/intraday/" in p and "/minutes/5" in p for p in seen_paths))
+        finally:
+            if orig_pkg is ...:
+                sys.modules.pop("upstox_client", None)
+            else:
+                sys.modules["upstox_client"] = orig_pkg  # type: ignore[assignment]
+            if orig_req is ...:
+                sys.modules.pop("requests", None)
+            else:
+                sys.modules["requests"] = orig_req  # type: ignore[assignment]
+            if orig_tok is None:
+                os.environ.pop("UPSTOX_ACCESS_TOKEN", None)
+            else:
+                os.environ["UPSTOX_ACCESS_TOKEN"] = orig_tok
+            server.shutdown()
+            server.server_close()
+
+    def test_broker_registry_and_missing_credentials_guard(self) -> None:
+        self.assertEqual(set(broker_status_summary().keys()), {"zerodha", "dhan", "upstox", "fyers"})
+        adapter = get_broker_adapter("dhan")
+        if not adapter.is_configured():
+            with self.assertRaises(BrokerAuthError):
+                adapter.require_credentials()
+
+    def test_http_bridge_endpoints(self) -> None:
+        ScannerHTTPHandler.service = ScannerService(broker="sim", regime="bull_breakout")
+        server = HTTPServer(("127.0.0.1", 0), ScannerHTTPHandler)
+        port = server.server_address[1]
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=3) as r:
+                health = json.loads(r.read().decode("utf-8"))
+                self.assertEqual(health["version"], "4.2")
+                self.assertEqual(health["factors"], 32)
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/snapshot", timeout=3) as r:
+                snap = json.loads(r.read().decode("utf-8"))
+                self.assertEqual(len(snap["evaluation"]["factors"]), 32)
+        finally:
+            server.shutdown()
+            server.server_close()
+
+
+class TestFullStackAppServerV4(unittest.TestCase):
+    def test_full_stack_v4_routes_greeks_timestop_condor_breaker_and_backtest(self) -> None:
+        from http.server import ThreadingHTTPServer
+        from app_server import FullStackHandler, LiveScannerEngine
+
+        engine = LiveScannerEngine(broker="sim", regime="adaptive")
+        FullStackHandler.engine = engine
+        server = ThreadingHTTPServer(("127.0.0.1", 0), FullStackHandler)
+        port = server.server_address[1]
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        base = f"http://127.0.0.1:{port}"
+        try:
+            with urllib.request.urlopen(f"{base}/health", timeout=3) as r:
+                h = json.loads(r.read().decode("utf-8"))
+                self.assertEqual(h["version"], "4.2")
+                self.assertEqual(h["factors"], 32)
+
+            with urllib.request.urlopen(f"{base}/", timeout=3) as r:
+                html = r.read().decode("utf-8")
+                self.assertIn("32 Factors", html)
+
+            # Switch to bull_breakout & verify CE/PE ITM/ATM/OTM OPTIMAL tags + 32 factors
+            req_ctrl = urllib.request.Request(
+                f"{base}/api/control",
+                data=json.dumps({"regime": "bull_breakout", "step_bar": True}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req_ctrl, timeout=3) as r:
+                state = json.loads(r.read().decode("utf-8"))
+                self.assertEqual(len(state["evaluation"]["factors"]), 32)
+                self.assertTrue(any(v["optimal"] for v in state["live_moneyness"]["ce"].values()))
+                self.assertTrue(any(v["optimal"] for v in state["live_moneyness"]["pe"].values()))
+
+            for _ in range(10):
+                state = engine.step(force_new_bar=True)
+                if state["evaluation"]["trade_ticket"]["option_type"] == "CE":
+                    break
+            self.assertEqual(state["evaluation"]["trade_ticket"]["option_type"], "CE")
+
+            # Open OTM CE paper trade & verify Portfolio Greeks + T1 auto-breakeven trailing stop
+            pos = engine.open_paper_trade(lots=2, option_type="CE", moneyness="otm")
+            self.assertEqual(pos.qty, 130)
+            pb = engine.get_payload()["paper_book"]
+            self.assertGreater(pb["portfolio_greeks"]["net_delta"], 0.0)
+            self.assertLess(pb["portfolio_greeks"]["daily_theta_rs"], 0.0)
+            for r in engine.option_chain:
+                if r.strike == pos.strike:
+                    r.ce_ltp = pos.target_1 + 3.0
+            engine._mark_paper_positions()
+            self.assertTrue(pos.t1_hit)
+            self.assertGreaterEqual(pos.stop_loss, pos.entry_ltp + 2.0)
+
+            # Verify 35-minute (7-bar) Smart Dead-Trade Time-Stop
+            pos_ts = engine.open_paper_trade(lots=1, option_type="CE", moneyness="atm")
+            pos_ts.bars_held = 7
+            pos_ts.current_ltp = pos_ts.entry_ltp - 1.0
+            for r in engine.option_chain:
+                if r.strike == pos_ts.strike:
+                    r.ce_ltp = pos_ts.entry_ltp - 1.0
+            engine._mark_paper_positions()
+            self.assertEqual(pos_ts.status, "HIT_TIME_STOP")
+
+            # Verify Daily Loss Circuit Breaker Lock + Reset
+            engine.breaker_locked = True
+            with self.assertRaises(ValueError):
+                engine.open_paper_trade(lots=1, option_type="CE", moneyness="itm")
+            engine.reset_circuit_breaker()
+            self.assertFalse(engine.breaker_locked)
+
+            # Verify Iron Condor Multi-Leg Deployment in Theta Chop
+            engine.apply_control({"regime": "theta_chop", "step_bar": True})
+            for _ in range(18):
+                state = engine.step(force_new_bar=True)
+                if state["evaluation"]["trade_ticket"]["strategy_kind"] == "IRON_CONDOR":
+                    break
+            if state["evaluation"]["trade_ticket"]["strategy_kind"] == "IRON_CONDOR":
+                ic_pos = engine.open_strategy_trade(lots=1)
+                self.assertEqual(ic_pos.strategy_kind, "IRON_CONDOR")
+                self.assertEqual(len(ic_pos.legs), 4)
+
+            # Verify /api/backtest 3-way endpoint
+            with urllib.request.urlopen(f"{base}/api/backtest?seed=2026&sessions=5", timeout=5) as r:
+                bt = json.loads(r.read().decode("utf-8"))
+                self.assertEqual(bt["bars_tested"], 375)
+                self.assertIn("v4_pro", bt)
+                self.assertGreater(bt["v4_pro"]["net_pnl_rs"], bt["v3_upgraded"]["net_pnl_rs"])
+
+            # Verify SSE stream
+            with urllib.request.urlopen(f"{base}/api/stream", timeout=3) as r:
+                line = r.readline().decode("utf-8")
+                self.assertTrue(line.startswith("data: "))
+                self.assertEqual(len(json.loads(line[6:])["evaluation"]["factors"]), 32)
+        finally:
+            engine.stop()
+            server.shutdown()
+            server.server_close()
+
+    def test_v42_fresh_boot_active_session_and_bounded_drift(self) -> None:
+        from app_server import LiveScannerEngine
+
+        engine = LiveScannerEngine(broker="sim", regime="adaptive")
+        boot = engine.get_payload()
+        ev = boot["evaluation"]
+        # Fresh boot must land inside active trading window, NOT 15:10+ CLOSING_CUTOFF
+        self.assertEqual(ev["session_regime"], "AFTERNOON_GAMMA_PRIME")
+        self.assertNotEqual(ev["signal"], "NEUTRAL")
+        self.assertIn(ev["trade_ticket"]["option_type"], ("CE", "PE"))
+        self.assertEqual(boot["bar_seq_base"], 0)
+
+        # Advance 180 full bars across multiple simulated sessions in bull_breakout
+        engine.apply_control({"regime": "bull_breakout"})
+        max_dev_pct = 0.0
+        for _ in range(180):
+            engine.step(force_new_bar=True)
+            c = engine.candles[-1].close
+            dev_pct = abs(c - engine._session_anchor) / max(engine._session_anchor, 1.0) * 100.0
+            max_dev_pct = max(max_dev_pct, dev_pct)
+            self.assertGreater(c, 22000.0)
+            self.assertLess(c, 30000.0)
+        self.assertLess(max_dev_pct, 2.5)
+        self.assertGreater(engine.get_payload()["bar_seq_base"], 0)
+
+    def test_v42_session_reset_vwap_and_nse_spot_anchor(self) -> None:
+        from nse_live_server import parse_nse_public_snapshot
+        from scoring_engine import Candle, compute_vwap_bands, session_start_index
+
+        bars = [
+            Candle("15:20", 24000, 24010, 23990, 24000, 100_000),
+            Candle("15:25", 24000, 24010, 23990, 24000, 100_000),
+            Candle("09:15", 25000, 25020, 24980, 25010, 100_000),
+            Candle("09:20", 25010, 25030, 25000, 25020, 100_000),
+        ]
+        self.assertEqual(session_start_index(bars), 2)
+        _, vwap_now, _ = compute_vwap_bands(bars)
+        # Anchored intraday VWAP must reflect day-2 (~25,000), not yesterday's 24,000
+        self.assertGreater(vwap_now, 24990.0)
+
+        # NSE live snapshot candles must shift to live underlying spot (e.g. 24,500)
+        raw_nse = {
+            "records": {"underlyingValue": 24500.0},
+            "filtered": {
+                "data": [
+                    {
+                        "strikePrice": 24500,
+                        "CE": {"lastPrice": 160.0, "change": 10.0, "openInterest": 50000, "changeinOpenInterest": 2000, "impliedVolatility": 15.0, "bidQty": 500, "askQty": 500},
+                        "PE": {"lastPrice": 155.0, "change": -8.0, "openInterest": 52000, "changeinOpenInterest": 3000, "impliedVolatility": 15.5, "bidQty": 500, "askQty": 500},
+                    }
+                ]
+            },
+        }
+        snap = parse_nse_public_snapshot(raw_nse, "2026-12-08")
+        self.assertIsNotNone(snap)
+        self.assertAlmostEqual(snap.candles[-1].close, 24500.0, delta=0.5)  # type: ignore[union-attr]
+        self.assertEqual(solve_implied_volatility(100.0, 0.0, 25000.0, 0.02, "CE"), 15.0)
+
+    def test_v42_http_400_validation_and_eod_square_off(self) -> None:
+        import urllib.error
+        from http.server import ThreadingHTTPServer
+        from app_server import FullStackHandler, LiveScannerEngine
+
+        engine = LiveScannerEngine(broker="sim", regime="adaptive")
+        FullStackHandler.engine = engine
+        server = ThreadingHTTPServer(("127.0.0.1", 0), FullStackHandler)
+        port = server.server_address[1]
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        base = f"http://127.0.0.1:{port}"
+        try:
+            # 1. Malformed JSON -> HTTP 400 (never 500)
+            req_bad = urllib.request.Request(f"{base}/api/control", data=b"{not-json", headers={"Content-Type": "application/json"}, method="POST")
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                urllib.request.urlopen(req_bad, timeout=3)
+            self.assertEqual(ctx.exception.code, 400)
+
+            # 2. Non-object JSON -> HTTP 400
+            req_arr = urllib.request.Request(f"{base}/api/control", data=b"[1,2,3]", headers={"Content-Type": "application/json"}, method="POST")
+            with self.assertRaises(urllib.error.HTTPError) as ctx2:
+                urllib.request.urlopen(req_arr, timeout=3)
+            self.assertEqual(ctx2.exception.code, 400)
+
+            # 3. Bad backtest query param -> HTTP 400
+            with self.assertRaises(urllib.error.HTTPError) as ctx3:
+                urllib.request.urlopen(f"{base}/api/backtest?seed=notanint", timeout=3)
+            self.assertEqual(ctx3.exception.code, 400)
+
+            # 4. EOD 15:20 auto square-off
+            pos = engine.open_paper_trade(lots=1, option_type="CE", moneyness="atm")
+            engine.candles[-1].timestamp = "15:20"
+            engine._mark_paper_positions()
+            self.assertEqual(pos.status, "EOD_SQUARE_OFF")
+        finally:
+            engine.stop()
+            server.shutdown()
+            server.server_close()
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,12 @@
+# Core server & REST adapters run on Python 3.12 stdlib (with desktop browser User-Agent headers)
+# and zero required third-party packages.
+#
+# Recommended official SDKs (auto-detected for both REST & WebSocket + WAF/Cloudflare compatibility):
+# fyers-apiv3>=3.1.4        # Fyers API v3 (FyersModel REST + FyersDataSocket WS)
+# upstox-python-sdk>=2.9.0  # Upstox API v2/v3 (OptionsApi/MarketQuoteApi/HistoryV3Api REST + MarketDataStreamerV3 WS)
+# requests>=2.31.0          # Optional: improved TLS/WAF compatibility for all broker REST calls
+#
+# Optional WebSocket SDKs for other Indian F&O brokers if using --ws streaming:
+# kiteconnect>=5.0.1        # Zerodha Kite Connect v3
+# dhanhq>=2.0.2             # DhanHQ v2
+

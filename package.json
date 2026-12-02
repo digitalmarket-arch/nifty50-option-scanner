@@ -1,0 +1,11 @@
+{
+  "name": "nifty50-option-scanner",
+  "version": "4.0.0",
+  "private": true,
+  "description": "Institutional v4.0 32-Factor Pro Quant Nifty 50 Index Options Scanner with Dynamic Regime Weighting, IV-RV VRP Edge, GEX Flip, 4-Regime Strategy Playbook, Portfolio Greeks, Circuit Breaker & 3-Way Backtester",
+  "scripts": {
+    "build": "node build.mjs",
+    "start": "node build.mjs && python3 app_server.py --port 8850",
+    "test": "node build.mjs && python3 -m unittest discover -v"
+  }
+}

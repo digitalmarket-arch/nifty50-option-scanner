@@ -1,0 +1,296 @@
+//@version=5
+indicator("Nifty 50 v4.0 32-Factor Pro Quant Option Scanner", shorttitle="NIFTY v4 32F", overlay=true, max_labels_count=200)
+
+// =============================================================================
+// INPUTS — Technicals, 15m HTF, NSE Session, OI, VRP, GEX Flip & Macro (v4.0)
+// =============================================================================
+grpTech = "1. Technical & HTF Pillar (10 Factors)"
+emaFastLen = input.int(9, "EMA Fast", group=grpTech)
+emaMidLen  = input.int(21, "EMA Mid", group=grpTech)
+emaSlowLen = input.int(50, "EMA Slow", group=grpTech)
+emaLongLen = input.int(200, "EMA Long", group=grpTech)
+stFactor   = input.float(3.0, "SuperTrend Multiplier", step=0.1, group=grpTech)
+stPeriod   = input.int(10, "SuperTrend ATR Period", group=grpTech)
+htfTf      = input.timeframe("15", "Higher Timeframe (HTF Gate)", group=grpTech)
+useSessFlt = input.bool(true, "NSE IST Session Guard (Midday Penalty + 15:10 Cutoff)", group=grpTech)
+rsiLen     = input.int(14, "RSI Length", group=grpTech)
+adxLen     = input.int(14, "ADX Length", group=grpTech)
+
+grpOI = "2. NSE Option Chain, OI & Parity Inputs (7 Factors)"
+pcrTotal     = input.float(1.12, "Total OI PCR", step=0.05, group=grpOI)
+pcrIntraday  = input.float(1.24, "Intraday ΔOI PCR", step=0.05, group=grpOI)
+nearAtmNetOI = input.float(12.5, "Near-ATM Net ΔOI (PE-CE Lakhs)", step=1.0, group=grpOI)
+maxCallWall  = input.float(26100, "Max Call OI Resistance Strike", step=50, group=grpOI)
+maxPutWall   = input.float(25800, "Max Put OI Support Strike", step=50, group=grpOI)
+maxPain      = input.float(25950, "Max Pain Strike", step=50, group=grpOI)
+gexFlipStrike= input.float(25900, "Zero-Gamma Flip Strike", step=50, group=grpOI)
+futBasis     = input.float(16.3, "Nifty Futures Basis (Fut - Spot)", step=1.0, group=grpOI)
+futOiChgPct  = input.float(1.2, "Nifty Futures OI Chg %", step=0.2, group=grpOI)
+synthParity  = input.float(2.5, "Synthetic-vs-Futures Parity Arb (pts)", step=1.0, group=grpOI)
+
+grpOpt = "3. Volatility, VRP, Expected Move & Macro Inputs (15 Factors)"
+indiaVix     = input.float(15.75, "India VIX Level", step=0.1, group=grpOpt)
+vixChgPct    = input.float(-2.49, "India VIX Chg %", step=0.2, group=grpOpt)
+dteDays      = input.float(5.0, "Days to Tuesday Weekly Expiry (DTE)", step=0.5, group=grpOpt)
+atmStraddle  = input.float(295.0, "ATM Straddle Premium (₹) for Expected Move", step=5.0, group=grpOpt)
+ivSkew       = input.float(1.45, "25Δ Put-Call IV Skew %", step=0.1, group=grpOpt)
+straddleChg  = input.float(2.1, "ATM Straddle vs VWAP %", step=0.5, group=grpOpt)
+fiiCashCr    = input.float(6305, "FII Net Cash (₹ Cr)", step=100, group=grpOpt)
+diiCashCr    = input.float(-2306, "DII Net Cash (₹ Cr)", step=100, group=grpOpt)
+fiiFutLong   = input.float(54.0, "FII Index Fut Long %", step=1.0, group=grpOpt)
+bankNiftyChg = input.float(0.35, "Bank Nifty Intraday %", step=0.1, group=grpOpt)
+advDeclRatio = input.float(0.25, "Nifty 50 A/D Imbalance (-1 to +1)", step=0.1, group=grpOpt)
+macroScoreIn = input.float(-0.15, "Macro (USDINR/Brent/10Y) (-1 to +1)", step=0.1, group=grpOpt)
+valRbiScore  = input.float(-0.10, "Valuation/RBI Stance (-1 to +1)", step=0.1, group=grpOpt)
+
+grpSig = "4. Signal Thresholds & Cooldown"
+strongThresh = input.float(45.0, "Base Strong Threshold", step=2.0, group=grpSig)
+modThresh    = input.float(21.0, "Base Moderate Threshold", step=2.0, group=grpSig)
+cooldownBars = input.int(5, "Min Bars Between Signals", minval=1, group=grpSig)
+
+clamp(val) => math.max(-1.0, math.min(1.0, val))
+
+// =============================================================================
+// PILLAR 1: TECHNICAL + 15m HTF + LIQUIDITY SWEEP (10 Factors)
+// =============================================================================
+[vwapVal, vwapUp, vwapDn] = ta.vwap(hlc3, timeframe.change("D"), 1.0)
+vwapStd = math.max(vwapUp - vwapVal, 10.0)
+vwapZ   = (close - vwapVal) / vwapStd
+f1 = vwapZ > 2.2 ? 0.45 : vwapZ < -2.2 ? -0.45 : clamp(vwapZ / 1.4 + (vwapVal > vwapVal[3] ? 0.25 : -0.25))
+
+e9   = ta.ema(close, emaFastLen)
+e21  = ta.ema(close, emaMidLen)
+e50  = ta.ema(close, emaSlowLen)
+e200 = ta.ema(close, emaLongLen)
+f2   = clamp((close > e9 ? 0.3 : -0.3) + (e9 > e21 ? 0.3 : -0.3) + (e21 > e50 ? 0.25 : -0.25) + (e50 > e200 ? 0.15 : -0.15))
+
+[stVal, stDirRaw] = ta.supertrend(stFactor, stPeriod)
+stBull = stDirRaw < 0
+f3 = stBull ? 0.85 : -0.85
+
+rsiVal = ta.rsi(close, rsiLen)
+f4 = rsiVal >= 55 and rsiVal <= 74 ? 0.85 : rsiVal > 74 ? 0.45 : rsiVal >= 50 ? 0.35 : rsiVal >= 26 and rsiVal <= 45 ? -0.85 : rsiVal < 26 ? -0.45 : -0.35
+
+[macdL, macdS, macdH] = ta.macd(close, 12, 26, 9)
+atr14 = ta.atr(14)
+f5 = clamp((macdH / math.max(atr14 * 0.25, 1.0)) * 0.65 + (macdH > macdH[1] ? 0.35 : -0.35))
+
+[diPlus, diMinus, adxVal] = ta.dmi(adxLen, adxLen)
+f6 = adxVal < 16 ? clamp((diPlus - diMinus) / 60.0) * 0.25 : clamp(((diPlus - diMinus) / 18.0) * math.min(1.0, (adxVal - 14.0) / 22.0))
+
+[pdh, pdl, pdc] = request.security(syminfo.tickerid, "D", [high[1], low[1], close[1]], lookahead=barmerge.lookahead_on)
+pivot = (pdh + pdl + pdc) / 3.0
+bc    = (pdh + pdl) / 2.0
+tc    = (pivot - bc) + pivot
+cprHi = math.max(tc, bc)
+cprLo = math.min(tc, bc)
+f7    = close > pdh ? 1.0 : close < pdl ? -1.0 : close > cprHi ? 0.6 : close < cprLo ? -0.6 : 0.0
+
+var float orbHi = high
+var float orbLo = low
+var float dayOpen = open
+var int dayStartBar = 0
+if timeframe.change("D")
+    orbHi := high
+    orbLo := low
+    dayOpen := open
+    dayStartBar := bar_index
+else if bar_index - dayStartBar <= 2
+    orbHi := math.max(orbHi, high)
+    orbLo := math.min(orbLo, low)
+volRatio = volume / math.max(ta.sma(volume, 20), 1.0)
+f8 = close > orbHi ? clamp(0.75 * math.min(1.3, 0.75 + 0.35 * volRatio)) : close < orbLo ? clamp(-0.75 * math.min(1.3, 0.75 + 0.35 * volRatio)) : 0.0
+
+// Factor 9: Higher-Timeframe (15m) SuperTrend + EMA 9/21 Alignment
+// Helper unpacks ta.supertrend() 2-tuple cleanly (direct [1] indexing is a Pine v5 syntax error)
+f_htfSignals() =>
+    [_, _htfStDir] = ta.supertrend(2.5, 7)
+    [ta.ema(close, 9), ta.ema(close, 21), _htfStDir]
+
+[htfE9, htfE21, htfStDir] = request.security(syminfo.tickerid, htfTf, f_htfSignals(), lookahead=barmerge.lookahead_off)
+f9 = clamp((htfE9 > htfE21 ? 0.50 : -0.50) + (htfStDir < 0 ? 0.50 : -0.50))
+htfBias = f9 >= 0.25 ? "BULL" : f9 <= -0.25 ? "BEAR" : "NEUT"
+
+// Factor 10: Institutional Liquidity Sweep & Wick Rejection
+barRng = math.max(high - low, 1.0)
+loWick = (math.min(open, close) - low) / barRng
+hiWick = (high - math.max(open, close)) / barRng
+priorLo = ta.lowest(low, 12)[1]
+priorHi = ta.highest(high, 12)[1]
+f10 = (low < math.min(priorLo, pdl) + 12 and close > math.min(priorLo, pdl) and loWick >= 0.52) ? 0.85 :
+      (high > math.max(priorHi, pdh) - 12 and close < math.max(priorHi, pdh) and hiWick >= 0.52) ? -0.85 :
+      (loWick >= 0.62 and close > open) ? 0.45 : (hiWick >= 0.62 and close < open) ? -0.45 : 0.0
+
+techScore = ((f1*4 + f2*4 + f3*3 + f4*3 + f5*2.5 + f6*3.5 + f7*2.5 + f8*2.5 + f9*4 + f10*3) / 32.0) * 100.0
+
+// =============================================================================
+// PILLAR 2: OI, MICROSTRUCTURE & SYNTHETIC PARITY (7 Factors)
+// =============================================================================
+pcrScore(p) => p > 1.7 ? 0.3 : p < 0.48 ? -0.3 : clamp((p - 0.98) / 0.35)
+f11 = clamp(0.45 * pcrScore(pcrTotal) + 0.55 * pcrScore(pcrIntraday))
+f12 = clamp(nearAtmNetOI / 20.0)
+f13 = close > maxCallWall ? 0.95 : close < maxPutWall ? -0.95 : clamp(((close - maxPutWall) / math.max(maxCallWall - maxPutWall, 50.0) - 0.5) * 0.8)
+dayChg = close - pdc
+f14 = clamp((dayChg > 15 and futOiChgPct > 0.5 ? 0.85 : dayChg < -15 and futOiChgPct > 0.5 ? -0.85 : clamp(dayChg / 80.0)) + (futBasis > 25 ? 0.15 : futBasis < -5 ? -0.15 : 0.0))
+f15 = clamp((maxPain - close) / 140.0)
+f16 = clamp((f12 + f13) * 0.5)
+// Factor 31 (v4.0): Synthetic Futures & Put-Call Parity Arbitrage
+f31 = clamp(synthParity / 18.0)
+oiScore = ((f11*5.5 + f12*5.5 + f13*5 + f14*4.5 + f15*3.5 + f16*4 + f31*3.0) / 31.0) * 100.0
+
+// =============================================================================
+// PILLAR 3: OPTIONS, VRP, GAMMA FLIP, EXPECTED MOVE & CONVEXITY (10 Factors)
+// =============================================================================
+inCutoff = useSessFlt and not na(time(timeframe.period, "1510-1530:23456", "Asia/Kolkata"))
+inMidday = useSessFlt and not na(time(timeframe.period, "1130-1315:23456", "Asia/Kolkata"))
+inOpenWp = useSessFlt and not na(time(timeframe.period, "0915-0925:23456", "Asia/Kolkata"))
+sessPen  = inMidday ? 7.0 : inOpenWp ? 10.0 : 0.0
+
+spotDir = close >= vwapVal ? 1.0 : -1.0
+f17 = dayChg > 0 and vixChgPct <= 0.5 ? 0.7 : dayChg < 0 and vixChgPct > 2.5 ? -0.9 : clamp(-vixChgPct / 5.0)
+f18 = ivSkew > 2.6 ? -0.75 : ivSkew < 0.3 ? 0.75 : clamp((1.3 - ivSkew) / 1.5)
+f19 = straddleChg > 2.5 ? clamp(spotDir * math.min(1.0, straddleChg / 6.0)) : straddleChg < -4.0 ? 0.0 : clamp(spotDir * 0.25)
+f20 = clamp(ta.roc(close, 5) * 1.4)
+f21 = clamp(spotDir * (indiaVix > 16 ? 0.75 : 0.35))
+ivCrushTrap = straddleChg < -4.5 and math.abs(ta.roc(close, 3)) > 0.15
+f22 = ivCrushTrap ? 0.0 : clamp(spotDir * 0.65)
+f23 = inCutoff ? 0.0 : clamp(spotDir * (inMidday or inOpenWp ? 0.5 : 0.9))
+
+// Factor 29 (v4.0): Andersen-Bollerslev Realized Vol vs India VIX (VRP Edge & Vol Squeeze)
+logRet  = math.log(close / nz(close[1], close))
+pkTerm  = math.pow(math.log(math.max(high, low + 0.01) / math.max(low, 1.0)), 2) / (4.0 * math.log(2.0))
+barsYr  = (375.0 / math.max(timeframe.multiplier, 1)) * 252.0
+rmsVol  = math.sqrt(math.max(ta.sma(logRet * logRet, 20), 1e-10) * barsYr) * 100.0 * 1.22
+pkVol   = math.sqrt(math.max(ta.sma(pkTerm, 20), 1e-10) * barsYr) * 100.0 * 1.22
+rvNow   = math.max(6.0, math.min(48.0, 0.45 * rmsVol + 0.55 * pkVol))
+vrp     = indiaVix - rvNow
+volSqz  = indiaVix < 17.0 and vrp > 2.0 and straddleChg >= 0.5
+f29     = vrp <= -1.0 ? clamp(spotDir * 0.90) : volSqz ? clamp(spotDir * 0.70) : vrp <= 4.5 and indiaVix < 18.0 ? clamp(spotDir * 0.45) : 0.0
+
+// Factor 30 (v4.0): Zero-Gamma Flip & Expected Move Range Exhaustion
+expMovePts = math.max(85.0, atmStraddle * 0.85)
+intraMove  = close - dayOpen
+emUsedPct  = (math.abs(intraMove) / expMovePts) * 100.0
+chasingEm  = emUsedPct >= 96.0 and ((intraMove > 0 and spotDir > 0) or (intraMove < 0 and spotDir < 0))
+f30        = chasingEm ? clamp(-spotDir * 0.35) : (close < gexFlipStrike - 25 and spotDir < 0) ? -0.85 : (close > gexFlipStrike + 25 and spotDir > 0 and emUsedPct < 78) ? 0.75 : clamp(spotDir * 0.40)
+
+// Factor 32 (v4.0): Gamma-Theta Convexity Efficiency Proxy
+convRatio = (atr14 * 2.2) / math.max((atmStraddle / math.max(dteDays, 0.5)) / 6.25, 3.0)
+f32       = convRatio >= 2.6 ? clamp(spotDir * 0.85) : convRatio < 1.25 ? 0.0 : clamp(spotDir * 0.40)
+
+optScore = ((f17*3.5 + f18*3.5 + f19*3.5 + f20*3 + f21*3 + f22*4 + f23*3.5 + f29*3 + f30*3 + f32*3) / 33.0) * 100.0
+
+// =============================================================================
+// PILLAR 4: FUNDAMENTALS & MACRO BREADTH (5 Factors)
+// =============================================================================
+f24 = clamp(0.55 * clamp((fiiCashCr + 0.65 * diiCashCr) / 4000.0) + 0.45 * clamp((fiiFutLong - 50.0) / 20.0))
+f25 = clamp(bankNiftyChg / 1.2)
+f26 = clamp(advDeclRatio)
+f27 = clamp(macroScoreIn)
+f28 = clamp(valRbiScore)
+fundScore = ((f24*4.5 + f25*4 + f26*2.5 + f27*2.5 + f28*2.5) / 16.0) * 100.0
+
+// =============================================================================
+// v4.0 REGIME-ADAPTIVE DYNAMIC PILLAR WEIGHTING
+// =============================================================================
+isExpiryReg = dteDays <= 1.2
+isHiVixReg  = not isExpiryReg and indiaVix >= 19.0
+isTrendReg  = not isExpiryReg and not isHiVixReg and adxVal >= 24.0 and math.abs(f9) >= 0.45
+regimeLbl   = isExpiryReg ? "0DTE GAMMA" : isHiVixReg ? "HI-VIX EVENT" : isTrendReg ? "TREND EXP" : "BALANCED"
+
+wTech = isExpiryReg ? 0.28 : isHiVixReg ? 0.26 : isTrendReg ? 0.38 : 0.31
+wOI   = isExpiryReg ? 0.35 : isHiVixReg ? 0.24 : isTrendReg ? 0.27 : 0.28
+wOpt  = isExpiryReg ? 0.28 : isHiVixReg ? 0.29 : isTrendReg ? 0.21 : 0.25
+wFund = isExpiryReg ? 0.09 : isHiVixReg ? 0.21 : isTrendReg ? 0.14 : 0.16
+
+composite = wTech * techScore + wOI * oiScore + wOpt * optScore + wFund * fundScore
+
+// =============================================================================
+// 9-GATE INSTITUTIONAL FILTER & 4-REGIME PLAYBOOK LABELS
+// =============================================================================
+trendOk    = adxVal >= 18.0
+noConflict = not ((techScore > 25 and oiScore < -25) or (techScore < -25 and oiScore > 25))
+bullPillars = (techScore >= 12 ? 1 : 0) + (oiScore >= 12 ? 1 : 0) + (optScore >= 12 ? 1 : 0) + (fundScore >= 12 ? 1 : 0)
+bearPillars = (techScore <= -12 ? 1 : 0) + (oiScore <= -12 ? 1 : 0) + (optScore <= -12 ? 1 : 0) + (fundScore <= -12 ? 1 : 0)
+exhPen     = chasingEm ? 6.0 : 0.0
+exhBlock   = chasingEm and emUsedPct >= 115.0
+effStrong  = strongThresh + sessPen + exhPen
+effMod     = modThresh + sessPen * 0.7 + exhPen * 0.6
+
+sigCode = inCutoff or ivCrushTrap or exhBlock ? 0 :
+          composite >= effStrong and techScore >= 20 and oiScore >= 15 and bullPillars >= 3 and trendOk and htfBias != "BEAR" ? 2 :
+          composite >= effMod and noConflict ? 1 :
+          composite <= -effStrong and techScore <= -20 and oiScore <= -15 and bearPillars >= 3 and trendOk and htfBias != "BULL" ? -2 :
+          composite <= -effMod and noConflict ? -1 : 0
+
+atmK = math.round(close / 50.0) * 50.0
+ceStrikesTxt = "CE ITM " + str.tostring(atmK - 50, "#") + " | ATM " + str.tostring(atmK, "#") + " | OTM " + str.tostring(atmK + 50, "#")
+peStrikesTxt = "PE ITM " + str.tostring(atmK + 50, "#") + " | ATM " + str.tostring(atmK, "#") + " | OTM " + str.tostring(atmK - 50, "#")
+bullSpread   = indiaVix >= 18.5
+bearSpread   = indiaVix >= 21.5
+ironCondorOk = sigCode == 0 and not inCutoff and adxVal < 20.0
+stratModeTxt = sigCode > 0 ? (bullSpread ? "BULL CALL SPREAD (200pt)" : "NAKED ITM CALL") :
+               sigCode < 0 ? (bearSpread ? "BEAR PUT SPREAD (250pt)" : "NAKED ITM PUT (Δ+Vega)") :
+               ironCondorOk ? "IRON CONDOR (" + str.tostring(maxPutWall, "#") + "P/" + str.tostring(maxCallWall, "#") + "C)" : "STAND ASIDE"
+
+var int lastSigBar = -100
+var int lastSigType = 0
+if timeframe.change("D")
+    lastSigType := 0
+canStamp = (bar_index - lastSigBar >= cooldownBars) or (sigCode != lastSigType and math.abs(sigCode) == 2)
+
+if sigCode != 0 and sigCode != lastSigType and canStamp
+    lastSigBar := bar_index
+    lastSigType := sigCode
+    if sigCode == 2
+        label.new(bar_index, low - atr14 * 0.45, "STRONG BUY CE" + (bullSpread ? " [200pt SPREAD]" : "") + "\n" + ceStrikesTxt, color=color.new(#059669, 0), style=label.style_label_up, textcolor=color.white, size=size.small)
+    else if sigCode == 1
+        label.new(bar_index, low - atr14 * 0.35, "BUY CE\n" + ceStrikesTxt, color=color.new(#10b981, 20), style=label.style_label_up, textcolor=color.white, size=size.tiny)
+    else if sigCode == -2
+        label.new(bar_index, high + atr14 * 0.45, "STRONG SELL PE" + (bearSpread ? " [250pt SPREAD]" : "") + "\n" + peStrikesTxt, color=color.new(#dc2626, 0), style=label.style_label_down, textcolor=color.white, size=size.small)
+    else if sigCode == -1
+        label.new(bar_index, high + atr14 * 0.35, "SELL PE\n" + peStrikesTxt, color=color.new(#d97706, 10), style=label.style_label_down, textcolor=color.white, size=size.tiny)
+
+plot(vwapVal, "VWAP", color=color.new(#2563eb, 0), linewidth=2)
+plot(e9, "EMA 9", color=color.new(#14b8a6, 20), linewidth=1)
+plot(e21, "EMA 21", color=color.new(#f59e0b, 20), linewidth=1)
+plot(stVal, "SuperTrend", color=stBull ? color.new(#10b981, 15) : color.new(#ef4444, 15), linewidth=2, style=plot.style_linebr)
+plot(maxCallWall, "Max Call OI Wall", color=color.new(#ef4444, 55), style=plot.style_circles)
+plot(maxPutWall, "Max Put OI Wall", color=color.new(#10b981, 55), style=plot.style_circles)
+plot(gexFlipStrike, "Zero-Gamma Flip", color=color.new(#38bdf8, 35), style=plot.style_cross, linewidth=2)
+
+fmtSigned(val) => (val >= 0 ? "+" : "") + str.tostring(val, "#.0")
+
+var table hud = table.new(position.top_right, 2, 10, border_width=1, border_color=color.new(#334155, 25))
+if barstate.islast
+    sigTxt = sigCode == 2 ? "STRONG BUY CE" : sigCode == 1 ? "BUY CE" : sigCode == -2 ? "STRONG SELL PE" : sigCode == -1 ? "SELL PE" : "NEUTRAL / CHOP"
+    sigCol = sigCode >= 1 ? color.new(#059669, 10) : sigCode <= -1 ? color.new(#dc2626, 10) : color.new(#475569, 15)
+    bgLbl  = color.new(#0f172a, 12)
+    bgVal  = color.new(#1e293b, 12)
+    txtMuted = color.new(#cbd5e1, 0)
+    table.cell(hud, 0, 0, "NIFTY v4.2 32F", bgcolor=bgLbl, text_color=color.white, text_size=size.small)
+    table.cell(hud, 1, 0, sigTxt, bgcolor=sigCol, text_color=color.white, text_size=size.small)
+    table.cell(hud, 0, 1, "Composite", bgcolor=bgLbl, text_color=txtMuted, text_size=size.tiny)
+    table.cell(hud, 1, 1, fmtSigned(composite) + " / 100", bgcolor=bgVal, text_color=composite >= 20 ? #34d399 : composite <= -20 ? #f87171 : color.white, text_size=size.tiny)
+    table.cell(hud, 0, 2, "Regime · Sess", bgcolor=bgLbl, text_color=txtMuted, text_size=size.tiny)
+    table.cell(hud, 1, 2, regimeLbl + " · " + (inCutoff ? "CUTOFF" : inMidday ? "MIDDAY" : "PRIME"), bgcolor=bgVal, text_color=color.white, text_size=size.tiny)
+    table.cell(hud, 0, 3, "15m HTF · VRP", bgcolor=bgLbl, text_color=txtMuted, text_size=size.tiny)
+    table.cell(hud, 1, 3, htfBias + " · " + fmtSigned(vrp) + "%", bgcolor=bgVal, text_color=color.white, text_size=size.tiny)
+    table.cell(hud, 0, 4, "EM Used · Flip", bgcolor=bgLbl, text_color=txtMuted, text_size=size.tiny)
+    table.cell(hud, 1, 4, str.tostring(emUsedPct, "#") + "% · " + str.tostring(gexFlipStrike, "#"), bgcolor=bgVal, text_color=color.white, text_size=size.tiny)
+    table.cell(hud, 0, 5, "Tech (" + str.tostring(wTech*100, "#") + "%)", bgcolor=bgLbl, text_color=txtMuted, text_size=size.tiny)
+    table.cell(hud, 1, 5, fmtSigned(techScore), bgcolor=bgVal, text_color=techScore >= 15 ? #34d399 : techScore <= -15 ? #f87171 : color.white, text_size=size.tiny)
+    table.cell(hud, 0, 6, "OI/Par (" + str.tostring(wOI*100, "#") + "%)", bgcolor=bgLbl, text_color=txtMuted, text_size=size.tiny)
+    table.cell(hud, 1, 6, fmtSigned(oiScore), bgcolor=bgVal, text_color=oiScore >= 15 ? #34d399 : oiScore <= -15 ? #f87171 : color.white, text_size=size.tiny)
+    table.cell(hud, 0, 7, "Opt/VRP (" + str.tostring(wOpt*100, "#") + "%)", bgcolor=bgLbl, text_color=txtMuted, text_size=size.tiny)
+    table.cell(hud, 1, 7, fmtSigned(optScore), bgcolor=bgVal, text_color=optScore >= 15 ? #34d399 : optScore <= -15 ? #f87171 : color.white, text_size=size.tiny)
+    table.cell(hud, 0, 8, "Fund (" + str.tostring(wFund*100, "#") + "%)", bgcolor=bgLbl, text_color=txtMuted, text_size=size.tiny)
+    table.cell(hud, 1, 8, fmtSigned(fundScore), bgcolor=bgVal, text_color=fundScore >= 15 ? #34d399 : fundScore <= -15 ? #f87171 : color.white, text_size=size.tiny)
+    table.cell(hud, 0, 9, "Playbook", bgcolor=bgLbl, text_color=txtMuted, text_size=size.tiny)
+    table.cell(hud, 1, 9, stratModeTxt, bgcolor=bgVal, text_color=#fbbf24, text_size=size.tiny)
+
+alertcondition(sigCode == 2, "Nifty v4 Strong Buy CE", "NIFTY v4 32F Scanner: STRONG BUY CE triggered!")
+alertcondition(sigCode == 1, "Nifty v4 Buy CE", "NIFTY v4 32F Scanner: BUY CE triggered!")
+alertcondition(sigCode == -1, "Nifty v4 Sell PE", "NIFTY v4 32F Scanner: SELL PE triggered!")
+alertcondition(sigCode == -2, "Nifty v4 Strong Sell PE", "NIFTY v4 32F Scanner: STRONG SELL PE triggered!")
+alertcondition(ironCondorOk, "Nifty v4 Iron Condor Regime", "NIFTY v4 32F: Rangebound Chop — Iron Condor Playbook active!")

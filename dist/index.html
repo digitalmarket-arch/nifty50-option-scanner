@@ -1,0 +1,525 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Nifty 50 v4.2 32-Factor Pro Quant Option Scanner — Live Chart, Greeks &amp; Multi-Leg Desk</title>
+  <meta name="description" content="Institutional v4.2 Nifty 50 index options scanner combining 32 dynamically weighted technical, OI, volatility/VRP, GEX flip, and macro factors with CE/PE ITM/ATM/OTM live charts, Portfolio Greeks, and 3-way backtest." />
+  <link rel="stylesheet" href="/assets/app.1d951da3.css" />
+</head>
+<body>
+  <div class="app-shell">
+
+    <!-- TOP MARKET TELEMETRY & LIVE ENGINE CONTROLS -->
+    <header class="panel topbar">
+      <div class="topbar-row">
+        <div class="brand-group">
+          <div class="brand-title">
+            <span id="liveDot" class="live-indicator" title="SSE Live Stream"></span>
+            <h1>NIFTY 50 Option Scanner</h1>
+            <span class="meta-chip mono">v4.2 · 32 Factors · TV Chart</span>
+          </div>
+
+          <div class="ticker-strip mono">
+            <div class="ticker-item">
+              <span class="lbl">SPOT</span>
+              <span id="hdrSpot" class="val spot-val">--</span>
+              <span id="hdrSpotChg">--</span>
+            </div>
+            <div class="ticker-item">
+              <span class="lbl">DEC FUT</span>
+              <span id="hdrFut" class="val">--</span>
+              <span id="hdrBasis" class="muted">(--)</span>
+            </div>
+            <div class="ticker-item">
+              <span class="lbl">VIX / IV−RV</span>
+              <span id="hdrVix" class="val">--</span>
+              <span id="hdrVixChg">--</span>
+              <span id="hdrVrp" class="muted">(VRP --)</span>
+            </div>
+            <div class="ticker-item">
+              <span class="lbl">PCR</span>
+              <span id="hdrPcr" class="val">--</span>
+            </div>
+            <div class="ticker-item">
+              <span class="lbl">MAX PAIN / GEX FLIP</span>
+              <span id="hdrMaxPain" class="val">--</span>
+              <span class="muted">/</span>
+              <span id="hdrGexFlip" class="val" style="color:var(--accent)">--</span>
+            </div>
+            <div class="ticker-item">
+              <span class="lbl">15m HTF</span>
+              <span id="hdrHtfBias" class="val">--</span>
+            </div>
+            <div class="ticker-item">
+              <span class="lbl">REGIME · SESSION</span>
+              <span id="hdrMarketRegime" class="val" style="color:var(--accent)">--</span>
+              <span id="hdrSession" class="val">--</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="controls-group">
+          <button id="btnBrokerCfg" class="btn" title="Configure Zerodha, DhanHQ, Upstox, Fyers, or NSE Live Feed">Broker: SIM</button>
+          <button id="btnPlayPause" class="btn btn-primary">Pause Live</button>
+          <button id="btnStepBar" class="btn">+1 Bar</button>
+          <select id="selSpeed" class="select" aria-label="Engine tick speed">
+            <option value="1400">0.5x</option>
+            <option value="850" selected>1x</option>
+            <option value="350">3x</option>
+          </select>
+          <button id="btnExportCsv" class="btn" title="Export 32 Factors and Paper Trades to CSV">CSV</button>
+          <button id="btnTheme" class="btn" title="Toggle Dark / Light Theme">Light</button>
+        </div>
+      </div>
+
+      <div class="topbar-sub">
+        <div class="controls-group">
+          <label class="field-inline">
+            <span>Expiry</span>
+            <select id="selExpiry" class="select">
+              <option value="2026-12-01|0.35">01 Dec 2026 (0DTE Tue)</option>
+              <option value="2026-12-08|5.0" selected>08 Dec 2026 (Weekly Tue)</option>
+              <option value="2026-12-29|20.0">29 Dec 2026 (Monthly Tue)</option>
+            </select>
+          </label>
+          <label class="field-inline">
+            <span>TF</span>
+            <select id="selTimeframe" class="select">
+              <option value="1">1m</option>
+              <option value="3">3m</option>
+              <option value="5" selected>5m</option>
+              <option value="15">15m</option>
+            </select>
+          </label>
+          <label class="field-inline">
+            <span>Market Regime</span>
+            <select id="selRegime" class="select">
+              <option value="adaptive" selected>Adaptive Live Flow</option>
+              <option value="bull_breakout">Short-Covering Breakout (Strong Buy)</option>
+              <option value="bear_distribution">FII Distribution Selloff (Strong Sell)</option>
+              <option value="theta_chop">Expiry Theta Chop (Iron Condor Regime)</option>
+              <option value="rbi_vol_spike">RBI Policy Volatility Expansion</option>
+            </select>
+          </label>
+        </div>
+
+        <div class="overlay-checks">
+          <label><input type="checkbox" id="chkVwap" checked /><span>VWAP ±1σ</span></label>
+          <label><input type="checkbox" id="chkEma" checked /><span>EMA 9/21/50</span></label>
+          <label><input type="checkbox" id="chkSt" checked /><span>SuperTrend</span></label>
+          <label><input type="checkbox" id="chkOiWalls" checked /><span>OI &amp; GEX Flip</span></label>
+          <label><input type="checkbox" id="chkCpr" /><span>CPR / PDH</span></label>
+          <label><input type="checkbox" id="chkVol" checked /><span>Volume</span></label>
+          <label><input type="checkbox" id="chkSignals" checked /><span>Signals</span></label>
+        </div>
+      </div>
+
+      <div id="warnBanner" class="warning-banner hidden"></div>
+    </header>
+
+    <!-- MAIN WORKSPACE: LIVE CHART + RIGHT CONVICTION & PAPER EXECUTION RAIL -->
+    <main class="workspace-grid">
+      <section id="chartPanel" class="panel chart-panel" aria-label="Live Nifty 50 and CE/PE Option Chart">
+        <div class="chart-mode-bar">
+          <div class="controls-group">
+            <button id="btnChartSpot" class="btn btn-sm btn-primary">NIFTY 50 Spot</button>
+            <select id="selChartStyle" class="select" aria-label="Chart candle style" title="Switch Candle Style">
+              <option value="candles" selected>Candles</option>
+              <option value="heikin">Heikin-Ashi</option>
+              <option value="hollow">Hollow Candles</option>
+              <option value="area">Line / Area</option>
+            </select>
+            <span class="muted" style="font-size:12px">Click CE/PE ITM·ATM·OTM card for ₹ Option Chart (★ = Optimal):</span>
+          </div>
+          <div class="controls-group">
+            <button id="btnZoomIn" class="btn btn-sm" title="Zoom In (Scroll Up)">+</button>
+            <button id="btnZoomOut" class="btn btn-sm" title="Zoom Out (Scroll Down)">−</button>
+            <button id="btnAutoScale" class="btn btn-sm" title="Auto-Fit Price Axis (Double-click Y-Axis or Alt+R)">Auto Y</button>
+            <button id="btnResetView" class="btn btn-sm" title="Reset Zoom &amp; Jump to Live Edge">Live Edge</button>
+            <button id="btnFullscreen" class="btn btn-sm" title="Toggle Fullscreen Chart (Esc to exit)">⛶ Expand</button>
+          </div>
+        </div>
+
+        <!-- LIVE CE / PE ITM · ATM · OTM SIGNAL & PRICE MATRIX DIRECTLY ABOVE CHART -->
+        <div id="moneynessStrip" class="moneyness-strip mono" aria-label="CE and PE ITM ATM OTM Live Signal Prices"></div>
+
+        <div class="chart-head">
+          <div class="ohlc-legend mono">
+            <strong id="chartTitle">NIFTY 50 · 5m</strong>
+            <span class="muted">O <b id="legO">--</b></span>
+            <span class="muted">H <b id="legH">--</b></span>
+            <span class="muted">L <b id="legL">--</b></span>
+            <span class="muted">C <b id="legC">--</b></span>
+            <span class="muted"><span id="legVwapLbl">VWAP</span> <b id="legVwap">--</b></span>
+            <span class="muted"><span id="legStLbl">ST</span> <b id="legSt">--</b></span>
+          </div>
+          <span id="chartModeTag" class="status-pill warn-bg mono">SPOT + CE/PE SIGNALS</span>
+        </div>
+
+        <!-- TRADINGVIEW-STYLE DRAWING RAIL + INTERACTIVE MAIN CHART -->
+        <div class="tv-chart-shell">
+          <div class="tv-rail" role="toolbar" aria-label="Chart Drawing Tools">
+            <button type="button" data-tool="crosshair" class="tv-tool-btn active" title="Crosshair &amp; Pan (V) · Shift+Drag to Measure">
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M8 1v14M1 8h14" stroke-dasharray="2 1.5"/><circle cx="8" cy="8" r="1.5" fill="currentColor"/></svg>
+            </button>
+            <button type="button" data-tool="trendline" class="tv-tool-btn" title="Trendline (T) — Click 2 points">
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2.5 13.5L13.5 2.5"/><circle cx="2.5" cy="13.5" r="1.5" fill="currentColor"/><circle cx="13.5" cy="2.5" r="1.5" fill="currentColor"/></svg>
+            </button>
+            <button type="button" data-tool="hline" class="tv-tool-btn" title="Horizontal Support / Resistance Line (H)">
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M1.5 8h13" stroke-dasharray="3 2"/><circle cx="8" cy="8" r="1.7" fill="currentColor"/></svg>
+            </button>
+            <button type="button" data-tool="fib" class="tv-tool-btn" title="Fibonacci Retracement (F) — Click swing high &amp; low">
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M2 3h12M2 6.5h12M2 9.8h12M2 13h12"/></svg>
+            </button>
+            <button type="button" data-tool="measure" class="tv-tool-btn" title="Measure Price, % &amp; Lot P&amp;L Ruler (M or Shift+Drag)">
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M2.5 11.5l9-9 2 2-9 9-2-2z"/><path d="M6.5 7.5l1.2 1.2M9 5l1.2 1.2"/></svg>
+            </button>
+            <button type="button" data-tool="rr_long" class="tv-tool-btn" title="Long Position Risk:Reward Box (R)">
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="2.5" y="2.5" width="11" height="5.5" fill="var(--bull)" fill-opacity="0.35" stroke="var(--bull)"/><rect x="2.5" y="8" width="11" height="5" fill="var(--bear)" fill-opacity="0.35" stroke="var(--bear)"/></svg>
+            </button>
+            <button type="button" data-tool="rr_short" class="tv-tool-btn" title="Short Position Risk:Reward Box (S)">
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="2.5" y="2.5" width="11" height="5" fill="var(--bear)" fill-opacity="0.35" stroke="var(--bear)"/><rect x="2.5" y="7.5" width="11" height="5.5" fill="var(--bull)" fill-opacity="0.35" stroke="var(--bull)"/></svg>
+            </button>
+            <div class="tv-tool-sep"></div>
+            <button type="button" id="btnMagnet" class="tv-tool-btn" title="Magnet Mode (G) — Snap drawings to Candle OHLC">
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M4 3v5a4 4 0 0 0 8 0V3M4 5.5h2M10 5.5h2"/></svg>
+            </button>
+            <button type="button" id="btnDrawUndo" class="tv-tool-btn" title="Undo Last Drawing (Ctrl+Z)">
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M5 4L2 7l3 3M2.5 7H10a3.5 3.5 0 0 1 0 7H7.5"/></svg>
+            </button>
+            <button type="button" id="btnDrawClear" class="tv-tool-btn" title="Clear All Drawings on Chart">
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M3 4.5h10M6 4.5V3h4v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5"/></svg>
+            </button>
+          </div>
+
+          <div id="mainChartWrap" class="canvas-frame canvas-main">
+            <canvas id="mainChart"></canvas>
+            <div id="hoverTooltip" class="chart-tooltip mono hidden"></div>
+            <button type="button" id="btnJumpLive" class="tv-jump-live mono hidden" title="Return to Live Edge">Live »</button>
+            <div id="tvToolHint" class="tv-tool-hint mono">Drag to pan · Scroll to zoom · Drag Y-axis to scale · Shift+Drag to measure</div>
+          </div>
+        </div>
+
+        <div class="sub-bar">
+          <div class="controls-group">
+            <button data-sub="score" class="btn btn-sm btn-primary sub-btn">Composite Score</button>
+            <button data-sub="rsiadx" class="btn btn-sm sub-btn">RSI (14) &amp; ADX (14)</button>
+            <button data-sub="oiflow" class="btn btn-sm sub-btn">Intraday ΔOI Flow</button>
+          </div>
+          <span id="subLegend" class="muted mono">Thresholds: ±45 Strong · ±21 Moderate (Regime &amp; Session Adaptive)</span>
+        </div>
+
+        <div id="subChartWrap" class="canvas-frame canvas-sub">
+          <canvas id="subChart"></canvas>
+        </div>
+      </section>
+
+      <aside class="right-rail" aria-label="Live Confluence Signal and Trade Desk">
+        <!-- Signal Banner & 4 Dynamic Pillars -->
+        <section class="panel deck-card">
+          <div class="signal-header">
+            <div>
+              <div class="section-kicker">Live Confluence Signal (v4.0 Pro)</div>
+              <div id="signalBadge" class="signal-hero">NEUTRAL / WAIT</div>
+            </div>
+            <div class="mono">
+              <div class="muted" style="text-align:right">Composite</div>
+              <div id="compositeScore" class="score-big">0.0</div>
+            </div>
+          </div>
+
+          <div>
+            <div class="meter-track">
+              <div class="meter-mid"></div>
+              <div id="compositeBar" class="meter-fill" style="left:50%;width:0%"></div>
+            </div>
+            <div class="meter-labels mono">
+              <span>-100 Sell</span>
+              <span id="factorVoteCounts">0B · 32N · 0S</span>
+              <span>+100 Buy</span>
+            </div>
+          </div>
+
+          <div id="pillarGrid" class="pillar-grid"></div>
+        </section>
+
+        <!-- Actionable 4-Regime Strategy Playbook & 1-Click Paper Execution -->
+        <section class="panel deck-card">
+          <div class="signal-header">
+            <div class="section-kicker">4-Regime Option Playbook</div>
+            <span id="ticketActionTag" class="status-pill warn-bg">STAND ASIDE</span>
+          </div>
+
+          <div class="controls-group" style="justify-content:space-between">
+            <div class="seg-group">
+              <button data-mon="itm" class="btn btn-sm btn-primary mon-pick-btn">ITM</button>
+              <button data-mon="atm" class="btn btn-sm mon-pick-btn">ATM</button>
+              <button data-mon="otm" class="btn btn-sm mon-pick-btn">OTM</button>
+            </div>
+            <span id="ticketMoneynessMeta" class="muted mono">1-Strike ITM</span>
+          </div>
+
+          <div class="ticket-box mono">
+            <div class="ticket-top">
+              <div id="ticketContract" class="ticket-contract">--</div>
+              <div id="ticketLtp" class="ticket-ltp">₹--</div>
+            </div>
+            <div style="font-size:12px;color:var(--accent);font-weight:700" id="ticketStrategyMode">STRATEGY: STAND ASIDE</div>
+            <div id="ticketSpreadHedge" class="hidden" style="font-size:12px;color:var(--warn)"></div>
+            <div id="ticketPlaybookMeta" class="muted" style="font-size:11px"></div>
+            <div class="ticket-grid">
+              <div><div class="k">Stop Loss</div><div id="ticketSl" class="v bear">--</div></div>
+              <div><div class="k">Target 1 (50%)</div><div id="ticketT1" class="v bull">--</div></div>
+              <div><div class="k">Target 2 (Trail)</div><div id="ticketT2" class="v bull">--</div></div>
+            </div>
+            <div class="ticket-grid">
+              <div><div class="k">1 Lot (65)</div><div id="ticketCap" class="v">--</div></div>
+              <div><div class="k">Risk / Lot</div><div id="ticketRisk" class="v">--</div></div>
+              <div><div class="k">Δ / Θ / IV</div><div id="ticketGreeks" class="v">--</div></div>
+            </div>
+            <div class="paper-exec-row">
+              <label class="field-inline"><span>Lots</span><input id="inExecLots" type="number" class="input mono" value="2" min="1" max="50" /></label>
+              <button id="btnExecPaper" class="btn btn-primary" disabled>Wait for Signal</button>
+            </div>
+            <button id="btnExecStrategy" class="btn btn-sm hidden" style="width:100%;margin-top:4px;border-color:var(--accent);color:var(--accent)">Deploy Playbook Strategy</button>
+          </div>
+          <div id="ticketNote" class="muted"></div>
+        </section>
+
+        <!-- Live Chart Signal Tape -->
+        <section class="panel deck-card">
+          <div class="signal-header">
+            <div class="section-kicker">Recent Chart Signals</div>
+            <span id="sigTapeCount" class="muted mono">0 signals</span>
+          </div>
+          <div id="signalTape" class="tape-list mono"></div>
+        </section>
+      </aside>
+    </main>
+
+    <!-- DEEP-DIVE WORKSPACE TABS -->
+    <section class="panel tabs-panel" aria-label="Deep Dive Analytics">
+      <div class="tabs-header">
+        <div class="tab-strip">
+          <button data-tab="factors" class="tab-btn active">32-Factor Matrix</button>
+          <button data-tab="chain" class="tab-btn">Live Option Chain &amp; OI Walls</button>
+          <button data-tab="macro" class="tab-btn">Heavyweights &amp; Macro</button>
+          <button data-tab="paper" class="tab-btn">Paper Desk &amp; Greeks (<span id="paperCountTab">0</span>)</button>
+          <button data-tab="risk" class="tab-btn">9-Gate Audit &amp; Lot Sizer</button>
+          <button data-tab="backtest" class="tab-btn">3-Way Backtest (v2 vs v3 vs v4)</button>
+        </div>
+        <span id="streamStatus" class="muted mono">Stream: Connecting...</span>
+      </div>
+
+      <!-- TAB 1: 32 FACTORS (REGIME-ADAPTIVE WEIGHTS) -->
+      <div id="pane-factors">
+        <div class="filter-strip" style="margin-bottom:10px">
+          <button data-pillar="ALL" class="filter-btn active">All 32 (100%)</button>
+          <button data-pillar="Technical" class="filter-btn">Technical &amp; HTF (10)</button>
+          <button data-pillar="Open Interest" class="filter-btn">OI &amp; Parity (7)</button>
+          <button data-pillar="Options & Vol" class="filter-btn">Options, VRP &amp; GEX (10)</button>
+          <button data-pillar="Fundamental" class="filter-btn">Fundamental (5)</button>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>#</th><th>Factor / Indicator</th><th>Pillar</th><th>Live Reading</th>
+                <th>Regime Wt</th><th>Weighted Score</th><th>Bias</th><th>Institutional Rationale</th>
+              </tr>
+            </thead>
+            <tbody id="factorsTableBody" class="mono"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- TAB 2: LIVE OPTION CHAIN -->
+      <div id="pane-chain" class="hidden">
+        <div class="kpi-strip mono" style="margin-bottom:10px">
+          <div class="kpi-card"><div class="k">Total OI PCR</div><div id="ocPcrTot" class="v">--</div></div>
+          <div class="kpi-card"><div class="k">Intraday ΔOI PCR</div><div id="ocPcrChg" class="v">--</div></div>
+          <div class="kpi-card"><div class="k">ATM Straddle / EM</div><div id="ocStraddle" class="v">--</div></div>
+          <div class="kpi-card"><div class="k">OI Corridor</div><div id="ocWalls" class="v">--</div></div>
+          <div class="kpi-card"><div class="k">Net GEX / Flip</div><div id="ocGex" class="v">--</div></div>
+        </div>
+        <div id="oiChartWrap" class="canvas-frame canvas-oi" style="margin-bottom:10px">
+          <canvas id="oiChart"></canvas>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table oc-table mono">
+            <thead>
+              <tr>
+                <th>CE OI (L)</th><th>CE ΔOI (L)</th><th>CE IV</th><th>CE Δ</th><th>CE LTP (₹)</th>
+                <th class="center">STRIKE</th>
+                <th>PE LTP (₹)</th><th>PE Δ</th><th>PE IV</th><th>PE ΔOI (L)</th><th>PE OI (L)</th>
+              </tr>
+            </thead>
+            <tbody id="optionChainBody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- TAB 3: HEAVYWEIGHTS & MACRO -->
+      <div id="pane-macro" class="hidden two-col">
+        <div>
+          <div class="signal-header" style="margin-bottom:8px">
+            <strong>Top 10 Nifty 50 Heavyweights (53.04% Weight)</strong>
+            <span id="bnfBadge" class="mono">Bank Nifty: --</span>
+          </div>
+          <div id="heavyweightList" class="mono"></div>
+          <div class="kpi-card" style="margin-top:10px">
+            <div class="signal-header" style="margin-bottom:6px">
+              <span class="k">Nifty 50 Advance / Decline Breadth</span>
+              <span id="adText" class="mono">--</span>
+            </div>
+            <div style="height:9px;border-radius:999px;overflow:hidden;display:flex;background:var(--border)">
+              <div id="adAdvBar" style="background:var(--bull);width:50%;transition:width 240ms"></div>
+              <div id="adDecBar" style="background:var(--bear);width:50%;transition:width 240ms"></div>
+            </div>
+          </div>
+        </div>
+
+        <div>
+          <div class="signal-header" style="margin-bottom:8px">
+            <strong>Live Fundamental &amp; Macro Overrides (Synced to Python Engine)</strong>
+            <button id="btnResetMacro" class="btn btn-sm">Reset Dec 1 Baseline</button>
+          </div>
+          <div class="macro-grid mono">
+            <label class="slider-field"><div class="top"><span>FII Cash (₹ Cr)</span><b id="valFiiCash">+6,305</b></div><input id="inFiiCash" type="range" min="-8000" max="8000" step="100" value="6305" /></label>
+            <label class="slider-field"><div class="top"><span>DII Cash (₹ Cr)</span><b id="valDiiCash">-2,306</b></div><input id="inDiiCash" type="range" min="-6000" max="8000" step="100" value="-2306" /></label>
+            <label class="slider-field"><div class="top"><span>FII Index Fut Long %</span><b id="valFiiLs">54%</b></div><input id="inFiiLs" type="range" min="15" max="85" step="1" value="54" /></label>
+            <label class="slider-field"><div class="top"><span>USD / INR (₹)</span><b id="valUsdInr">92.74</b></div><input id="inUsdInr" type="range" min="89" max="97" step="0.05" value="92.74" /></label>
+            <label class="slider-field"><div class="top"><span>Brent Crude ($/bbl)</span><b id="valBrent">92.4</b></div><input id="inBrent" type="range" min="65" max="115" step="0.5" value="92.4" /></label>
+            <label class="slider-field"><div class="top"><span>India 10Y G-Sec (%)</span><b id="valYield">7.31%</b></div><input id="inYield" type="range" min="6.2" max="8.2" step="0.02" value="7.31" /></label>
+            <label class="slider-field"><div class="top"><span>Nifty 50 TTM P/E</span><b id="valPe">21.30</b></div><input id="inPe" type="range" min="16" max="28" step="0.1" value="21.3" /></label>
+            <label class="slider-field"><div class="top"><span>RBI Stance (Repo 5.50%)</span></div>
+              <select id="inRbiStance" class="select">
+                <option value="Dovish">Dovish</option>
+                <option value="Neutral" selected>Neutral</option>
+                <option value="Hawkish">Hawkish</option>
+              </select>
+            </label>
+          </div>
+        </div>
+      </div>
+
+      <!-- TAB 4: PAPER TRADE BOOK + PORTFOLIO GREEKS & RISK CIRCUIT BREAKER -->
+      <div id="pane-paper" class="hidden">
+        <div class="kpi-strip mono" style="margin-bottom:8px">
+          <div class="kpi-card"><div class="k">Total P&amp;L</div><div id="ptTotalPnl" class="v">₹0</div></div>
+          <div class="kpi-card"><div class="k">Open MTM P&amp;L</div><div id="ptOpenPnl" class="v">₹0</div></div>
+          <div class="kpi-card"><div class="k">Realized P&amp;L</div><div id="ptRealPnl" class="v">₹0</div></div>
+          <div class="kpi-card"><div class="k">Closed Win Rate</div><div id="ptWinRate" class="v">0.0%</div></div>
+          <div class="kpi-card">
+            <div class="k">Circuit Breaker</div>
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:6px">
+              <div id="pgBreaker" class="v bull">ACTIVE</div>
+              <button id="btnResetBreaker" class="btn btn-sm hidden">Reset</button>
+            </div>
+          </div>
+        </div>
+        <div class="kpi-strip mono" style="margin-bottom:10px">
+          <div class="kpi-card"><div class="k">Portfolio Net Δ</div><div id="pgDelta" class="v">0.0</div></div>
+          <div class="kpi-card"><div class="k">Portfolio Net Γ</div><div id="pgGamma" class="v">0.000</div></div>
+          <div class="kpi-card"><div class="k">Daily Theta (₹/d)</div><div id="pgTheta" class="v">₹0</div></div>
+          <div class="kpi-card"><div class="k">Net Vega (₹/1% IV)</div><div id="pgVega" class="v">₹0</div></div>
+          <div class="kpi-card"><div class="k">Capital Deployed</div><div id="pgCap" class="v">₹0</div></div>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table mono">
+            <thead>
+              <tr>
+                <th>ID</th><th>Time</th><th>Signal</th><th>Contract / Structure</th><th>Qty</th>
+                <th>Entry ₹</th><th>LTP / Exit ₹</th><th>SL / T2 / Guard</th><th>P&amp;L (₹)</th><th>Status / Action</th>
+              </tr>
+            </thead>
+            <tbody id="paperTableBody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- TAB 5: 9-GATE AUDIT & LOT SIZER -->
+      <div id="pane-risk" class="hidden two-col">
+        <div>
+          <strong style="display:block;margin-bottom:8px">9 Institutional Anti-Chop, HTF, Range &amp; Vol-Edge Signal Gates</strong>
+          <div id="gatesAuditList"></div>
+        </div>
+        <div>
+          <strong style="display:block;margin-bottom:8px">Nifty 50 Option Buying Position Sizer (Lot Size: 65)</strong>
+          <div class="kpi-card mono">
+            <div class="two-col">
+              <label class="field-stack"><label>Trading Capital (₹)</label><input id="inCapital" type="number" class="input mono" value="250000" min="25000" step="25000" /></label>
+              <label class="field-stack"><label>Max Risk per Trade (%)</label><input id="inRiskPct" type="number" class="input mono" value="2.0" min="0.5" max="10" step="0.5" /></label>
+            </div>
+            <div id="sizerOutput" class="sizer-grid"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- TAB 6: 3-WAY WALK-FORWARD BACKTEST (v2 vs v3 vs v4 PRO QUANT) -->
+      <div id="pane-backtest" class="hidden">
+        <div class="signal-header" style="margin-bottom:10px">
+          <div>
+            <strong>Walk-Forward 3-Way Quantitative Audit (5 Multi-Regime NSE Sessions · 375 5m Bars · Lot 65 · Post-Friction)</strong>
+            <div class="muted" style="font-size:12px">Benchmarks v2.0 (24F) vs v3.0 (28F + HTF/Session/T1 Trail) vs v4.0 Pro Quant (32F + Dynamic Regime Weights + VRP Asymmetric Debit Spreads + 35m Dead-Trade Time-Stop + Iron Condor Income)</div>
+          </div>
+          <div class="controls-group">
+            <button id="btnRunBacktest" class="btn btn-primary btn-sm">Run Fresh Seed</button>
+          </div>
+        </div>
+        <div id="btKpiStrip" class="kpi-strip mono" style="margin-bottom:10px"></div>
+        <div id="btChartWrap" class="canvas-frame canvas-oi" style="margin-bottom:10px">
+          <canvas id="btChart"></canvas>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table mono">
+            <thead>
+              <tr>
+                <th>Strategy Version</th><th>Trades</th><th>Win Rate</th><th>Profit Factor</th>
+                <th>Net P&amp;L (1 Lot)</th><th>Expectancy</th><th>Avg Win</th><th>Avg Loss</th><th>Max Drawdown</th><th>Traps Filtered</th>
+              </tr>
+            </thead>
+            <tbody id="btTableBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <!-- BROKER ADAPTER & CREDENTIALS MODAL -->
+  <div id="brokerModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="brokerModalTitle">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2 id="brokerModalTitle">Live Indian Broker Feed Configuration</h2>
+        <button id="btnCloseBrokerModal" class="btn btn-sm">Close</button>
+      </div>
+      <div class="field-stack">
+        <label for="selBrokerModal">Active Data Source / Broker Adapter</label>
+        <select id="selBrokerModal" class="select">
+          <option value="sim">Built-In Calibrated Real-Time Simulator</option>
+          <option value="nse">NSE Direct Public Option Chain (No API Key)</option>
+          <option value="zerodha">Zerodha Kite Connect v3 (REST + KiteTicker WS)</option>
+          <option value="dhan">DhanHQ v2 (Option Chain + Greeks + DhanFeed WS)</option>
+          <option value="upstox">Upstox API v2 / v3 (Option Chain + Feed V3 WS)</option>
+          <option value="fyers">Fyers API v3 (options-chain-v3 + FyersDataSocket)</option>
+        </select>
+      </div>
+      <div id="brokerCredFields" class="field-stack"></div>
+      <label class="field-inline">
+        <input type="checkbox" id="chkEnableWs" checked />
+        <span>Enable Live WebSocket Tick Streaming (requires broker SDK installed)</span>
+      </label>
+      <div id="brokerStatusTable" class="mono muted" style="font-size:12px"></div>
+      <div class="controls-group" style="justify-content:flex-end">
+        <button id="btnCancelBroker" class="btn">Cancel</button>
+        <button id="btnApplyBroker" class="btn btn-primary">Apply &amp; Connect</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toastBanner" class="toast-banner mono hidden" role="status" aria-live="polite"></div>
+
+  <script src="/assets/app.06d28d43.js"></script>
+</body>
+</html>
