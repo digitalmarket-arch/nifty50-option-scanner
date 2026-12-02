@@ -999,6 +999,97 @@ class TestFullStackAppServerV4(unittest.TestCase):
             server.shutdown()
             server.server_close()
 
+    def test_fyers_and_upstox_oauth_flow_and_endpoint(self) -> None:
+        import hashlib
+        from http.server import ThreadingHTTPServer
+        from pathlib import Path
+        from unittest.mock import patch
+        import broker_adapters as ba
+        from app_server import FullStackHandler, LiveScannerEngine
+
+        # 1. Fyers redirect URL includes BOTH code=200 and auth_code=<jwt> — must extract auth_code!
+        fyers_cb = "https://digitalmarket-arch.github.io/nifty50-option-scanner/?s=ok&code=200&auth_code=eyJTEST_FYERS_CODE&state=nifty50_fyers"
+        self.assertEqual(ba.extract_oauth_code(fyers_cb, ("auth_code", "code")), "eyJTEST_FYERS_CODE")
+        self.assertEqual(ba.extract_oauth_code("raw_code_123", ("auth_code", "code")), "raw_code_123")
+        upstox_cb = "https://digitalmarket-arch.github.io/nifty50-option-scanner/?code=mk404x&state=nifty50_upstox"
+        self.assertEqual(ba.extract_oauth_code(upstox_cb, ("code", "auth_code")), "mk404x")
+
+        # 2. Auth URL builders
+        f_url = ba.build_fyers_auth_url("SP1234-100", "https://example.com/cb")
+        self.assertIn("https://api-t1.fyers.in/api/v3/generate-authcode?", f_url)
+        self.assertIn("client_id=SP1234-100", f_url)
+        u_url = ba.build_upstox_auth_url("UPKEY99", "https://example.com/cb")
+        self.assertIn("https://api.upstox.com/v2/login/authorization/dialog?", u_url)
+        self.assertIn("client_id=UPKEY99", u_url)
+
+        # 3. Fyers validate-authcode SHA-256 appIdHash & token exchange
+        expected_hash = hashlib.sha256(b"SP1234-100:MYSECRET").hexdigest()
+        captured_fyers: dict = {}
+
+        def fake_http_json(url: str, headers: dict, method: str = "GET", payload: dict | None = None, timeout: float = 10.0) -> dict:
+            captured_fyers["url"] = url
+            captured_fyers["method"] = method
+            captured_fyers["payload"] = payload
+            return {"s": "ok", "code": 200, "access_token": "eyJFYERS_ACCESS_TOKEN_OK"}
+
+        with patch.object(ba, "_http_json", side_effect=fake_http_json), patch.dict(os.environ, {}, clear=False):
+            res = ba.exchange_fyers_auth_code("SP1234-100", "MYSECRET", fyers_cb)
+            self.assertEqual(res["access_token"], "eyJFYERS_ACCESS_TOKEN_OK")
+            self.assertEqual(captured_fyers["url"], "https://api-t1.fyers.in/api/v3/validate-authcode")
+            self.assertEqual(captured_fyers["payload"]["appIdHash"], expected_hash)
+            self.assertEqual(captured_fyers["payload"]["code"], "eyJTEST_FYERS_CODE")
+            self.assertEqual(os.environ.get("FYERS_ACCESS_TOKEN"), "eyJFYERS_ACCESS_TOKEN_OK")
+
+        # 4. Upstox form-encoded token exchange via HTTP route /api/oauth/exchange
+        captured_upstox: dict = {}
+
+        def fake_http_form(url: str, form_data: dict, headers: dict | None = None, timeout: float = 10.0) -> dict:
+            captured_upstox["url"] = url
+            captured_upstox["form_data"] = form_data
+            return {"access_token": "UPSTOX_TOKEN_OK"}
+
+        engine = LiveScannerEngine(broker="sim", regime="adaptive")
+        FullStackHandler.engine = engine
+        server = ThreadingHTTPServer(("127.0.0.1", 0), FullStackHandler)
+        port = server.server_address[1]
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            with patch.object(ba, "_http_form_json", side_effect=fake_http_form), patch.dict(os.environ, {}, clear=False):
+                req = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/api/oauth/exchange",
+                    data=json.dumps({
+                        "broker": "upstox",
+                        "api_key": "UPKEY99",
+                        "api_secret": "UPSEC88",
+                        "redirect_uri": "https://example.com/cb",
+                        "code": upstox_cb,
+                    }).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=3) as resp:
+                    body = json.loads(resp.read().decode("utf-8"))
+                self.assertEqual(body["status"], "ok")
+                self.assertEqual(body["access_token"], "UPSTOX_TOKEN_OK")
+                self.assertEqual(captured_upstox["url"], "https://api.upstox.com/v2/login/authorization/token")
+                self.assertEqual(captured_upstox["form_data"]["code"], "mk404x")
+        finally:
+            engine.stop()
+            server.shutdown()
+            server.server_close()
+
+        # 5. GitHub Pages docs/index.html contains OAuth flow controls
+        docs_html = (Path(__file__).resolve().parent / "docs" / "index.html").read_text(encoding="utf-8")
+        for token in (
+            'id="brokerOauthBox"',
+            'FYERS_SECRET_ID',
+            'UPSTOX_API_KEY',
+            'generate-authcode',
+            'validate-authcode',
+            'handleOauthRedirectCallback',
+        ):
+            self.assertIn(token, docs_html)
+
 
 if __name__ == "__main__":
     unittest.main()

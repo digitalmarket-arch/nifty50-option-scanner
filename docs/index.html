@@ -531,6 +531,51 @@
       <!-- Dynamic Credential Inputs (Upstox / Fyers / Zerodha / Dhan) -->
       <div id="brokerCredFields" class="space-y-2.5"></div>
 
+      <!-- Built-In OAuth 2.0 Access Token Generator (Fyers v3 & Upstox v2) -->
+      <div id="brokerOauthBox" class="p-3 rounded-lg border border-[var(--primary)]/40 bg-[var(--background)] space-y-2.5 hidden">
+        <div class="flex items-start justify-between gap-2">
+          <div>
+            <div id="oauthTitle" class="text-xs font-bold text-[var(--primary)]">Generate Daily Access Token via OAuth Login</div>
+            <div id="oauthSubtitle" class="text-[11px] text-[var(--muted-foreground)] mt-0.5">
+              Access tokens expire daily and aren't shown on the dashboard — generate yours in 2 steps below.
+            </div>
+          </div>
+          <span class="mono text-[10px] px-1.5 py-0.5 rounded border border-[var(--border)] text-[var(--muted-foreground)] shrink-0">OAuth 2.0</span>
+        </div>
+
+        <div id="oauthCredInputs" class="space-y-2"></div>
+
+        <!-- Step 1: Launch Broker OAuth Login -->
+        <div class="space-y-1.5 pt-1 border-t border-[var(--border)]">
+          <div class="flex flex-wrap items-center gap-1.5">
+            <button id="btnOauthOpenLogin" type="button" class="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-[var(--primary)] text-[var(--primary-foreground)] border-0 cursor-pointer">1. Open Broker Login (Get Auth Code)</button>
+            <button id="btnOauthCopyUrl" type="button" class="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-[var(--secondary)] text-[var(--secondary-foreground)] border border-[var(--border)] cursor-pointer">Copy Login URL</button>
+          </div>
+          <div id="oauthRedirectTip" class="text-[11px] text-[var(--muted-foreground)] leading-relaxed"></div>
+        </div>
+
+        <!-- Step 2: Paste Redirected URL or Auth Code & Exchange -->
+        <div class="space-y-1.5 pt-1 border-t border-[var(--border)]">
+          <label for="inOauthCode" class="block text-xs text-[var(--muted-foreground)] font-medium">2. Paste Redirected URL <span class="mono">(or just <code>auth_code</code> / <code>code</code>)</span></label>
+          <div class="flex flex-wrap sm:flex-nowrap items-center gap-1.5">
+            <input id="inOauthCode" type="text" autocomplete="off" spellcheck="false"
+              class="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg text-xs mono bg-[var(--card)] text-[var(--foreground)] border border-[var(--border)]"
+              placeholder="Paste full redirected URL (?auth_code=...) or raw code" />
+            <button id="btnOauthExchange" type="button" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-[var(--success)] text-white border-0 cursor-pointer shrink-0">Generate Access Token</button>
+          </div>
+          <div id="oauthStatusMsg" class="mono text-[11px] text-[var(--muted-foreground)] break-words"></div>
+        </div>
+
+        <!-- Terminal curl fallback if browser blocks CORS on token exchange -->
+        <details id="oauthCurlDetails" class="text-[11px] text-[var(--muted-foreground)]">
+          <summary class="cursor-pointer font-medium hover:text-[var(--foreground)]">Terminal <code>curl</code> fallback (if browser blocks CORS without Backend Bridge)</summary>
+          <div class="mt-1.5 space-y-1">
+            <pre id="oauthCurlCmd" class="p-2 rounded bg-[var(--card)] border border-[var(--border)] mono text-[10px] overflow-x-auto whitespace-pre-wrap break-all m-0"></pre>
+            <button id="btnOauthCopyCurl" type="button" class="px-2 py-1 rounded text-[11px] font-semibold bg-[var(--secondary)] text-[var(--secondary-foreground)] border border-[var(--border)] cursor-pointer">Copy curl Command</button>
+          </div>
+        </details>
+      </div>
+
       <!-- Connection Transport Mode (Direct Browser API vs Backend Bridge) -->
       <div id="brokerTransportWrap" class="p-2.5 rounded-lg border border-[var(--border)] bg-[var(--background)] space-y-2">
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -3453,9 +3498,374 @@
     }
   }
 
+  const OAUTH_DRAFT_KEY = 'nifty50_oauth_draft_v1';
+  const OAUTH_CRED_SPEC = {
+    fyers: [
+      { key: 'FYERS_SECRET_ID', label: 'Fyers Secret ID (from myapi.fyers.in dashboard)', secret: true, placeholder: 'Paste Secret ID from your Fyers App' },
+      { key: 'FYERS_REDIRECT_URI', label: 'Fyers Redirect URI (must match your Fyers App)', secret: false, placeholder: 'https://digitalmarket-arch.github.io/nifty50-option-scanner/', isRedirect: true },
+    ],
+    upstox: [
+      { key: 'UPSTOX_API_KEY', label: 'Upstox API Key (client_id)', secret: false, placeholder: 'Paste API Key from Upstox Developer Apps' },
+      { key: 'UPSTOX_API_SECRET', label: 'Upstox API Secret (client_secret)', secret: true, placeholder: 'Paste API Secret from Upstox Developer Apps' },
+      { key: 'UPSTOX_REDIRECT_URI', label: 'Upstox Redirect URI (must match your Upstox App)', secret: false, placeholder: 'https://digitalmarket-arch.github.io/nifty50-option-scanner/', isRedirect: true },
+    ],
+  };
+
+  function defaultPageRedirectUri() {
+    try {
+      if (window.location.protocol === 'http:' || window.location.protocol === 'https:') {
+        return `${window.location.origin}${window.location.pathname}`;
+      }
+    } catch (_) { /* ignore */ }
+    return 'https://digitalmarket-arch.github.io/nifty50-option-scanner/';
+  }
+
+  function sha256FallbackHex(ascii) {
+    const rightRotate = (v, a) => (v >>> a) | (v << (32 - a));
+    const maxWord = Math.pow(2, 32);
+    let result = '';
+    const words = [];
+    const asciiBitLength = ascii.length * 8;
+    const hash = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];
+    const k = [
+      0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+      0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+      0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+      0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+      0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+      0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+      0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+      0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+    ];
+    ascii += '\x80';
+    while (ascii.length % 64 - 56) ascii += '\x00';
+    for (let i = 0; i < ascii.length; i++) {
+      const j = ascii.charCodeAt(i);
+      words[i >> 2] |= j << ((3 - i) % 4) * 8;
+    }
+    words[words.length] = (asciiBitLength / maxWord) | 0;
+    words[words.length] = asciiBitLength;
+    for (let j = 0; j < words.length;) {
+      const w = words.slice(j, j += 16);
+      const oldHash = hash.slice(0);
+      for (let i = 0; i < 64; i++) {
+        const w15 = w[i - 15], w2 = w[i - 2];
+        const a = hash[0], e = hash[4];
+        const temp1 = hash[7]
+          + (rightRotate(e, 6) ^ rightRotate(e, 11) ^ rightRotate(e, 25))
+          + ((e & hash[5]) ^ ((~e) & hash[6]))
+          + k[i]
+          + (w[i] = (i < 16) ? w[i] : (
+            w[i - 16]
+            + (rightRotate(w15, 7) ^ rightRotate(w15, 18) ^ (w15 >>> 3))
+            + w[i - 7]
+            + (rightRotate(w2, 17) ^ rightRotate(w2, 19) ^ (w2 >>> 10))
+          ) | 0);
+        const temp2 = (rightRotate(a, 2) ^ rightRotate(a, 13) ^ rightRotate(a, 22))
+          + ((a & hash[1]) ^ (a & hash[2]) ^ (hash[1] & hash[2]));
+        hash.unshift((temp1 + temp2) | 0);
+        hash[4] = (hash[4] + temp1) | 0;
+        hash.pop();
+      }
+      for (let i = 0; i < 8; i++) hash[i] = (hash[i] + oldHash[i]) | 0;
+    }
+    for (let i = 0; i < 8; i++) {
+      for (let j = 3; j >= 0; j--) {
+        const b = (hash[i] >> (j * 8)) & 255;
+        result += (b < 16 ? '0' : '') + b.toString(16);
+      }
+    }
+    return result;
+  }
+
+  async function sha256Hex(str) {
+    const text = String(str || '');
+    if (typeof crypto !== 'undefined' && crypto.subtle && typeof TextEncoder !== 'undefined') {
+      const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+      return Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, '0')).join('');
+    }
+    return sha256FallbackHex(unescape(encodeURIComponent(text)));
+  }
+
+  function extractOauthCode(rawInput, preferredParams = ['auth_code', 'code']) {
+    const s = String(rawInput || '').trim();
+    if (!s) return '';
+    if (s.includes('://') || s.includes('?') || s.includes('&') || s.includes('=')) {
+      let queryStr = s;
+      try {
+        const u = new URL(s.includes('://') ? s : `https://dummy.local/?${s.replace(/^\?/, '')}`);
+        queryStr = u.search;
+      } catch (_) {
+        const qIdx = s.indexOf('?');
+        queryStr = qIdx >= 0 ? s.slice(qIdx) : s;
+      }
+      const params = new URLSearchParams(queryStr);
+      for (const name of preferredParams) {
+        const val = params.get(name);
+        if (val && val.trim()) return val.trim();
+      }
+    }
+    return s;
+  }
+
+  function buildBrokerOauthUrl(bk, creds) {
+    const fallbackUri = defaultPageRedirectUri();
+    if (bk === 'fyers') {
+      const appId = String(creds.FYERS_APP_ID || '').trim();
+      const redirectUri = String(creds.FYERS_REDIRECT_URI || fallbackUri).trim();
+      if (!appId) throw new Error('Enter your Fyers App ID (e.g. XXXXXXXXXX-100) above first.');
+      const qs = new URLSearchParams({
+        client_id: appId,
+        redirect_uri: redirectUri,
+        response_type: 'code',
+        state: 'nifty50_fyers',
+      }).toString();
+      return `https://api-t1.fyers.in/api/v3/generate-authcode?${qs}`;
+    }
+    if (bk === 'upstox') {
+      const apiKey = String(creds.UPSTOX_API_KEY || '').trim();
+      const redirectUri = String(creds.UPSTOX_REDIRECT_URI || fallbackUri).trim();
+      if (!apiKey) throw new Error('Enter your Upstox API Key (client_id) first.');
+      const qs = new URLSearchParams({
+        response_type: 'code',
+        client_id: apiKey,
+        redirect_uri: redirectUri,
+        state: 'nifty50_upstox',
+      }).toString();
+      return `https://api.upstox.com/v2/login/authorization/dialog?${qs}`;
+    }
+    throw new Error(`OAuth login flow is available for Fyers v3 and Upstox v2.`);
+  }
+
+  function saveOauthSessionDraft(bk, creds) {
+    try {
+      sessionStorage.setItem(OAUTH_DRAFT_KEY, JSON.stringify({
+        broker: bk,
+        transport: $('selTransportMode').value,
+        corsProxy: $('inCorsProxy').value.trim(),
+        backendUrl: $('inBackendUrl').value.trim(),
+        credentials: creds,
+      }));
+    } catch (_) { /* ignore */ }
+  }
+
+  async function refreshOauthCurlPreview() {
+    const bk = $('selBrokerModal').value;
+    const pre = $('oauthCurlCmd');
+    if (!pre || (bk !== 'fyers' && bk !== 'upstox')) return;
+    const creds = readModalInputsIntoCreds();
+    const codeRaw = $('inOauthCode').value.trim();
+    if (bk === 'fyers') {
+      const appId = creds.FYERS_APP_ID || '<YOUR_FYERS_APP_ID>';
+      const secretId = creds.FYERS_SECRET_ID || '<YOUR_FYERS_SECRET_ID>';
+      const code = extractOauthCode(codeRaw, ['auth_code', 'code']) || '<PASTE_AUTH_CODE>';
+      const hash = (creds.FYERS_APP_ID && creds.FYERS_SECRET_ID)
+        ? await sha256Hex(`${creds.FYERS_APP_ID}:${creds.FYERS_SECRET_ID}`)
+        : '<SHA256_OF_APP_ID:SECRET_ID>';
+      pre.textContent = `curl -sS -X POST "https://api-t1.fyers.in/api/v3/validate-authcode" \\\n  -H "Content-Type: application/json" \\\n  -d '{"grant_type":"authorization_code","appIdHash":"${hash}","code":"${code}"}'`;
+    } else {
+      const apiKey = creds.UPSTOX_API_KEY || '<YOUR_API_KEY>';
+      const apiSecret = creds.UPSTOX_API_SECRET || '<YOUR_API_SECRET>';
+      const redirectUri = creds.UPSTOX_REDIRECT_URI || defaultPageRedirectUri();
+      const code = extractOauthCode(codeRaw, ['code', 'auth_code']) || '<PASTE_CODE>';
+      pre.textContent = `curl -sS -X POST "https://api.upstox.com/v2/login/authorization/token" \\\n  -H "Accept: application/json" \\\n  -H "Content-Type: application/x-www-form-urlencoded" \\\n  --data-urlencode "code=${code}" \\\n  --data-urlencode "client_id=${apiKey}" \\\n  --data-urlencode "client_secret=${apiSecret}" \\\n  --data-urlencode "redirect_uri=${redirectUri}" \\\n  --data-urlencode "grant_type=authorization_code"`;
+    }
+  }
+
+  function renderOauthPanel(bk) {
+    const box = $('brokerOauthBox');
+    const specs = OAUTH_CRED_SPEC[bk];
+    if (!box) return;
+    if (!specs) {
+      box.classList.add('hidden');
+      return;
+    }
+    box.classList.remove('hidden');
+    const isFyers = bk === 'fyers';
+    $('oauthTitle').textContent = isFyers
+      ? 'Generate Daily Fyers v3 Access Token (OAuth Login Flow)'
+      : 'Generate Daily Upstox v2 Access Token (OAuth Login Flow)';
+    $('oauthSubtitle').textContent = isFyers
+      ? 'Fyers dashboard only shows App ID & Secret ID — log in below to exchange your auth_code for today\'s Access Token.'
+      : 'Don\'t have a manual token? Log in with your Upstox API Key & Secret below to generate today\'s Access Token.';
+    $('btnOauthOpenLogin').textContent = isFyers
+      ? '1. Open Fyers Login (Get auth_code)'
+      : '1. Open Upstox Login (Get code)';
+    $('oauthRedirectTip').innerHTML = `Tip: Set your ${isFyers ? 'Fyers' : 'Upstox'} app's Redirect URI to <code class="mono">${escHtml(defaultPageRedirectUri())}</code> so the ${isFyers ? '<code>auth_code</code>' : '<code>code</code>'} is auto-captured on return — or paste any redirected URL below.`;
+
+    $('oauthCredInputs').innerHTML = specs.map((f) => {
+      const defVal = f.isRedirect ? (brokerState.credentials[f.key] || defaultPageRedirectUri()) : (brokerState.credentials[f.key] || '');
+      return `<div class="space-y-1">
+        <label for="cred_${f.key}" class="block text-xs text-[var(--muted-foreground)] font-medium">${escHtml(f.label)} <code class="mono text-[11px] text-[var(--primary)]">${f.key}</code></label>
+        <div class="flex items-center gap-1.5">
+          <input id="cred_${f.key}" data-cred="${f.key}" type="${f.secret ? 'password' : 'text'}" value="${escHtml(defVal)}" autocomplete="off" spellcheck="false"
+            class="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg text-xs mono bg-[var(--card)] text-[var(--foreground)] border border-[var(--border)]"
+            placeholder="${escHtml(f.placeholder || '')}" />
+          ${f.secret ? `<button type="button" data-toggle-secret="cred_${f.key}" class="px-2 py-1.5 rounded-lg text-xs bg-[var(--secondary)] text-[var(--muted-foreground)] border border-[var(--border)] cursor-pointer shrink-0">Show</button>` : ''}
+          ${f.isRedirect ? `<button type="button" data-fill-redirect="cred_${f.key}" class="px-2 py-1.5 rounded-lg text-xs bg-[var(--secondary)] text-[var(--muted-foreground)] border border-[var(--border)] cursor-pointer shrink-0" title="Fill with this page URL">This Page</button>` : ''}
+        </div>
+      </div>`;
+    }).join('');
+    refreshOauthCurlPreview();
+  }
+
+  async function exchangeOauthToken() {
+    const bk = $('selBrokerModal').value;
+    if (bk !== 'fyers' && bk !== 'upstox') return;
+    const creds = readModalInputsIntoCreds();
+    brokerState.credentials = creds;
+    brokerState.transport = $('selTransportMode').value;
+    brokerState.corsProxy = $('inCorsProxy').value.trim();
+    brokerState.backendUrl = ($('inBackendUrl').value.trim() || 'http://127.0.0.1:8850').replace(/\/+$/, '');
+    brokerState.rememberCreds = $('chkRememberCreds').checked;
+    saveBrokerPrefs();
+
+    const codeInput = $('inOauthCode').value.trim();
+    const code = extractOauthCode(codeInput, bk === 'fyers' ? ['auth_code', 'code'] : ['code', 'auth_code']);
+    const statusEl = $('oauthStatusMsg');
+    const btn = $('btnOauthExchange');
+
+    if (!code) {
+      statusEl.style.color = 'var(--error)';
+      statusEl.textContent = `Paste the redirected URL (or ${bk === 'fyers' ? 'auth_code' : 'code'}) from Step 1 first.`;
+      showToast(statusEl.textContent, 'err');
+      return;
+    }
+
+    await refreshOauthCurlPreview();
+    btn.disabled = true;
+    const origLabel = btn.textContent;
+    btn.textContent = 'Generating...';
+    statusEl.style.color = 'var(--warning)';
+    statusEl.textContent = `Exchanging ${bk.toUpperCase()} authorization code for daily Access Token...`;
+
+    try {
+      let accessToken = '';
+      if (brokerState.transport === 'backend') {
+        const body = bk === 'fyers'
+          ? { broker: 'fyers', app_id: creds.FYERS_APP_ID || '', secret_id: creds.FYERS_SECRET_ID || '', code }
+          : { broker: 'upstox', api_key: creds.UPSTOX_API_KEY || '', api_secret: creds.UPSTOX_API_SECRET || '', redirect_uri: creds.UPSTOX_REDIRECT_URI || defaultPageRedirectUri(), code };
+        const res = await brokerFetchJson(`${brokerState.backendUrl}/api/oauth/exchange`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        });
+        accessToken = String(res?.access_token || '').trim();
+        if (!accessToken) throw new Error(res?.error || 'Backend did not return access_token.');
+      } else if (bk === 'fyers') {
+        const appId = String(creds.FYERS_APP_ID || '').trim();
+        const secretId = String(creds.FYERS_SECRET_ID || '').trim();
+        if (!appId || !secretId) throw new Error('Enter both FYERS_APP_ID and FYERS_SECRET_ID.');
+        const appIdHash = await sha256Hex(`${appId}:${secretId}`);
+        const res = await brokerFetchJson('https://api-t1.fyers.in/api/v3/validate-authcode', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+          body: JSON.stringify({ grant_type: 'authorization_code', appIdHash, code }),
+        }, brokerState.corsProxy);
+        if (String(res?.s || '').toLowerCase() === 'error' || !res?.access_token) {
+          throw new Error(`Fyers validate-authcode error (${res?.code ?? ''}): ${res?.message || 'Invalid/expired auth_code or Secret ID'}`);
+        }
+        accessToken = String(res.access_token).trim();
+      } else {
+        const apiKey = String(creds.UPSTOX_API_KEY || '').trim();
+        const apiSecret = String(creds.UPSTOX_API_SECRET || '').trim();
+        const redirectUri = String(creds.UPSTOX_REDIRECT_URI || defaultPageRedirectUri()).trim();
+        if (!apiKey || !apiSecret) throw new Error('Enter both UPSTOX_API_KEY and UPSTOX_API_SECRET.');
+        const form = new URLSearchParams({
+          code,
+          client_id: apiKey,
+          client_secret: apiSecret,
+          redirect_uri: redirectUri,
+          grant_type: 'authorization_code',
+        }).toString();
+        const res = await brokerFetchJson('https://api.upstox.com/v2/login/authorization/token', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' },
+          body: form,
+        }, brokerState.corsProxy);
+        if (String(res?.status || '').toLowerCase() === 'error' || !res?.access_token) {
+          const msg = res?.errors?.[0]?.message || res?.message || 'Invalid/expired code or API Secret';
+          throw new Error(`Upstox token exchange error: ${msg}`);
+        }
+        accessToken = String(res.access_token).trim();
+      }
+
+      const tokenKey = bk === 'fyers' ? 'FYERS_ACCESS_TOKEN' : 'UPSTOX_ACCESS_TOKEN';
+      brokerState.credentials[tokenKey] = accessToken;
+      saveBrokerPrefs();
+      const tokInput = $(`cred_${tokenKey}`);
+      if (tokInput) tokInput.value = accessToken;
+      $('inOauthCode').value = '';
+      try { sessionStorage.removeItem(OAUTH_DRAFT_KEY); } catch (_) { /* ignore */ }
+
+      statusEl.style.color = 'var(--success)';
+      statusEl.textContent = `Access Token generated & filled into ${tokenKey}! Click "Apply & Connect" below to stream live data.`;
+      updateBrokerBadges();
+      showToast(`${bk.toUpperCase()} Access Token generated! Click Apply & Connect.`, 'ok');
+    } catch (err) {
+      const msg = err.message || String(err);
+      statusEl.style.color = 'var(--error)';
+      statusEl.textContent = msg;
+      if (msg.toLowerCase().includes('cors')) {
+        $('oauthCurlDetails').open = true;
+      }
+      showToast(msg, 'err');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = origLabel;
+    }
+  }
+
+  function handleOauthRedirectCallback() {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const authCode = params.get('auth_code');
+      const code = params.get('code');
+      const oauthState = params.get('state') || '';
+      const isFyersCb = Boolean(authCode) || oauthState === 'nifty50_fyers';
+      const isUpstoxCb = Boolean(code && !authCode && (oauthState === 'nifty50_upstox' || code !== '200'));
+      if (!isFyersCb && !isUpstoxCb) return;
+
+      const capturedCode = isFyersCb ? (authCode || '') : (code || '');
+      if (!capturedCode) return;
+
+      const bk = isFyersCb ? 'fyers' : 'upstox';
+      try {
+        const rawDraft = sessionStorage.getItem(OAUTH_DRAFT_KEY);
+        if (rawDraft) {
+          const draft = JSON.parse(rawDraft);
+          if (draft?.credentials) brokerState.credentials = { ...brokerState.credentials, ...draft.credentials };
+          if (draft?.transport) brokerState.transport = draft.transport;
+          if (draft?.corsProxy) brokerState.corsProxy = draft.corsProxy;
+          if (draft?.backendUrl) brokerState.backendUrl = draft.backendUrl;
+        }
+      } catch (_) { /* ignore */ }
+
+      // Clean sensitive auth_code / code from address bar
+      try {
+        window.history.replaceState({}, document.title, window.location.pathname + window.location.hash);
+      } catch (_) { /* ignore */ }
+
+      openBrokerModal(bk);
+      $('inOauthCode').value = capturedCode;
+      refreshOauthCurlPreview();
+      const readyToExchange = bk === 'fyers'
+        ? Boolean(brokerState.credentials.FYERS_APP_ID && brokerState.credentials.FYERS_SECRET_ID)
+        : Boolean(brokerState.credentials.UPSTOX_API_KEY && brokerState.credentials.UPSTOX_API_SECRET);
+      if (readyToExchange) {
+        showToast(`Captured ${bk.toUpperCase()} auth code from redirect — exchanging for Access Token...`, 'ok');
+        exchangeOauthToken();
+      } else {
+        $('oauthStatusMsg').style.color = 'var(--success)';
+        $('oauthStatusMsg').textContent = `Captured ${bk.toUpperCase()} code from redirect! Enter your App Secret above and click "Generate Access Token".`;
+        showToast(`Captured ${bk.toUpperCase()} redirect code! Click Generate Access Token.`, 'ok');
+      }
+    } catch (_) { /* ignore */ }
+  }
+
   function readModalInputsIntoCreds() {
     const out = { ...brokerState.credentials };
-    document.querySelectorAll('#brokerCredFields [data-cred]').forEach((el) => {
+    document.querySelectorAll('#brokerCredFields [data-cred], #oauthCredInputs [data-cred]').forEach((el) => {
       out[el.dataset.cred] = el.value.trim();
     });
     return out;
@@ -3493,11 +3903,12 @@
     } else {
       $('brokerCredFields').innerHTML = `<div class="p-2.5 rounded-lg border border-[var(--border)] bg-[var(--background)] text-xs text-[var(--muted-foreground)]">Built-in calibrated real-time Nifty 50 simulator — zero API keys or backend required.</div>`;
     }
+    renderOauthPanel(bk);
     updateBrokerBadges();
   }
 
   function openBrokerModal(preselectBroker = null) {
-    $('selBrokerModal').value = preselectBroker || (brokerState.activeBroker !== 'sim' ? brokerState.activeBroker : 'upstox');
+    $('selBrokerModal').value = preselectBroker || (brokerState.activeBroker !== 'sim' ? brokerState.activeBroker : 'fyers');
     $('selTransportMode').value = brokerState.transport;
     $('selBrokerPoll').value = String(brokerState.pollMs);
     $('inCorsProxy').value = brokerState.corsProxy;
@@ -3629,6 +4040,7 @@
   $('brokerQuickPills').addEventListener('click', (e) => {
     const pill = e.target.closest('[data-broker-pill]');
     if (!pill) return;
+    brokerState.credentials = readModalInputsIntoCreds();
     const bk = pill.dataset.brokerPill;
     $('selBrokerModal').value = bk;
     if ((bk === 'zerodha' || bk === 'nse') && $('selTransportMode').value === 'direct') {
@@ -3637,27 +4049,97 @@
     renderBrokerCredInputs();
   });
   $('selBrokerModal').addEventListener('change', () => {
+    brokerState.credentials = readModalInputsIntoCreds();
     const bk = $('selBrokerModal').value;
     if ((bk === 'zerodha' || bk === 'nse') && $('selTransportMode').value === 'direct') {
       $('selTransportMode').value = 'backend';
     }
     renderBrokerCredInputs();
   });
-  $('selTransportMode').addEventListener('change', renderBrokerCredInputs);
-  $('brokerCredFields').addEventListener('click', (e) => {
+  $('selTransportMode').addEventListener('change', () => {
+    brokerState.credentials = readModalInputsIntoCreds();
+    renderBrokerCredInputs();
+  });
+  const handleSecretAndRedirectClicks = (e) => {
     const btn = e.target.closest('[data-toggle-secret]');
-    if (!btn) return;
-    const inp = $(btn.dataset.toggleSecret);
-    if (!inp) return;
-    const showing = inp.type === 'text';
-    inp.type = showing ? 'password' : 'text';
-    btn.textContent = showing ? 'Show' : 'Hide';
+    if (btn) {
+      const inp = $(btn.dataset.toggleSecret);
+      if (!inp) return;
+      const showing = inp.type === 'text';
+      inp.type = showing ? 'password' : 'text';
+      btn.textContent = showing ? 'Show' : 'Hide';
+      return;
+    }
+    const rBtn = e.target.closest('[data-fill-redirect]');
+    if (rBtn) {
+      const inp = $(rBtn.dataset.fillRedirect);
+      if (inp) {
+        inp.value = defaultPageRedirectUri();
+        brokerState.credentials = readModalInputsIntoCreds();
+        refreshOauthCurlPreview();
+        showToast(`Redirect URI set to ${inp.value}`, 'ok');
+      }
+    }
+  };
+  $('brokerCredFields').addEventListener('click', handleSecretAndRedirectClicks);
+  $('oauthCredInputs').addEventListener('click', handleSecretAndRedirectClicks);
+  $('brokerCredFields').addEventListener('input', () => { brokerState.credentials = readModalInputsIntoCreds(); refreshOauthCurlPreview(); });
+  $('oauthCredInputs').addEventListener('input', () => { brokerState.credentials = readModalInputsIntoCreds(); refreshOauthCurlPreview(); });
+  $('inOauthCode').addEventListener('input', refreshOauthCurlPreview);
+
+  $('btnOauthOpenLogin').addEventListener('click', () => {
+    const bk = $('selBrokerModal').value;
+    const creds = readModalInputsIntoCreds();
+    brokerState.credentials = creds;
+    try {
+      const url = buildBrokerOauthUrl(bk, creds);
+      saveOauthSessionDraft(bk, creds);
+      window.open(url, '_blank', 'noopener');
+      $('oauthStatusMsg').style.color = 'var(--primary)';
+      $('oauthStatusMsg').textContent = `Opened ${bk.toUpperCase()} login in a new tab. After signing in, either let it redirect back here or paste the redirected URL into Step 2.`;
+    } catch (err) {
+      $('oauthStatusMsg').style.color = 'var(--error)';
+      $('oauthStatusMsg').textContent = err.message || String(err);
+      showToast(err.message || String(err), 'err');
+    }
+  });
+  $('btnOauthCopyUrl').addEventListener('click', async () => {
+    const bk = $('selBrokerModal').value;
+    const creds = readModalInputsIntoCreds();
+    brokerState.credentials = creds;
+    try {
+      const url = buildBrokerOauthUrl(bk, creds);
+      saveOauthSessionDraft(bk, creds);
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(url);
+        showToast(`Copied ${bk.toUpperCase()} OAuth login URL to clipboard`, 'ok');
+      } else {
+        window.prompt(`Copy ${bk.toUpperCase()} OAuth Login URL:`, url);
+      }
+    } catch (err) {
+      showToast(err.message || String(err), 'err');
+    }
+  });
+  $('btnOauthExchange').addEventListener('click', exchangeOauthToken);
+  $('btnOauthCopyCurl').addEventListener('click', async () => {
+    await refreshOauthCurlPreview();
+    const cmd = $('oauthCurlCmd').textContent || '';
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(cmd);
+        showToast('Copied curl command to clipboard', 'ok');
+      } else {
+        window.prompt('Copy curl command:', cmd);
+      }
+    } catch (_) {
+      window.prompt('Copy curl command:', cmd);
+    }
   });
   $('btnClearCreds').addEventListener('click', () => {
     brokerState.credentials = {};
     brokerState.rememberCreds = false;
     $('chkRememberCreds').checked = false;
-    try { localStorage.removeItem(BROKER_STORAGE_KEY); } catch (_) { /* ignore */ }
+    try { localStorage.removeItem(BROKER_STORAGE_KEY); sessionStorage.removeItem(OAUTH_DRAFT_KEY); } catch (_) { /* ignore */ }
     renderBrokerCredInputs();
     showToast('Cleared saved broker API keys & tokens', 'ok');
   });
@@ -4073,6 +4555,7 @@
   updateBrokerBadges();
   renderAll();
   restartTimer();
+  handleOauthRedirectCallback();
 })();
 </script>
 </body>
