@@ -1,0 +1,17 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+venv/
+
+# Secrets & local broker credentials
+.env
+.env.local
+.env.*.local
+
+# Node / OS
+node_modules/
+.DS_Store
+Thumbs.db

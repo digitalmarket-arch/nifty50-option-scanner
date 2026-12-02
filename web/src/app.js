@@ -1,0 +1,1585 @@
+import {
+  closePaperTrade,
+  connectLiveStream,
+  fetchBacktest,
+  fetchSnapshot,
+  openPaperTrade,
+  openStrategyTrade,
+  postControl,
+  resetCircuitBreaker,
+} from './api.js';
+import {
+  drawBacktestEquityChart,
+  drawMainChart,
+  drawOiWallChart,
+  drawSubChart,
+  getChartViewport,
+} from './chart.js';
+
+const LOT_SIZE = 65;
+
+const BROKER_CRED_SPEC = {
+  sim: [],
+  nse: [],
+  zerodha: [
+    { key: 'KITE_API_KEY', label: 'Kite Connect API Key', secret: false },
+    { key: 'KITE_ACCESS_TOKEN', label: 'Daily Access Token', secret: true },
+  ],
+  dhan: [
+    { key: 'DHAN_CLIENT_ID', label: 'Dhan Client ID', secret: false },
+    { key: 'DHAN_ACCESS_TOKEN', label: 'DhanHQ v2 Access Token', secret: true },
+  ],
+  upstox: [
+    { key: 'UPSTOX_ACCESS_TOKEN', label: 'Upstox OAuth2 Access Token', secret: true },
+  ],
+  fyers: [
+    { key: 'FYERS_APP_ID', label: 'Fyers App ID (e.g. XXXXX-100)', secret: false },
+    { key: 'FYERS_ACCESS_TOKEN', label: 'Fyers v3 Access Token', secret: true },
+  ],
+};
+
+const ui = {
+  visibleBars: 68,
+  panOffset: 0,
+  hoverIdx: -1,
+  hoverX: -1,
+  hoverY: -1,
+  hoverPrice: null,
+  isDragging: false,
+  isDraggingY: false,
+  isShiftMeasure: false,
+  dragStartX: 0,
+  dragStartY: 0,
+  dragStartPan: 0,
+  dragStartYScale: 1.0,
+  dragStartYPan: 0,
+  yScaleMult: 1.0,
+  yPanPrice: 0,
+  chartInstrument: 'spot', // 'spot' | 'ce_itm' | 'ce_atm' | 'ce_otm' | 'pe_itm' | 'pe_atm' | 'pe_otm'
+  chartStyle: 'candles',   // 'candles' | 'heikin' | 'hollow' | 'area'
+  ticketMoneyness: 'itm',  // 'itm' | 'atm' | 'otm'
+  showVwap: true,
+  showEma: true,
+  showSt: true,
+  showOiWalls: true,
+  showCpr: false,
+  showVolume: true,
+  showSignals: true,
+  activeTool: 'crosshair', // 'crosshair' | 'trendline' | 'hline' | 'fib' | 'measure' | 'rr_long' | 'rr_short'
+  magnet: false,
+  drawings: {},            // keyed by chartInstrument
+  draftDrawing: null,
+  measureBox: null,
+  isFullscreen: false,
+  barCountdownText: '04:00',
+  lastBarSeqBase: null,
+  lastCandleCount: 0,
+  toastTimer: null,
+  touchMode: null,
+  touchStartDist: 0,
+  touchStartBars: 68,
+  touchStartX: 0,
+  touchStartPan: 0,
+  activeSub: 'score',
+  activeTab: 'factors',
+  activePillar: 'ALL',
+  latestData: null,
+  sliderBusy: false,
+  btData: null,
+  btSeed: 2026,
+};
+
+const $ = (id) => document.getElementById(id);
+const fmt = (n, d = 2) => Number(n).toLocaleString('en-IN', { minimumFractionDigits: d, maximumFractionDigits: d });
+const fmtInt = (n) => Math.round(Number(n)).toLocaleString('en-IN');
+
+function showToast(message, kind = 'warn') {
+  const el = $('toastBanner');
+  if (!el) return;
+  el.textContent = String(message || '');
+  el.className = `toast-banner mono ${kind === 'ok' ? 'toast-ok' : kind === 'err' ? 'toast-err' : 'toast-warn'}`;
+  clearTimeout(ui.toastTimer);
+  ui.toastTimer = setTimeout(() => el.classList.add('hidden'), 4200);
+}
+
+function sigColor(sig) {
+  if (sig === 'STRONG BUY' || sig === 'BUY' || sig.includes('BUY CE')) return 'var(--bull)';
+  if (sig === 'STRONG SELL' || sig === 'SELL' || sig.includes('BUY PE')) return 'var(--bear)';
+  return 'var(--fg-muted)';
+}
+
+function getActiveChartCandles(data) {
+  if (ui.chartInstrument !== 'spot' && data.option_charts && data.option_charts[ui.chartInstrument]) {
+    return { isOpt: true, spec: data.option_charts[ui.chartInstrument], candles: data.option_charts[ui.chartInstrument].candles };
+  }
+  return { isOpt: false, spec: null, candles: data.candles || [] };
+}
+
+function renderMoneynessStrip(data) {
+  const lm = data.live_moneyness;
+  if (!lm || !lm.ce || !lm.pe) return;
+
+  $('btnChartSpot').classList.toggle('btn-primary', ui.chartInstrument === 'spot');
+
+  const legs = [
+    lm.ce.itm, lm.ce.atm, lm.ce.otm,
+    lm.pe.itm, lm.pe.atm, lm.pe.otm,
+  ];
+
+  $('moneynessStrip').innerHTML = legs.map((leg) => {
+    const isSel = ui.chartInstrument === leg.key;
+    const isCe = leg.option_type === 'CE';
+    const actCls = leg.active ? (isCe ? 'active-ce' : 'active-pe') : '';
+    const sigCls = leg.active ? (isCe ? 'bull' : 'bear') : 'muted';
+    const chgCls = leg.chg_pct >= 0 ? 'bull' : 'bear';
+    const optStar = leg.optimal ? ' <span style="color:var(--warn)" title="Optimal Gamma/Theta Strike">★</span>' : '';
+    const beTxt = leg.breakeven_1h_pts ? ` · BE ${Number(leg.breakeven_1h_pts).toFixed(0)}pt` : '';
+    return `
+      <button type="button" data-chart-key="${leg.key}" data-mon="${leg.moneyness.toLowerCase()}" class="mon-card ${actCls} ${isSel ? 'selected' : ''}">
+        <div class="mon-top">
+          <strong>${leg.strike} ${leg.option_type}${optStar}</strong>
+          <span class="mon-badge">${leg.moneyness}</span>
+        </div>
+        <div class="mon-price-row">
+          <span class="mon-ltp">₹${Number(leg.ltp).toFixed(1)}</span>
+          <span class="${chgCls}">${leg.chg_pct >= 0 ? '+' : ''}${Number(leg.chg_pct).toFixed(1)}%</span>
+        </div>
+        <div class="mon-sig ${sigCls}">${leg.signal}</div>
+        <div class="mon-sub">Δ ${Number(leg.delta).toFixed(2)} · SL ₹${Number(leg.sl).toFixed(0)}${beTxt}</div>
+      </button>`;
+  }).join('');
+}
+
+function renderHeader(data) {
+  const ev = data.evaluation || {};
+  const chg = data.spot - data.prev_close;
+  const chgPct = (chg / Math.max(data.prev_close, 1)) * 100;
+
+  $('hdrSpot').textContent = fmt(data.spot, 2);
+  const sc = $('hdrSpotChg');
+  sc.textContent = `${chg >= 0 ? '+' : ''}${chg.toFixed(1)} (${chgPct >= 0 ? '+' : ''}${chgPct.toFixed(2)}%)`;
+  sc.className = chg >= 0 ? 'bull' : 'bear';
+
+  $('hdrFut').textContent = fmt(data.futures, 2);
+  $('hdrBasis').textContent = `(${data.fut_basis >= 0 ? '+' : ''}${Number(data.fut_basis).toFixed(1)})`;
+  $('hdrVix').textContent = Number(data.india_vix).toFixed(2);
+  const vc = $('hdrVixChg');
+  vc.textContent = `${data.india_vix_chg_pct >= 0 ? '+' : ''}${Number(data.india_vix_chg_pct).toFixed(2)}%`;
+  vc.className = data.india_vix_chg_pct > 1.5 ? 'bear' : 'bull';
+
+  const vrp = Number(ev.vrp_spread || 0);
+  const vrpEl = $('hdrVrp');
+  vrpEl.textContent = `(VRP ${vrp >= 0 ? '+' : ''}${vrp.toFixed(1)}%)`;
+  vrpEl.className = vrp > 5.0 ? 'warn' : vrp <= 0 ? 'bull' : 'muted';
+
+  $('hdrPcr').textContent = `${Number(ev.pcr_total || 0).toFixed(2)} (Δ ${Number(ev.pcr_intraday || 0).toFixed(2)})`;
+  $('hdrMaxPain').textContent = fmtInt(ev.max_pain || 0);
+  $('hdrGexFlip').textContent = fmtInt(ev.gamma_flip_strike || ev.atm_strike || 0);
+
+  const htfEl = $('hdrHtfBias');
+  const htf = ev.htf_bias || 'NEUTRAL';
+  htfEl.textContent = htf;
+  htfEl.className = `val ${htf === 'BULLISH' ? 'bull' : htf === 'BEARISH' ? 'bear' : 'muted'}`;
+
+  const regMap = {
+    EXPIRY_GAMMA: '0DTE GEX',
+    HIGH_VIX_EVENT: 'HI-VIX',
+    TREND_EXPANSION: 'TREND',
+    BALANCED_INTRADAY: 'BALANCED',
+  };
+  $('hdrMarketRegime').textContent = regMap[ev.market_regime] || 'BALANCED';
+
+  const sesEl = $('hdrSession');
+  const ses = String(ev.session_regime || 'MORNING_PRIME').replace(/_/g, ' ');
+  sesEl.textContent = ses.replace('MORNING PRIME', 'PRIME AM').replace('AFTERNOON GAMMA PRIME', 'GAMMA PM').replace('MIDDAY THETA TRAP', 'MIDDAY CHOP').replace('CLOSING CUTOFF', 'CUTOFF').replace('OPEN VOLATILITY', 'OPEN WHIP');
+  sesEl.className = `val ${ses.includes('PRIME') ? 'bull' : ses.includes('CUTOFF') ? 'bear' : 'warn'}`;
+
+  $('btnBrokerCfg').textContent = `Broker: ${String(data.broker || 'sim').toUpperCase()}`;
+  $('btnPlayPause').textContent = data.playing ? 'Pause Live' : 'Resume Live';
+  $('liveDot').classList.toggle('paused', !data.playing);
+
+  const wb = $('warnBanner');
+  if (data.warning) {
+    wb.textContent = data.warning;
+    wb.classList.remove('hidden');
+  } else {
+    wb.classList.add('hidden');
+  }
+
+  // OHLC legend synced to Spot or selected CE/PE ITM/ATM/OTM chart
+  const active = getActiveChartCandles(data);
+  const idx = (ui.hoverIdx >= 0 && ui.hoverIdx < active.candles.length) ? ui.hoverIdx : active.candles.length - 1;
+  const c = active.candles[idx];
+  const m = data.bar_meta[idx] || {};
+  const modeTag = $('chartModeTag');
+  const styleBadge = ui.chartStyle === 'heikin' ? ' · HA' : ui.chartStyle === 'hollow' ? ' · Hollow' : ui.chartStyle === 'area' ? ' · Area' : '';
+
+  if (active.isOpt) {
+    const s = active.spec;
+    $('chartTitle').textContent = `${s.contract} (${s.moneyness}) · ${data.timeframe_min}m${styleBadge}`;
+    modeTag.textContent = `${s.option_type} ${s.moneyness} LIVE PREMIUM CHART`;
+    modeTag.className = `status-pill mono ${s.option_type === 'CE' ? 'bull-bg' : 'bear-bg'}`;
+    if (c) {
+      $('legO').textContent = `₹${Number(c.open).toFixed(1)}`;
+      $('legH').textContent = `₹${Number(c.high).toFixed(1)}`;
+      $('legL').textContent = `₹${Number(c.low).toFixed(1)}`;
+      $('legC').textContent = `₹${Number(c.close).toFixed(1)}`;
+      $('legVwapLbl').textContent = 'SL';
+      $('legVwap').textContent = `₹${Number(s.sl).toFixed(1)}`;
+      $('legVwap').className = 'bear';
+      $('legStLbl').textContent = 'T1';
+      const stEl = $('legSt');
+      stEl.textContent = `₹${Number(s.t1).toFixed(1)}`;
+      stEl.className = 'bull';
+    }
+  } else {
+    $('chartTitle').textContent = `NIFTY 50 · ${data.timeframe_min}m${styleBadge}`;
+    modeTag.textContent = 'SPOT + CE/PE ITM·ATM·OTM SIGNALS';
+    modeTag.className = 'status-pill warn-bg mono';
+    if (c) {
+      $('legO').textContent = fmt(c.open, 1);
+      $('legH').textContent = fmt(c.high, 1);
+      $('legL').textContent = fmt(c.low, 1);
+      $('legC').textContent = fmt(c.close, 1);
+      $('legVwapLbl').textContent = 'VWAP';
+      $('legVwap').textContent = m.vwap ? fmt(m.vwap, 1) : '--';
+      $('legVwap').className = '';
+      $('legStLbl').textContent = 'ST';
+      const stEl = $('legSt');
+      stEl.textContent = m.supertrend ? fmt(m.supertrend, 1) : '--';
+      stEl.className = m.supertrend_dir === 1 ? 'bull' : 'bear';
+    }
+  }
+}
+
+function getSelectedTicketLeg(data) {
+  const ev = data.evaluation;
+  const lm = data.live_moneyness;
+  if (!ev || !lm) return null;
+
+  // If user clicked a specific CE/PE option chart, mirror that contract in the ticket
+  if (ui.chartInstrument !== 'spot') {
+    const [side, mon] = ui.chartInstrument.split('_');
+    if (lm[side] && lm[side][mon]) return lm[side][mon];
+  }
+  const sig = ev.signal;
+  if (sig === 'STRONG BUY' || sig === 'BUY') return lm.ce[ui.ticketMoneyness] || lm.ce.itm;
+  if (sig === 'STRONG SELL' || sig === 'SELL') return lm.pe[ui.ticketMoneyness] || lm.pe.itm;
+  return null;
+}
+
+function renderRightRail(data) {
+  const ev = data.evaluation;
+  if (!ev) return;
+
+  const sig = ev.signal;
+  const badge = $('signalBadge');
+  badge.textContent = sig === 'STRONG BUY' ? 'STRONG BUY · CE' : sig === 'BUY' ? 'BUY · CE' : sig === 'STRONG SELL' ? 'STRONG SELL · PE' : sig === 'SELL' ? 'SELL · PE' : 'NEUTRAL / WAIT';
+  badge.style.color = sigColor(sig);
+
+  const comp = Number(ev.composite_score || 0);
+  const compEl = $('compositeScore');
+  compEl.textContent = `${comp >= 0 ? '+' : ''}${comp.toFixed(1)}`;
+  compEl.style.color = sigColor(sig);
+
+  const bar = $('compositeBar');
+  const hw = Math.min(50, Math.abs(comp) / 2);
+  bar.style.left = comp >= 0 ? '50%' : `${50 - hw}%`;
+  bar.style.width = `${hw}%`;
+  bar.style.background = comp >= 20 ? 'var(--bull)' : comp <= -20 ? 'var(--bear)' : 'var(--warn)';
+
+  $('factorVoteCounts').textContent = `${ev.bullish_count} Bull · ${ev.neutral_count} Neut · ${ev.bearish_count} Bear`;
+
+  const pillars = ev.pillar_scores || {};
+  const pWts = ev.pillar_weights || {};
+  $('pillarGrid').innerHTML = ['Technical', 'Open Interest', 'Options & Vol', 'Fundamental'].map((k) => {
+    const s = Number(pillars[k] || 0);
+    const wt = pWts[k] ? ` (${Math.round(pWts[k])}%)` : '';
+    const clr = s >= 15 ? 'var(--bull)' : s <= -15 ? 'var(--bear)' : 'var(--warn)';
+    return `
+      <div class="pillar-box mono">
+        <div class="pillar-top">
+          <span class="muted">${k}${wt}</span>
+          <strong style="color:${clr}">${s >= 0 ? '+' : ''}${s.toFixed(0)}</strong>
+        </div>
+        <div class="mini-track">
+          <div class="mini-fill" style="width:${Math.min(100, Math.abs(s))}%;background:${clr}"></div>
+        </div>
+      </div>`;
+  }).join('');
+
+  // Trade Ticket synced with ITM / ATM / OTM selector + 4-Regime Playbook
+  document.querySelectorAll('.mon-pick-btn').forEach((b) => {
+    b.classList.toggle('btn-primary', b.dataset.mon === ui.ticketMoneyness);
+  });
+  $('ticketMoneynessMeta').textContent = ui.ticketMoneyness === 'itm' ? '1-Strike ITM (High Δ)' : ui.ticketMoneyness === 'atm' ? 'At-The-Money (Liquid)' : '1-Strike OTM (High Gamma)';
+
+  const leg = getSelectedTicketLeg(data);
+  const t = ev.trade_ticket;
+  const tag = $('ticketActionTag');
+  const execBtn = $('btnExecPaper');
+  const stratBtn = $('btnExecStrategy');
+
+  const stratEl = $('ticketStrategyMode');
+  const hedgeEl = $('ticketSpreadHedge');
+  const pbMeta = $('ticketPlaybookMeta');
+  stratEl.textContent = `${t.strategy_mode || 'STAND ASIDE'}${t.size_multiplier ? ` · Size ${t.size_multiplier}x` : ''}`;
+  if (t.spread_hedge_contract) {
+    hedgeEl.textContent = t.spread_net_debit
+      ? `Hedge: ${t.spread_hedge_contract} (Net Debit ₹${Number(t.spread_net_debit).toFixed(1)})`
+      : t.spread_hedge_contract;
+    hedgeEl.classList.remove('hidden');
+  } else {
+    hedgeEl.classList.add('hidden');
+  }
+  const metaParts = [];
+  if (t.breakevens && t.breakevens !== 'N/A') metaParts.push(`BE: ${t.breakevens}`);
+  if (t.pop_est_pct) metaParts.push(`POP: ${Number(t.pop_est_pct).toFixed(0)}%`);
+  if (t.vega !== undefined) metaParts.push(`Vega: ${Number(t.vega) >= 0 ? '+' : ''}${Number(t.vega).toFixed(1)}`);
+  if (ev.range_exhaustion_pct !== undefined) metaParts.push(`EM Used: ${Number(ev.range_exhaustion_pct).toFixed(0)}%`);
+  pbMeta.textContent = metaParts.join(' · ');
+
+  // Multi-leg Playbook 1-Click Deploy Button (Debit Spread or Iron Condor)
+  const breakerLocked = Boolean(data.paper_book && data.paper_book.risk_guard && data.paper_book.risk_guard.breaker_state === 'LOCKED');
+  if (t.strategy_kind === 'DEBIT_SPREAD' || t.strategy_kind === 'IRON_CONDOR') {
+    stratBtn.classList.remove('hidden');
+    stratBtn.disabled = breakerLocked;
+    stratBtn.textContent = breakerLocked
+      ? 'Circuit Breaker Locked (Reset in Paper Desk)'
+      : t.strategy_kind === 'IRON_CONDOR'
+        ? `Paper Deploy 4-Leg Iron Condor (Cr ₹${Number(t.net_credit || t.ltp).toFixed(1)})`
+        : `Paper Deploy ${t.option_type} Debit Spread (Net ₹${Number(t.spread_net_debit || t.ltp).toFixed(1)})`;
+  } else {
+    stratBtn.classList.add('hidden');
+  }
+
+  if (leg) {
+    const isCe = leg.option_type === 'CE';
+    tag.textContent = leg.signal;
+    tag.className = `status-pill ${isCe ? 'bull-bg' : 'bear-bg'}`;
+    $('ticketContract').textContent = `${leg.contract} (${leg.moneyness})`;
+    $('ticketLtp').textContent = `₹${Number(leg.ltp).toFixed(1)}`;
+    $('ticketSl').textContent = `₹${Number(leg.sl).toFixed(1)}`;
+    $('ticketT1').textContent = `₹${Number(leg.t1).toFixed(1)}`;
+    $('ticketT2').textContent = `₹${Number(leg.t2).toFixed(1)}`;
+    $('ticketCap').textContent = `₹${fmtInt(leg.cap_per_lot)}`;
+    $('ticketRisk').textContent = `₹${fmtInt(leg.risk_per_lot)}`;
+    $('ticketGreeks').textContent = `${Number(leg.delta).toFixed(2)} / ${Number(leg.theta).toFixed(0)} / ${Number(leg.iv).toFixed(1)}%`;
+    $('ticketNote').textContent = t.note || `${leg.moneyness} ${leg.option_type} selected. T1 books 50% & trails SL to Breakeven; 35m dead-trade Time-Stop.`;
+
+    execBtn.disabled = breakerLocked;
+    execBtn.className = breakerLocked ? 'btn' : `btn ${isCe ? 'btn-bull' : 'btn-bear'}`;
+    execBtn.textContent = breakerLocked ? 'Circuit Breaker Locked' : `Paper Buy ${leg.strike} ${leg.option_type} (${leg.moneyness})`;
+  } else {
+    tag.textContent = t.action;
+    tag.className = 'status-pill warn-bg';
+    $('ticketContract').textContent = t.contract;
+    $('ticketLtp').textContent = t.strategy_kind === 'IRON_CONDOR' ? `Cr ₹${Number(t.net_credit || t.ltp).toFixed(1)}` : `₹${Number(t.ltp).toFixed(1)}`;
+    $('ticketSl').textContent = t.stop_loss_premium ? `₹${Number(t.stop_loss_premium).toFixed(1)}` : '--';
+    $('ticketT1').textContent = t.target_1_premium ? `₹${Number(t.target_1_premium).toFixed(1)}` : '--';
+    $('ticketT2').textContent = t.target_2_premium ? `₹${Number(t.target_2_premium).toFixed(1)}` : '--';
+    $('ticketCap').textContent = t.capital_per_lot ? `₹${fmtInt(t.capital_per_lot)}` : '--';
+    $('ticketRisk').textContent = t.max_risk_per_lot ? `₹${fmtInt(t.max_risk_per_lot)}` : '--';
+    $('ticketGreeks').textContent = `Θ ${Number(t.theta) >= 0 ? '+' : ''}${Number(t.theta).toFixed(1)} | ${Number(t.iv).toFixed(1)}%`;
+    $('ticketNote').textContent = t.note;
+    execBtn.disabled = true;
+    execBtn.className = 'btn';
+    execBtn.textContent = t.strategy_kind === 'IRON_CONDOR' ? 'No Naked Buy (Use Condor ↓)' : 'Wait for Signal (Chop)';
+  }
+
+  // Signal Tape with ITM / ATM / OTM option prices at trigger
+  const logs = data.signals_log || [];
+  $('sigTapeCount').textContent = `${logs.length} signals`;
+  $('signalTape').innerHTML = logs.length
+    ? logs.slice(0, 8).map((s) => {
+        const match = (data.option_chain || []).find(r => r.strike === s.strike);
+        const curLtp = match ? (s.option_type === 'CE' ? match.ce_ltp : match.pe_ltp) : s.entry_ltp;
+        const pnl = Math.round((curLtp - s.entry_ltp) * LOT_SIZE);
+        const isBuy = s.signal.includes('BUY');
+        const op = s.option_prices;
+        const priceLine = op
+          ? `${op.side} ITM ${op.itm.strike} ₹${op.itm.ltp.toFixed(0)} · ATM ${op.atm.strike} ₹${op.atm.ltp.toFixed(0)} · OTM ${op.otm.strike} ₹${op.otm.ltp.toFixed(0)}`
+          : `${s.contract} @ ₹${Number(s.entry_ltp).toFixed(1)}`;
+        return `
+          <div class="tape-row">
+            <div style="min-width:0">
+              <div><strong class="${isBuy ? 'bull' : 'bear'}">${s.signal}</strong> <span class="muted">${s.time} · Spot ${fmt(s.spot, 0)}</span></div>
+              <div class="muted" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${priceLine}</div>
+            </div>
+            <div style="text-align:right;flex-shrink:0">
+              <strong class="${pnl >= 0 ? 'bull' : 'bear'}">${pnl >= 0 ? '+' : ''}₹${fmtInt(pnl)}</strong>
+              <div class="muted">Score ${s.score >= 0 ? '+' : ''}${Number(s.score).toFixed(0)}</div>
+            </div>
+          </div>`;
+      }).join('')
+    : `<div class="muted" style="padding:12px;text-align:center">Monitoring 32 factors for confluence signal...</div>`;
+}
+
+function renderActiveTab(data) {
+  const ev = data.evaluation;
+  if (!ev) return;
+
+  const pb = data.paper_book || { positions: [] };
+  $('paperCountTab').textContent = String((pb.positions || []).length);
+
+  if (ui.activeTab === 'factors') {
+    const list = ui.activePillar === 'ALL'
+      ? ev.factors
+      : ev.factors.filter(f => f.pillar === ui.activePillar);
+    $('factorsTableBody').innerHTML = list.map((f) => {
+      const clr = f.status === 'BULLISH' ? 'var(--bull)' : f.status === 'BEARISH' ? 'var(--bear)' : 'var(--fg-muted)';
+      const bw = Math.min(50, Math.abs(f.score) * 50);
+      const bl = f.score >= 0 ? 50 : 50 - bw;
+      return `
+        <tr>
+          <td class="muted">${f.id}</td>
+          <td style="font-family:var(--font-sans);font-weight:600;white-space:nowrap">${f.name}</td>
+          <td class="muted" style="font-family:var(--font-sans);white-space:nowrap">${f.pillar}</td>
+          <td style="white-space:nowrap">${f.value_display}</td>
+          <td class="muted">${Number(f.weight).toFixed(1)}%</td>
+          <td>
+            <div class="score-cell">
+              <div class="score-mini-track">
+                <div class="meter-mid"></div>
+                <div class="meter-fill" style="left:${bl}%;width:${bw}%;background:${clr}"></div>
+              </div>
+              <strong style="color:${clr}">${f.weighted_points >= 0 ? '+' : ''}${Number(f.weighted_points).toFixed(1)}</strong>
+            </div>
+          </td>
+          <td style="color:${clr};font-weight:700">${f.status}</td>
+          <td class="muted" style="font-family:var(--font-sans);min-width:210px">${f.rationale}</td>
+        </tr>`;
+    }).join('');
+  }
+
+  if (ui.activeTab === 'chain') {
+    $('ocPcrTot').textContent = Number(ev.pcr_total).toFixed(2);
+    $('ocPcrChg').textContent = Number(ev.pcr_intraday).toFixed(2);
+    $('ocStraddle').textContent = `₹${Number(ev.atm_straddle).toFixed(0)} (±${Math.round(ev.expected_move_pts || 0)}pt)`;
+    $('ocWalls').textContent = `${ev.max_pe_oi_strike} – ${ev.max_ce_oi_strike}`;
+    $('ocGex').textContent = `₹${ev.net_gex_cr >= 0 ? '+' : ''}${Math.round(ev.net_gex_cr)}Cr / ${ev.gamma_flip_strike || ev.atm_strike}`;
+
+    $('optionChainBody').innerHTML = (data.option_chain || []).map((r) => {
+      const isAtm = r.strike === ev.atm_strike;
+      const tags = [];
+      if (isAtm) tags.push('ATM');
+      if (r.strike === ev.max_ce_oi_strike) tags.push('RES');
+      if (r.strike === ev.max_pe_oi_strike) tags.push('SUP');
+      if (r.strike === ev.max_pain) tags.push('MP');
+      if (r.strike === ev.gamma_flip_strike) tags.push('FLIP');
+      return `
+        <tr class="${isAtm ? 'atm-row' : ''}">
+          <td>${(r.ce_oi / 1e5).toFixed(1)}</td>
+          <td class="${r.ce_chg_oi >= 0 ? 'bear' : 'bull'}">${r.ce_chg_oi >= 0 ? '+' : ''}${(r.ce_chg_oi / 1e5).toFixed(1)}</td>
+          <td class="muted">${Number(r.ce_iv).toFixed(1)}</td>
+          <td class="muted">${Number(r.ce_delta).toFixed(2)}</td>
+          <td><strong>${Number(r.ce_ltp).toFixed(1)}</strong></td>
+          <td class="center">${r.strike}${tags.length ? ` <span style="color:var(--accent)">[${tags.join('·')}]</span>` : ''}</td>
+          <td><strong>${Number(r.pe_ltp).toFixed(1)}</strong></td>
+          <td class="muted">${Number(r.pe_delta).toFixed(2)}</td>
+          <td class="muted">${Number(r.pe_iv).toFixed(1)}</td>
+          <td class="${r.pe_chg_oi >= 0 ? 'bull' : 'bear'}">${r.pe_chg_oi >= 0 ? '+' : ''}${(r.pe_chg_oi / 1e5).toFixed(1)}</td>
+          <td>${(r.pe_oi / 1e5).toFixed(1)}</td>
+        </tr>`;
+    }).join('');
+    drawOiWallChart($('oiChart'), data);
+  }
+
+  if (ui.activeTab === 'macro') {
+    const m = data.macro || {};
+    const bnf = Number(m.bank_nifty_chg_pct || 0);
+    const bnfEl = $('bnfBadge');
+    bnfEl.textContent = `Bank Nifty: ${bnf >= 0 ? '+' : ''}${bnf.toFixed(2)}%`;
+    bnfEl.className = `mono ${bnf >= 0 ? 'bull' : 'bear'}`;
+
+    $('heavyweightList').innerHTML = (data.constituents || []).map((c) => {
+      const clr = c.chg_pct >= 0 ? 'var(--bull)' : 'var(--bear)';
+      const bw = Math.min(50, Math.abs(c.chg_pct) * 18);
+      const bl = c.chg_pct >= 0 ? 50 : 50 - bw;
+      return `
+        <div class="hw-row">
+          <div class="hw-sym"><strong>${c.symbol}</strong><span class="muted">${Number(c.weight).toFixed(2)}%</span></div>
+          <div class="hw-bar"><div class="meter-mid"></div><div class="meter-fill" style="left:${bl}%;width:${bw}%;background:${clr}"></div></div>
+          <div class="hw-val" style="color:${clr}">${c.chg_pct >= 0 ? '+' : ''}${Number(c.chg_pct).toFixed(2)}%</div>
+        </div>`;
+    }).join('');
+
+    const adv = m.advances || 0, dec = m.declines || 0;
+    const advPct = (adv / Math.max(adv + dec, 1)) * 100;
+    $('adText').textContent = `${adv} Adv · ${dec} Dec · 1 Unch`;
+    $('adAdvBar').style.width = `${advPct}%`;
+    $('adDecBar').style.width = `${100 - advPct}%`;
+
+    if (!ui.sliderBusy) {
+      $('inFiiCash').value = m.fii_cash_cr; $('valFiiCash').textContent = `${m.fii_cash_cr >= 0 ? '+' : ''}${fmtInt(m.fii_cash_cr)}`;
+      $('inDiiCash').value = m.dii_cash_cr; $('valDiiCash').textContent = `${m.dii_cash_cr >= 0 ? '+' : ''}${fmtInt(m.dii_cash_cr)}`;
+      $('inFiiLs').value = m.fii_fut_long_pct; $('valFiiLs').textContent = `${Math.round(m.fii_fut_long_pct)}%`;
+      $('inUsdInr').value = m.usd_inr; $('valUsdInr').textContent = Number(m.usd_inr).toFixed(2);
+      $('inBrent').value = m.brent_crude; $('valBrent').textContent = Number(m.brent_crude).toFixed(1);
+      $('inYield').value = m.india_10y_yield; $('valYield').textContent = `${Number(m.india_10y_yield).toFixed(2)}%`;
+      $('inPe').value = m.nifty_pe; $('valPe').textContent = Number(m.nifty_pe).toFixed(2);
+      $('inRbiStance').value = m.rbi_stance || 'Neutral';
+    }
+  }
+
+  if (ui.activeTab === 'paper') {
+    const setPnl = (id, v) => {
+      const el = $(id);
+      el.textContent = `${v >= 0 ? '+' : ''}₹${fmtInt(v)}`;
+      el.className = `v ${v > 0 ? 'bull' : v < 0 ? 'bear' : ''}`;
+    };
+    setPnl('ptTotalPnl', pb.total_pnl || 0);
+    setPnl('ptOpenPnl', pb.open_pnl || 0);
+    setPnl('ptRealPnl', pb.realized_pnl || 0);
+    $('ptWinRate').textContent = `${Number(pb.win_rate || 0).toFixed(1)}% (${pb.closed_count || 0})`;
+
+    const pg = pb.portfolio_greeks || {};
+    const rg = pb.risk_guard || {};
+    const dEl = $('pgDelta');
+    const nd = Number(pg.net_delta || 0);
+    dEl.textContent = `${nd >= 0 ? '+' : ''}${nd.toFixed(1)}`;
+    dEl.className = `v ${nd > 0 ? 'bull' : nd < 0 ? 'bear' : ''}`;
+    $('pgGamma').textContent = Number(pg.net_gamma || 0).toFixed(4);
+    const thEl = $('pgTheta');
+    const thV = Number(pg.daily_theta_rs || 0);
+    thEl.textContent = `${thV >= 0 ? '+' : ''}₹${fmtInt(thV)}`;
+    thEl.className = `v ${thV >= 0 ? 'bull' : 'bear'}`;
+    const vgEl = $('pgVega');
+    const vgV = Number(pg.net_vega_rs || 0);
+    vgEl.textContent = `${vgV >= 0 ? '+' : ''}₹${fmtInt(vgV)}`;
+    vgEl.className = `v ${vgV >= 0 ? 'bull' : 'warn'}`;
+    $('pgCap').textContent = `₹${fmtInt(pg.capital_deployed || 0)}`;
+
+    const brEl = $('pgBreaker');
+    const st = rg.breaker_state || 'ACTIVE';
+    brEl.textContent = st === 'LOCKED' ? 'LOCKED' : st === 'THROTTLED_0.5X' ? '0.5x THROTTLE' : 'ACTIVE';
+    brEl.className = `v ${st === 'LOCKED' ? 'bear' : st === 'THROTTLED_0.5X' ? 'warn' : 'bull'}`;
+    $('btnResetBreaker').classList.toggle('hidden', st !== 'LOCKED');
+
+    const rows = pb.positions || [];
+    $('paperTableBody').innerHTML = rows.length
+      ? rows.map((p) => {
+          const isCondor = p.strategy_kind === 'IRON_CONDOR';
+          const tagHtml = p.t1_hit
+            ? ' <span class="bull">[T1·BE]</span>'
+            : isCondor
+              ? ' <span class="warn">[CONDOR]</span>'
+              : ` <span class="muted">[${p.bars_held || 0}/7b]</span>`;
+          return `
+        <tr>
+          <td>${p.id}</td>
+          <td class="muted">${p.opened_at}</td>
+          <td class="${p.signal.includes('BUY') ? 'bull' : p.signal.includes('SELL') ? 'bear' : 'warn'}"><strong>${p.signal}</strong></td>
+          <td><strong>${p.contract}</strong> <span class="muted">(${p.moneyness || 'ATM'})</span></td>
+          <td>${p.qty} (${p.lots}L)</td>
+          <td>₹${Number(p.entry_ltp).toFixed(1)}</td>
+          <td>₹${Number(p.exit_ltp || p.current_ltp).toFixed(1)}</td>
+          <td class="muted">₹${Number(p.stop_loss).toFixed(0)} / ₹${Number(p.target_2).toFixed(0)}${tagHtml}</td>
+          <td class="${p.pnl >= 0 ? 'bull' : 'bear'}"><strong>${p.pnl >= 0 ? '+' : ''}₹${fmtInt(p.pnl)}</strong></td>
+          <td>
+            ${p.status === 'OPEN'
+              ? `<button data-close-pos="${p.id}" class="btn btn-sm btn-bear">Square Off</button>`
+              : `<span class="status-pill ${p.pnl >= 0 ? 'bull-bg' : 'bear-bg'}">${p.status}</span>`}
+          </td>
+        </tr>`;
+        }).join('')
+      : `<tr><td colspan="10" class="muted" style="text-align:center;padding:18px">No paper trades yet. Execute any ITM/ATM/OTM CE/PE strike or deploy a Debit Spread / Iron Condor from the Playbook.</td></tr>`;
+  }
+
+  if (ui.activeTab === 'risk') {
+    const gates = ev.gates || {};
+    $('gatesAuditList').innerHTML = Object.entries(gates).map(([label, pass]) => `
+      <div class="gate-row">
+        <div><span class="gate-dot" style="background:${pass ? 'var(--bull)' : 'var(--bear)'}"></span><strong>${label}</strong></div>
+        <span class="mono ${pass ? 'bull' : 'bear'}" style="font-weight:700">${pass ? 'PASS' : 'HOLD'}</span>
+      </div>`).join('');
+    renderSizer(data);
+  }
+
+  if (ui.activeTab === 'backtest') {
+    if (!ui.btData) {
+      loadAndRenderBacktest(ui.btSeed);
+    } else {
+      renderBacktestView(ui.btData);
+    }
+  }
+}
+
+function renderBacktestView(bt) {
+  const b = bt.v2_baseline;
+  const u = bt.v3_upgraded;
+  const p = bt.v4_pro || u;
+  const d = bt.delta;
+  const d3 = bt.delta_vs_v3 || { net_pnl_gain_rs: 0, drawdown_reduction_rs: 0 };
+  $('btKpiStrip').innerHTML = `
+    <div class="kpi-card"><div class="k">v4 Pro Win Rate</div><div class="v bull">${p.win_rate_pct}% (${d.win_rate_gain_pct >= 0 ? '+' : ''}${d.win_rate_gain_pct}%)</div></div>
+    <div class="kpi-card"><div class="k">v4 Profit Factor</div><div class="v bull">${p.profit_factor} (vs ${u.profit_factor})</div></div>
+    <div class="kpi-card"><div class="k">v4 Net P&amp;L (1 Lot)</div><div class="v ${p.net_pnl_rs >= 0 ? 'bull' : 'bear'}">${p.net_pnl_rs >= 0 ? '+' : ''}₹${fmtInt(p.net_pnl_rs)}</div></div>
+    <div class="kpi-card"><div class="k">v4 Max Drawdown</div><div class="v bull">₹${fmtInt(p.max_drawdown_rs)} (-₹${fmtInt(d3.drawdown_reduction_rs)})</div></div>
+    <div class="kpi-card"><div class="k">Gain vs v2 / v3</div><div class="v" style="color:var(--accent)">+₹${fmtInt(d.net_pnl_gain_rs)} / +₹${fmtInt(d3.net_pnl_gain_rs)}</div></div>`;
+
+  const rows = bt.v4_pro ? [b, u, p] : [b, u];
+  $('btTableBody').innerHTML = rows.map((row, idx) => {
+    const isTop = idx === rows.length - 1;
+    return `
+    <tr class="${isTop ? 'atm-row' : ''}">
+      <td style="font-family:var(--font-sans);font-weight:700">${row.version}</td>
+      <td>${row.total_trades} (${row.wins}W/${row.losses}L)</td>
+      <td class="${isTop ? 'bull' : ''}"><strong>${row.win_rate_pct}%</strong></td>
+      <td class="${isTop ? 'bull' : ''}"><strong>${row.profit_factor}</strong></td>
+      <td class="${row.net_pnl_rs >= 0 ? 'bull' : 'bear'}"><strong>${row.net_pnl_rs >= 0 ? '+' : ''}₹${fmtInt(row.net_pnl_rs)}</strong></td>
+      <td>₹${fmtInt(row.expectancy_per_trade_rs)}</td>
+      <td class="bull">+₹${fmtInt(row.avg_win_rs)}</td>
+      <td class="bear">-₹${fmtInt(row.avg_loss_rs)}</td>
+      <td class="${isTop ? 'bull' : 'bear'}">₹${fmtInt(row.max_drawdown_rs)}</td>
+      <td>${row.chop_traps_avoided}</td>
+    </tr>`;
+  }).join('');
+  drawBacktestEquityChart($('btChart'), bt);
+}
+
+async function loadAndRenderBacktest(seed) {
+  try {
+    ui.btData = await fetchBacktest(seed, 5);
+    if (ui.activeTab === 'backtest') renderBacktestView(ui.btData);
+  } catch (_) {}
+}
+
+function renderSizer(data) {
+  const cap = Math.max(25000, Number($('inCapital').value) || 250000);
+  const rPct = Math.max(0.5, Number($('inRiskPct').value) || 2.0);
+  const maxRisk = cap * (rPct / 100);
+  const leg = getSelectedTicketLeg(data);
+  const riskLot = (leg && leg.risk_per_lot > 0) ? leg.risk_per_lot : 1850;
+  const capLot = (leg && leg.cap_per_lot > 0) ? leg.cap_per_lot : 14800;
+  const lots = Math.max(0, Math.min(Math.floor(maxRisk / riskLot), Math.floor(cap / capLot)));
+
+  $('sizerOutput').innerHTML = `
+    <div class="kpi-card"><div class="k">Lots (65 Qty)</div><div class="v" style="color:var(--accent)">${lots}L (${lots * LOT_SIZE})</div></div>
+    <div class="kpi-card"><div class="k">Capital Used</div><div class="v">₹${fmtInt(lots * capLot)}</div></div>
+    <div class="kpi-card"><div class="k">Max Trade Risk</div><div class="v bear">₹${fmtInt(lots * riskLot)}</div></div>
+    <div class="kpi-card"><div class="k">Target 1 Profit</div><div class="v bull">+₹${fmtInt(lots * riskLot * 1.5)}</div></div>`;
+}
+
+function getInstDrawings() {
+  const k = ui.chartInstrument || 'spot';
+  if (!ui.drawings[k]) ui.drawings[k] = [];
+  return ui.drawings[k];
+}
+
+function updateToolUi() {
+  document.querySelectorAll('.tv-tool-btn[data-tool]').forEach((b) => {
+    b.classList.toggle('active', b.dataset.tool === ui.activeTool);
+  });
+  $('btnMagnet').classList.toggle('magnet-on', ui.magnet);
+  $('btnJumpLive').classList.toggle('hidden', ui.panOffset <= 0);
+
+  const isManualY = Math.abs(ui.yScaleMult - 1.0) > 0.02 || Math.abs(ui.yPanPrice) > 0.01;
+  $('btnAutoScale').classList.toggle('btn-primary', isManualY);
+
+  const count = getInstDrawings().length;
+  const hints = {
+    crosshair: 'Drag to pan · Scroll to zoom · Drag Y-axis to scale · Shift+Drag to measure',
+    trendline: ui.draftDrawing ? 'Trendline: Click or release second anchor point (Esc to cancel)' : 'Trendline (T): Click or drag between 2 points',
+    hline: 'Horizontal S/R Line (H): Click anywhere on chart to mark level',
+    fib: ui.draftDrawing ? 'Fibonacci: Click or release swing end point (Esc to cancel)' : 'Fibonacci Retracement (F): Click or drag from swing high to swing low',
+    measure: ui.draftDrawing ? 'Measure Ruler: Click or release end point to pin measurement' : 'Measure Ruler (M): Click or drag to measure pts, %, bars & 1-Lot ₹ P&L',
+    rr_long: 'Long Position R:R Box (R): Click entry price to drop 1:2 Target/SL zone',
+    rr_short: 'Short Position R:R Box (S): Click entry price to drop 1:2 Target/SL zone',
+  };
+  const extras = [];
+  if (ui.magnet) extras.push('MAGNET ON');
+  if (isManualY) extras.push(`Y ${ui.yScaleMult.toFixed(1)}x`);
+  if (count > 0) extras.push(`${count} drawing${count > 1 ? 's' : ''}`);
+  $('tvToolHint').textContent = extras.length ? `${hints[ui.activeTool] || hints.crosshair} · [${extras.join(' · ')}]` : (hints[ui.activeTool] || hints.crosshair);
+}
+
+function redrawCharts() {
+  if (!ui.latestData) return;
+  drawMainChart($('mainChart'), ui.latestData, ui);
+  drawSubChart($('subChart'), ui.latestData, ui);
+  updateToolUi();
+}
+
+function setActiveTool(tool) {
+  ui.activeTool = tool;
+  ui.draftDrawing = null;
+  ui.measureBox = null;
+  ui.isShiftMeasure = false;
+  updateToolUi();
+  redrawCharts();
+}
+
+function shiftDrawingObj(d, delta) {
+  if (!d) return false;
+  if (d.p1 && typeof d.p1.idx === 'number') d.p1.idx -= delta;
+  if (d.p2 && typeof d.p2.idx === 'number') d.p2.idx -= delta;
+  if (typeof d.entryIdx === 'number') d.entryIdx -= delta;
+  if (typeof d.endIdx === 'number') d.endIdx -= delta;
+  if (d.type === 'hline') return true;
+  const maxIdx = Math.max(
+    d.p1 ? d.p1.idx : -9999,
+    d.p2 ? d.p2.idx : -9999,
+    typeof d.endIdx === 'number' ? d.endIdx : -9999,
+  );
+  return maxIdx > -60;
+}
+
+function reconcileBufferShift(data) {
+  const newLen = (data.candles || []).length;
+  const newBase = typeof data.bar_seq_base === 'number' ? data.bar_seq_base : 0;
+  if (ui.lastBarSeqBase !== null) {
+    const baseDelta = newBase - ui.lastBarSeqBase;
+    if (baseDelta > 0) {
+      // Shift every saved drawing across all instruments so annotations stay locked to their candles forever
+      for (const k of Object.keys(ui.drawings)) {
+        ui.drawings[k] = (ui.drawings[k] || []).filter((d) => shiftDrawingObj(d, baseDelta));
+      }
+      if (ui.draftDrawing) shiftDrawingObj(ui.draftDrawing, baseDelta);
+      if (ui.measureBox) shiftDrawingObj(ui.measureBox, baseDelta);
+      if (ui.hoverIdx >= 0) ui.hoverIdx = Math.max(0, ui.hoverIdx - baseDelta);
+    }
+    const newBarsAdded = (newBase + newLen) - (ui.lastBarSeqBase + ui.lastCandleCount);
+    if (ui.panOffset > 0 && newBarsAdded > 0) {
+      // Keep historical inspection pinned on the exact bars the user is studying
+      const count = Math.min(Math.max(14, Math.round(ui.visibleBars || 68)), newLen);
+      ui.panOffset = Math.min(Math.max(0, newLen - count), ui.panOffset + newBarsAdded);
+    }
+  }
+  ui.lastBarSeqBase = newBase;
+  ui.lastCandleCount = newLen;
+}
+
+function syncControlSelects(data) {
+  const ae = document.activeElement;
+  if (data.regime && $('selRegime') && ae !== $('selRegime')) $('selRegime').value = data.regime;
+  if (data.timeframe_min && $('selTimeframe') && ae !== $('selTimeframe')) $('selTimeframe').value = String(data.timeframe_min);
+  if (data.speed_ms && $('selSpeed') && ae !== $('selSpeed')) {
+    const match = Array.from($('selSpeed').options).some((o) => o.value === String(data.speed_ms));
+    if (match) $('selSpeed').value = String(data.speed_ms);
+  }
+}
+
+function renderAll(data) {
+  reconcileBufferShift(data);
+  ui.latestData = data;
+  syncControlSelects(data);
+  renderMoneynessStrip(data);
+  if (!ui.isDragging && !ui.isDraggingY && !ui.isShiftMeasure) {
+    drawMainChart($('mainChart'), data, ui);
+    drawSubChart($('subChart'), data, ui);
+    updateToolUi();
+  }
+  renderHeader(data);
+  renderRightRail(data);
+  renderActiveTab(data);
+}
+
+// --- Broker Modal Helper ---
+function renderBrokerCredInputs() {
+  const bk = $('selBrokerModal').value;
+  const fields = BROKER_CRED_SPEC[bk] || [];
+  $('brokerCredFields').innerHTML = fields.length
+    ? fields.map(f => `
+      <div class="field-stack">
+        <label for="cred_${f.key}">${f.label} (<code>${f.key}</code>)</label>
+        <input id="cred_${f.key}" data-cred="${f.key}" type="${f.secret ? 'password' : 'text'}" class="input mono" placeholder="Enter ${f.key} (stored in server RAM only)" />
+      </div>`).join('')
+    : `<div class="muted">No API credentials required for <strong>${bk.toUpperCase()}</strong> mode.</div>`;
+
+  const statusMap = (ui.latestData && ui.latestData.brokers) || {};
+  $('brokerStatusTable').innerHTML = Object.entries(statusMap)
+    .map(([k, v]) => `${k.toUpperCase()}: ${v.configured ? 'Configured' : 'Needs Keys'}`)
+    .join(' · ');
+}
+
+// --- Chart Mode & Moneyness Click Wiring ---
+$('btnChartSpot').addEventListener('click', () => {
+  ui.chartInstrument = 'spot';
+  ui.yScaleMult = 1.0;
+  ui.yPanPrice = 0;
+  ui.draftDrawing = null;
+  ui.measureBox = null;
+  if (ui.latestData) renderAll(ui.latestData);
+});
+
+$('moneynessStrip').addEventListener('click', (e) => {
+  const card = e.target.closest('[data-chart-key]');
+  if (!card) return;
+  ui.chartInstrument = card.dataset.chartKey;
+  if (card.dataset.mon) ui.ticketMoneyness = card.dataset.mon;
+  ui.yScaleMult = 1.0;
+  ui.yPanPrice = 0;
+  ui.draftDrawing = null;
+  ui.measureBox = null;
+  if (ui.latestData) renderAll(ui.latestData);
+});
+
+document.querySelectorAll('.mon-pick-btn').forEach((b) => {
+  b.addEventListener('click', () => {
+    ui.ticketMoneyness = b.dataset.mon;
+    if (ui.chartInstrument !== 'spot') {
+      const side = ui.chartInstrument.split('_')[0];
+      ui.chartInstrument = `${side}_${ui.ticketMoneyness}`;
+      ui.yScaleMult = 1.0;
+      ui.yPanPrice = 0;
+      ui.draftDrawing = null;
+    }
+    if (ui.latestData) renderAll(ui.latestData);
+  });
+});
+
+// --- TradingView Chart Style, Auto Y, Jump Live, Fullscreen & Drawing Toolbar ---
+$('selChartStyle').addEventListener('change', (e) => {
+  ui.chartStyle = e.target.value;
+  if (ui.latestData) {
+    redrawCharts();
+    renderHeader(ui.latestData);
+  }
+});
+
+$('btnAutoScale').addEventListener('click', () => {
+  ui.yScaleMult = 1.0;
+  ui.yPanPrice = 0;
+  redrawCharts();
+});
+
+$('btnJumpLive').addEventListener('click', () => {
+  ui.panOffset = 0;
+  redrawCharts();
+});
+
+function toggleFullscreen(forceState) {
+  ui.isFullscreen = typeof forceState === 'boolean' ? forceState : !ui.isFullscreen;
+  $('chartPanel').classList.toggle('tv-fullscreen', ui.isFullscreen);
+  $('btnFullscreen').textContent = ui.isFullscreen ? '✕ Exit' : '⛶ Expand';
+  $('btnFullscreen').classList.toggle('btn-primary', ui.isFullscreen);
+  requestAnimationFrame(() => redrawCharts());
+}
+
+$('btnFullscreen').addEventListener('click', () => toggleFullscreen());
+
+document.querySelectorAll('.tv-tool-btn[data-tool]').forEach((btn) => {
+  btn.addEventListener('click', () => setActiveTool(btn.dataset.tool));
+});
+
+$('btnMagnet').addEventListener('click', () => {
+  ui.magnet = !ui.magnet;
+  updateToolUi();
+  redrawCharts();
+});
+
+$('btnDrawUndo').addEventListener('click', () => {
+  if (ui.draftDrawing) {
+    ui.draftDrawing = null;
+  } else if (ui.measureBox) {
+    ui.measureBox = null;
+  } else {
+    const arr = getInstDrawings();
+    if (arr.length) arr.pop();
+  }
+  redrawCharts();
+});
+
+$('btnDrawClear').addEventListener('click', () => {
+  ui.drawings[ui.chartInstrument || 'spot'] = [];
+  ui.draftDrawing = null;
+  ui.measureBox = null;
+  redrawCharts();
+});
+
+// --- Engine Controls ---
+$('btnPlayPause').addEventListener('click', () => {
+  if (!ui.latestData) return;
+  postControl({ playing: !ui.latestData.playing }).then(renderAll);
+});
+$('btnStepBar').addEventListener('click', () => postControl({ step_bar: true }).then(renderAll));
+$('selSpeed').addEventListener('change', (e) => postControl({ speed_ms: Number(e.target.value) }).then(renderAll));
+$('selRegime').addEventListener('change', (e) => postControl({ regime: e.target.value, step_bar: true }).then(renderAll));
+$('selTimeframe').addEventListener('change', (e) => postControl({ timeframe_min: Number(e.target.value) }).then(renderAll));
+$('selExpiry').addEventListener('change', (e) => {
+  const [iso, dte] = e.target.value.split('|');
+  postControl({ expiry_iso: iso, dte_days: Number(dte), step_bar: true }).then(renderAll);
+});
+$('btnExportCsv').addEventListener('click', () => { window.location.href = '/api/export/csv'; });
+
+$('btnTheme').addEventListener('click', () => {
+  const root = document.documentElement;
+  const next = root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+  root.setAttribute('data-theme', next);
+  $('btnTheme').textContent = next === 'dark' ? 'Light' : 'Dark';
+  if (ui.latestData) renderAll(ui.latestData);
+});
+
+// Overlays
+[
+  ['chkVwap', 'showVwap'], ['chkEma', 'showEma'], ['chkSt', 'showSt'],
+  ['chkOiWalls', 'showOiWalls'], ['chkCpr', 'showCpr'], ['chkVol', 'showVolume'],
+  ['chkSignals', 'showSignals'],
+].forEach(([id, key]) => {
+  const el = $(id);
+  if (!el) return;
+  el.addEventListener('change', (e) => {
+    ui[key] = e.target.checked;
+    if (ui.latestData) drawMainChart($('mainChart'), ui.latestData, ui);
+  });
+});
+
+// Zoom & Pan buttons
+$('btnZoomIn').addEventListener('click', () => {
+  ui.visibleBars = Math.max(16, Math.round(ui.visibleBars * 0.8));
+  redrawCharts();
+});
+$('btnZoomOut').addEventListener('click', () => {
+  ui.visibleBars = Math.min(180, Math.round(ui.visibleBars * 1.25));
+  redrawCharts();
+});
+$('btnResetView').addEventListener('click', () => {
+  ui.panOffset = 0;
+  ui.visibleBars = 68;
+  ui.yScaleMult = 1.0;
+  ui.yPanPrice = 0;
+  redrawCharts();
+});
+
+// Sub-chart tabs
+document.querySelectorAll('.sub-btn').forEach((b) => {
+  b.addEventListener('click', () => {
+    ui.activeSub = b.dataset.sub;
+    document.querySelectorAll('.sub-btn').forEach(x => x.classList.toggle('btn-primary', x.dataset.sub === ui.activeSub));
+    $('subLegend').textContent = ui.activeSub === 'score'
+      ? 'Thresholds: ±45 Strong · ±21 Moderate (Regime & Session Adaptive)'
+      : ui.activeSub === 'rsiadx'
+        ? 'Blue: RSI (14) · Amber: ADX (14) — Trend Filter > 18'
+        : 'Green: Put Writing · Red: Call Writing (ATM ±3 Strikes)';
+    if (ui.latestData) drawSubChart($('subChart'), ui.latestData, ui);
+  });
+});
+
+// Bottom tabs & pillar filters
+document.querySelectorAll('.tab-btn').forEach((b) => {
+  b.addEventListener('click', () => {
+    ui.activeTab = b.dataset.tab;
+    document.querySelectorAll('.tab-btn').forEach(x => x.classList.toggle('active', x.dataset.tab === ui.activeTab));
+    ['factors', 'chain', 'macro', 'paper', 'risk', 'backtest'].forEach(p => $(`pane-${p}`).classList.toggle('hidden', p !== ui.activeTab));
+    if (ui.latestData) renderActiveTab(ui.latestData);
+  });
+});
+
+$('btnRunBacktest').addEventListener('click', () => {
+  ui.btSeed += 17;
+  loadAndRenderBacktest(ui.btSeed);
+});
+
+document.querySelectorAll('.filter-btn').forEach((b) => {
+  b.addEventListener('click', () => {
+    ui.activePillar = b.dataset.pillar;
+    document.querySelectorAll('.filter-btn').forEach(x => x.classList.toggle('active', x.dataset.pillar === ui.activePillar));
+    if (ui.latestData) renderActiveTab(ui.latestData);
+  });
+});
+
+// Paper trade execution & square-off (passes exact CE/PE ITM/ATM/OTM selection)
+$('btnExecPaper').addEventListener('click', async () => {
+  const lots = Math.max(1, Number($('inExecLots').value) || 1);
+  const leg = ui.latestData ? getSelectedTicketLeg(ui.latestData) : null;
+  try {
+    const res = await openPaperTrade(lots, leg ? leg.option_type : null, leg ? leg.moneyness.toLowerCase() : ui.ticketMoneyness);
+    showToast(`Opened ${res.position.contract} (${res.position.lots}L @ ₹${res.position.entry_ltp})`, 'ok');
+    const snap = await fetchSnapshot();
+    renderAll(snap);
+  } catch (err) {
+    showToast(err.message || 'Unable to open paper trade', 'err');
+  }
+});
+
+$('btnExecStrategy').addEventListener('click', async () => {
+  const lots = Math.max(1, Number($('inExecLots').value) || 1);
+  try {
+    const res = await openStrategyTrade(lots);
+    showToast(`Deployed ${res.position.signal}: ${res.position.contract} (${res.position.lots}L)`, 'ok');
+    const snap = await fetchSnapshot();
+    renderAll(snap);
+  } catch (err) {
+    showToast(err.message || 'Unable to deploy strategy', 'err');
+  }
+});
+
+$('btnResetBreaker').addEventListener('click', async () => {
+  try {
+    await resetCircuitBreaker();
+    showToast('Daily Loss Circuit Breaker reset — trading re-enabled.', 'ok');
+    const snap = await fetchSnapshot();
+    renderAll(snap);
+  } catch (err) {
+    showToast(err.message || 'Unable to reset breaker', 'err');
+  }
+});
+
+$('paperTableBody').addEventListener('click', async (e) => {
+  const btn = e.target.closest('[data-close-pos]');
+  if (!btn || btn.disabled) return;
+  btn.disabled = true;
+  try {
+    const res = await closePaperTrade(btn.dataset.closePos);
+    showToast(`Squared off ${res.position.id} (${res.position.pnl >= 0 ? '+' : ''}₹${fmtInt(res.position.pnl)})`, res.position.pnl >= 0 ? 'ok' : 'warn');
+    const snap = await fetchSnapshot();
+    renderAll(snap);
+  } catch (err) {
+    showToast(err.message || 'Position already closed', 'warn');
+  }
+});
+
+// Macro live overrides -> Python backend
+let macroDebounce = null;
+function pushMacroPatch() {
+  clearTimeout(macroDebounce);
+  macroDebounce = setTimeout(() => {
+    postControl({
+      macro: {
+        fii_cash_cr: Number($('inFiiCash').value),
+        dii_cash_cr: Number($('inDiiCash').value),
+        fii_fut_long_pct: Number($('inFiiLs').value),
+        usd_inr: Number($('inUsdInr').value),
+        brent_crude: Number($('inBrent').value),
+        india_10y_yield: Number($('inYield').value),
+        nifty_pe: Number($('inPe').value),
+        rbi_stance: $('inRbiStance').value,
+      },
+    }).then((d) => { ui.sliderBusy = false; renderAll(d); }).catch((err) => { ui.sliderBusy = false; showToast(err.message, 'err'); });
+  }, 160);
+}
+
+['inFiiCash', 'inDiiCash', 'inFiiLs', 'inUsdInr', 'inBrent', 'inYield', 'inPe', 'inRbiStance'].forEach((id) => {
+  $(id).addEventListener('input', () => {
+    ui.sliderBusy = true;
+    $('valFiiCash').textContent = `${Number($('inFiiCash').value) >= 0 ? '+' : ''}${fmtInt($('inFiiCash').value)}`;
+    $('valDiiCash').textContent = `${Number($('inDiiCash').value) >= 0 ? '+' : ''}${fmtInt($('inDiiCash').value)}`;
+    $('valFiiLs').textContent = `${$('inFiiLs').value}%`;
+    $('valUsdInr').textContent = Number($('inUsdInr').value).toFixed(2);
+    $('valBrent').textContent = Number($('inBrent').value).toFixed(1);
+    $('valYield').textContent = `${Number($('inYield').value).toFixed(2)}%`;
+    $('valPe').textContent = Number($('inPe').value).toFixed(2);
+    pushMacroPatch();
+  });
+});
+
+$('btnResetMacro').addEventListener('click', () => {
+  ui.sliderBusy = false;
+  postControl({ reset_macro: true }).then(renderAll).catch((err) => showToast(err.message, 'err'));
+});
+
+['inCapital', 'inRiskPct'].forEach(id => $(id).addEventListener('input', () => { if (ui.latestData) renderSizer(ui.latestData); }));
+
+// Broker Modal
+$('btnBrokerCfg').addEventListener('click', () => {
+  if (ui.latestData) $('selBrokerModal').value = ui.latestData.broker || 'sim';
+  renderBrokerCredInputs();
+  $('brokerModal').classList.remove('hidden');
+});
+const closeModal = () => $('brokerModal').classList.add('hidden');
+$('btnCloseBrokerModal').addEventListener('click', closeModal);
+$('btnCancelBroker').addEventListener('click', closeModal);
+$('selBrokerModal').addEventListener('change', renderBrokerCredInputs);
+$('btnApplyBroker').addEventListener('click', async () => {
+  const credentials = {};
+  document.querySelectorAll('[data-cred]').forEach((el) => {
+    if (el.value.trim()) credentials[el.dataset.cred] = el.value.trim();
+  });
+  try {
+    const payload = await postControl({
+      broker: $('selBrokerModal').value,
+      enable_ws: $('chkEnableWs').checked,
+      credentials,
+      step_bar: true,
+    });
+    renderAll(payload);
+    closeModal();
+    showToast(`Data source set to ${String(payload.broker || 'sim').toUpperCase()}`, 'ok');
+  } catch (err) {
+    showToast(err.message || 'Broker connection failed', 'err');
+  }
+});
+
+// =========================================================================
+// TRADINGVIEW INTERACTIVE CHART ENGINE (MOUSE, Y-SCALE, DRAWING, TOUCH, KEYS)
+// =========================================================================
+const mainCanvas = $('mainChart');
+const subCanvas = $('subChart');
+const tooltip = $('hoverTooltip');
+
+function resolveChartPoint(vp, px, py) {
+  if (ui.magnet) return vp.snapToOhlc(px, py);
+  const idx = Math.max(0, Math.min(vp.total - 1, Math.round(vp.barFromX(px))));
+  const clampedY = Math.max(vp.padT, Math.min(vp.h - vp.padB, py));
+  return { idx, price: vp.priceFromY(clampedY), x: vp.xOfBar(idx), y: clampedY };
+}
+
+function createRrBox(type, pt, vp, data) {
+  const isLong = type === 'rr_long';
+  const span = Math.max(vp.maxP - vp.minP, 10);
+  let riskStep;
+  if (vp.isOptionChart && vp.optSpec) {
+    riskStep = Math.max(6, Math.abs(vp.optSpec.ltp - vp.optSpec.sl) || pt.price * 0.14, span * 0.08);
+  } else {
+    const atr = (data.evaluation && data.evaluation.atr) || (span * 0.10);
+    riskStep = Math.max(22, atr * 1.35, span * 0.08);
+  }
+  const sl = isLong ? Math.max(vp.isOptionChart ? 0.5 : -Infinity, pt.price - riskStep) : pt.price + riskStep;
+  const target = isLong ? pt.price + riskStep * 2.0 : Math.max(vp.isOptionChart ? 0.5 : -Infinity, pt.price - riskStep * 2.0);
+  return {
+    type,
+    entryIdx: pt.idx,
+    endIdx: pt.idx + 14,
+    entry: pt.price,
+    sl,
+    target,
+  };
+}
+
+function updateHoverTooltip(vp, data, px, py) {
+  if (ui.hoverIdx < 0 || ui.hoverIdx >= vp.total) {
+    tooltip.classList.add('hidden');
+    return;
+  }
+  const c = vp.rawCandles[ui.hoverIdx];
+  const m = data.bar_meta[ui.hoverIdx] || {};
+  const ceS = m.ce_snapshot;
+  const peS = m.pe_snapshot;
+  const pfx = vp.isOptionChart ? '₹' : '';
+  const cursorPrice = vp.priceFromY(Math.max(vp.padT, Math.min(vp.h - vp.padB, py)));
+
+  let sigBadgeHtml = '';
+  if (m.signal) {
+    if (vp.isOptionChart && vp.optSpec) {
+      const spotBull = m.signal === 'STRONG BUY' || m.signal === 'BUY';
+      const aligned = (vp.optSpec.option_type === 'CE' && spotBull) || (vp.optSpec.option_type === 'PE' && !spotBull);
+      const optLbl = aligned
+        ? `${m.signal.startsWith('STRONG') ? 'STRONG BUY' : 'BUY'} ${vp.optSpec.option_type}`
+        : `EXIT ${vp.optSpec.option_type}`;
+      sigBadgeHtml = `· <strong style="color:${aligned ? 'var(--bull)' : 'var(--bear)'}">${optLbl}</strong>`;
+    } else {
+      sigBadgeHtml = `· <strong style="color:${sigColor(m.signal)}">${m.signal}</strong>`;
+    }
+  }
+
+  // Smart auto-flipping: move tooltip to top-right when cursor is on left 45%
+  const onLeftHalf = px < vp.padL + vp.plotW * 0.45;
+  tooltip.classList.toggle('align-right', onLeftHalf);
+  tooltip.classList.remove('hidden');
+  tooltip.innerHTML = `
+    <div><strong>${c.timestamp} IST</strong> ${sigBadgeHtml} <span class="muted">@ ${pfx}${fmt(cursorPrice, 1)}</span></div>
+    ${vp.isOptionChart && vp.optSpec ? `<div style="color:var(--accent);font-weight:700">${vp.optSpec.contract} (${vp.optSpec.moneyness})</div>` : ''}
+    <div class="muted">O ${pfx}${fmt(c.open, 1)} · H ${pfx}${fmt(c.high, 1)} · L ${pfx}${fmt(c.low, 1)} · C <b style="color:var(--fg)">${pfx}${fmt(c.close, 1)}</b></div>
+    <div class="muted">Score: <b style="color:var(--fg)">${m.score >= 0 ? '+' : ''}${Number(m.score || 0).toFixed(1)}</b> · RSI ${Number(m.rsi || 50).toFixed(1)} · ADX ${Number(m.adx || 20).toFixed(1)} · Vol ${fmtInt(c.volume || 0)}</div>
+    ${ceS ? `<div class="bull">CE: ITM ${ceS.itm.strike} ₹${ceS.itm.ltp.toFixed(0)} · ATM ${ceS.atm.strike} ₹${ceS.atm.ltp.toFixed(0)} · OTM ${ceS.otm.strike} ₹${ceS.otm.ltp.toFixed(0)}</div>` : ''}
+    ${peS ? `<div class="bear">PE: ITM ${peS.itm.strike} ₹${peS.itm.ltp.toFixed(0)} · ATM ${peS.atm.strike} ₹${peS.atm.ltp.toFixed(0)} · OTM ${peS.otm.strike} ₹${peS.otm.ltp.toFixed(0)}</div>` : ''}`;
+}
+
+function setCanvasCursor(mode) {
+  mainCanvas.classList.toggle('cursor-ns', mode === 'ns');
+  mainCanvas.classList.toggle('cursor-grab', mode === 'grab');
+  mainCanvas.classList.toggle('cursor-grabbing', mode === 'grabbing');
+}
+
+mainCanvas.addEventListener('mousemove', (e) => {
+  const data = ui.latestData;
+  if (!data || !data.candles.length) return;
+  const vp = getChartViewport(mainCanvas, data, ui);
+  if (!vp) return;
+  const rect = mainCanvas.getBoundingClientRect();
+  const px = e.clientX - rect.left;
+  const py = e.clientY - rect.top;
+
+  // 1. Active Y-Axis vertical drag scaling
+  if (ui.isDraggingY) {
+    const dy = e.clientY - ui.dragStartY;
+    ui.yScaleMult = Math.max(0.25, Math.min(4.5, ui.dragStartYScale * Math.exp(-dy / 160)));
+    setCanvasCursor('ns');
+    redrawCharts();
+    return;
+  }
+
+  // 2. Shift+Drag instant Measure Ruler
+  if (ui.isShiftMeasure && ui.measureBox) {
+    ui.measureBox.p2 = resolveChartPoint(vp, Math.min(px, vp.w - vp.padR), py);
+    ui.hoverX = px;
+    ui.hoverY = py;
+    ui.hoverIdx = ui.measureBox.p2.idx;
+    redrawCharts();
+    return;
+  }
+
+  // 3. Pan drag (horizontal + vertical when Y scale is unlocked)
+  if (ui.isDragging) {
+    const dx = e.clientX - ui.dragStartX;
+    const barPx = Math.max(vp.plotW / vp.totalSlots, 3);
+    ui.panOffset = Math.max(0, Math.min(Math.max(0, vp.total - vp.count), Math.round(ui.dragStartPan + dx / barPx)));
+    if (Math.abs(ui.yScaleMult - 1.0) > 0.02 || Math.abs(ui.yPanPrice) > 0.01) {
+      const dy = e.clientY - ui.dragStartY;
+      const pricePerPx = (vp.maxP - vp.minP) / Math.max(vp.plotH, 1);
+      ui.yPanPrice = ui.dragStartYPan + dy * pricePerPx;
+    }
+    setCanvasCursor('grabbing');
+    redrawCharts();
+    return;
+  }
+
+  // 4. Cursor mode feedback (Y-axis zone vs Pan vs Drawing Tool)
+  if (px >= vp.w - vp.padR) {
+    setCanvasCursor('ns');
+    tooltip.classList.add('hidden');
+    ui.hoverIdx = -1;
+    ui.hoverX = -1;
+    ui.hoverY = -1;
+    redrawCharts();
+    return;
+  }
+  setCanvasCursor(ui.activeTool === 'crosshair' && !e.shiftKey ? 'grab' : 'crosshair');
+
+  // 5. Crosshair & Live Draft Drawing rubber-band preview
+  const clampedX = Math.max(vp.padL, Math.min(vp.w - vp.padR, px));
+  const clampedY = Math.max(vp.padT, Math.min(vp.h - vp.padB, py));
+  const idx = Math.max(vp.startIdx, Math.min(vp.endIdx - 1, Math.round(vp.barFromX(clampedX))));
+  ui.hoverIdx = idx;
+  ui.hoverX = clampedX;
+  ui.hoverY = clampedY;
+  ui.hoverPrice = vp.priceFromY(clampedY);
+
+  if (ui.draftDrawing) {
+    ui.draftDrawing.p2 = resolveChartPoint(vp, clampedX, clampedY);
+  }
+
+  updateHoverTooltip(vp, data, clampedX, clampedY);
+  redrawCharts();
+  renderHeader(data);
+});
+
+mainCanvas.addEventListener('mousedown', (e) => {
+  const data = ui.latestData;
+  if (!data || !data.candles.length) return;
+  const vp = getChartViewport(mainCanvas, data, ui);
+  if (!vp) return;
+  const rect = mainCanvas.getBoundingClientRect();
+  const px = e.clientX - rect.left;
+  const py = e.clientY - rect.top;
+
+  // Y-Axis drag scaling
+  if (px >= vp.w - vp.padR) {
+    ui.isDraggingY = true;
+    ui.dragStartY = e.clientY;
+    ui.dragStartYScale = ui.yScaleMult;
+    setCanvasCursor('ns');
+    return;
+  }
+
+  const pt = resolveChartPoint(vp, px, py);
+
+  // Shift + Drag = instant TradingView Ruler without leaving Crosshair
+  if (e.shiftKey) {
+    ui.isShiftMeasure = true;
+    ui.measureBox = { type: 'measure', p1: pt, p2: pt };
+    redrawCharts();
+    return;
+  }
+
+  // Clear previous transient Shift+Drag measure box on plain click
+  if (ui.measureBox && ui.activeTool === 'crosshair') {
+    ui.measureBox = null;
+  }
+
+  if (ui.activeTool === 'crosshair') {
+    ui.isDragging = true;
+    ui.dragStartX = e.clientX;
+    ui.dragStartY = e.clientY;
+    ui.dragStartPan = ui.panOffset;
+    ui.dragStartYPan = ui.yPanPrice;
+    setCanvasCursor('grabbing');
+    return;
+  }
+
+  // 1-Click Tools: Horizontal S/R Line & Long/Short R:R Boxes
+  if (ui.activeTool === 'hline') {
+    getInstDrawings().push({ type: 'hline', price: pt.price });
+    setActiveTool('crosshair');
+    return;
+  }
+  if (ui.activeTool === 'rr_long' || ui.activeTool === 'rr_short') {
+    getInstDrawings().push(createRrBox(ui.activeTool, pt, vp, data));
+    setActiveTool('crosshair');
+    return;
+  }
+
+  // 2-Point Tools: Trendline, Fibonacci Retracement, Persistent Measure Ruler
+  if (!ui.draftDrawing) {
+    ui.draftDrawing = {
+      type: ui.activeTool,
+      p1: pt,
+      p2: pt,
+      _startPx: px,
+      _startPy: py,
+    };
+    updateToolUi();
+    redrawCharts();
+  } else {
+    ui.draftDrawing.p2 = pt;
+    const { _startPx, _startPy, ...committed } = ui.draftDrawing;
+    getInstDrawings().push(committed);
+    ui.draftDrawing = null;
+    setActiveTool('crosshair');
+  }
+});
+
+window.addEventListener('mouseup', (e) => {
+  let didReleaseDrag = false;
+  if (ui.isDraggingY) {
+    ui.isDraggingY = false;
+    setCanvasCursor('crosshair');
+    didReleaseDrag = true;
+  }
+  if (ui.isDragging) {
+    ui.isDragging = false;
+    setCanvasCursor(ui.activeTool === 'crosshair' ? 'grab' : 'crosshair');
+    didReleaseDrag = true;
+  }
+  if (ui.isShiftMeasure) {
+    ui.isShiftMeasure = false;
+    // Keep measureBox visible until next click or Esc so user can read the numbers!
+    didReleaseDrag = true;
+  }
+  if (didReleaseDrag) redrawCharts();
+  // Support drag-release completion for 2-point drawing tools!
+  if (ui.draftDrawing && ui.latestData) {
+    const rect = mainCanvas.getBoundingClientRect();
+    const px = e.clientX - rect.left;
+    const py = e.clientY - rect.top;
+    const dist = Math.hypot(px - (ui.draftDrawing._startPx || 0), py - (ui.draftDrawing._startPy || 0));
+    if (dist > 14) {
+      const vp = getChartViewport(mainCanvas, ui.latestData, ui);
+      if (vp) {
+        ui.draftDrawing.p2 = resolveChartPoint(vp, Math.max(vp.padL, Math.min(vp.w - vp.padR, px)), py);
+      }
+      const { _startPx, _startPy, ...committed } = ui.draftDrawing;
+      getInstDrawings().push(committed);
+      ui.draftDrawing = null;
+      setActiveTool('crosshair');
+    }
+  }
+});
+
+mainCanvas.addEventListener('dblclick', (e) => {
+  const vp = ui.latestData ? getChartViewport(mainCanvas, ui.latestData, ui) : null;
+  if (!vp) return;
+  const rect = mainCanvas.getBoundingClientRect();
+  const px = e.clientX - rect.left;
+  if (px >= vp.w - vp.padR || ui.activeTool === 'crosshair') {
+    ui.yScaleMult = 1.0;
+    ui.yPanPrice = 0;
+    redrawCharts();
+  }
+});
+
+mainCanvas.addEventListener('mouseleave', () => {
+  ui.hoverIdx = -1;
+  ui.hoverX = -1;
+  ui.hoverY = -1;
+  tooltip.classList.add('hidden');
+  setCanvasCursor('crosshair');
+  if (ui.latestData) {
+    redrawCharts();
+    renderHeader(ui.latestData);
+  }
+});
+
+// Cursor-Anchored TradingView Scroll-Wheel Zoom
+mainCanvas.addEventListener('wheel', (e) => {
+  e.preventDefault();
+  const data = ui.latestData;
+  if (!data || !data.candles.length) return;
+  const vp = getChartViewport(mainCanvas, data, ui);
+  if (!vp) return;
+
+  const rect = mainCanvas.getBoundingClientRect();
+  const px = e.clientX - rect.left;
+  const frac = Math.max(0, Math.min(1, (px - vp.padL) / Math.max(vp.plotW, 1)));
+  const anchorBar = vp.barFromX(px);
+
+  const step = Math.max(3, Math.round(ui.visibleBars * 0.14));
+  const nextBars = Math.max(16, Math.min(Math.max(vp.total, 68), ui.visibleBars + (e.deltaY > 0 ? step : -step)));
+  if (nextBars === ui.visibleBars) return;
+
+  const wasAtLiveEdge = ui.panOffset === 0 && frac > 0.82;
+  ui.visibleBars = nextBars;
+  if (wasAtLiveEdge) {
+    ui.panOffset = 0;
+  } else {
+    const newRightPad = ui.panOffset === 0 ? 4 : 0;
+    const newTotalSlots = Math.min(nextBars, vp.total) + newRightPad;
+    const newStart = anchorBar + 0.5 - frac * newTotalSlots;
+    const newEnd = newStart + Math.min(nextBars, vp.total);
+    ui.panOffset = Math.max(0, Math.min(Math.max(0, vp.total - Math.min(nextBars, vp.total)), Math.round(vp.total - newEnd)));
+  }
+  redrawCharts();
+}, { passive: false });
+
+// Sub-Chart Synchronized Hover Crosshair
+subCanvas.addEventListener('mousemove', (e) => {
+  const data = ui.latestData;
+  if (!data || !data.candles.length) return;
+  const vp = getChartViewport(mainCanvas, data, ui);
+  if (!vp) return;
+  const rect = subCanvas.getBoundingClientRect();
+  const px = e.clientX - rect.left;
+  if (px < vp.padL || px > vp.w - vp.padR) return;
+  const idx = Math.max(vp.startIdx, Math.min(vp.endIdx - 1, Math.round(vp.barFromX(px))));
+  ui.hoverIdx = idx;
+  ui.hoverX = vp.xOfBar(idx);
+  ui.hoverY = vp.yOf(vp.displayCandles[idx].close);
+  redrawCharts();
+  renderHeader(data);
+});
+subCanvas.addEventListener('mouseleave', () => {
+  ui.hoverIdx = -1;
+  ui.hoverX = -1;
+  ui.hoverY = -1;
+  redrawCharts();
+});
+
+// Touch Pan & Two-Finger Pinch-to-Zoom
+mainCanvas.addEventListener('touchstart', (e) => {
+  if (!ui.latestData) return;
+  if (e.touches.length === 1) {
+    ui.touchMode = 'pan';
+    ui.touchStartX = e.touches[0].clientX;
+    ui.touchStartPan = ui.panOffset;
+  } else if (e.touches.length === 2) {
+    ui.touchMode = 'pinch';
+    ui.touchStartDist = Math.hypot(
+      e.touches[0].clientX - e.touches[1].clientX,
+      e.touches[0].clientY - e.touches[1].clientY
+    );
+    ui.touchStartBars = ui.visibleBars;
+  }
+}, { passive: true });
+
+mainCanvas.addEventListener('touchmove', (e) => {
+  if (!ui.latestData) return;
+  const vp = getChartViewport(mainCanvas, ui.latestData, ui);
+  if (!vp) return;
+  if (ui.touchMode === 'pan' && e.touches.length === 1) {
+    e.preventDefault();
+    const dx = e.touches[0].clientX - ui.touchStartX;
+    const barPx = Math.max(vp.plotW / vp.totalSlots, 3);
+    ui.panOffset = Math.max(0, Math.min(Math.max(0, vp.total - vp.count), Math.round(ui.touchStartPan + dx / barPx)));
+    redrawCharts();
+  } else if (ui.touchMode === 'pinch' && e.touches.length === 2) {
+    e.preventDefault();
+    const dist = Math.hypot(
+      e.touches[0].clientX - e.touches[1].clientX,
+      e.touches[0].clientY - e.touches[1].clientY
+    );
+    if (dist > 10 && ui.touchStartDist > 10) {
+      const ratio = ui.touchStartDist / dist;
+      ui.visibleBars = Math.max(16, Math.min(Math.max(vp.total, 68), Math.round(ui.touchStartBars * ratio)));
+      redrawCharts();
+    }
+  }
+}, { passive: false });
+
+mainCanvas.addEventListener('touchend', () => { ui.touchMode = null; });
+
+// TradingView Keyboard Shortcuts
+window.addEventListener('keydown', (e) => {
+  const k = e.key.toLowerCase();
+  if (k === 'escape' && !$('brokerModal').classList.contains('hidden')) {
+    closeModal();
+    return;
+  }
+
+  const tag = (e.target && e.target.tagName) || '';
+  if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
+
+  if ((e.ctrlKey || e.metaKey) && k === 'z') {
+    e.preventDefault();
+    $('btnDrawUndo').click();
+    return;
+  }
+  if (e.altKey && k === 'r') {
+    e.preventDefault();
+    $('btnAutoScale').click();
+    return;
+  }
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+
+  if (k === 'escape') {
+    if (ui.draftDrawing || ui.measureBox) {
+      ui.draftDrawing = null;
+      ui.measureBox = null;
+      redrawCharts();
+    } else if (ui.activeTool !== 'crosshair') {
+      setActiveTool('crosshair');
+    } else if (ui.isFullscreen) {
+      toggleFullscreen(false);
+    }
+  } else if (k === 'v') {
+    setActiveTool('crosshair');
+  } else if (k === 't') {
+    setActiveTool('trendline');
+  } else if (k === 'h') {
+    setActiveTool('hline');
+  } else if (k === 'f') {
+    setActiveTool('fib');
+  } else if (k === 'm') {
+    setActiveTool('measure');
+  } else if (k === 'r') {
+    setActiveTool('rr_long');
+  } else if (k === 's') {
+    setActiveTool('rr_short');
+  } else if (k === 'g') {
+    $('btnMagnet').click();
+  }
+});
+
+// Live 1-Second Bar Countdown Clock (TradingView style right-axis pill)
+function refreshBarCountdown() {
+  if (ui.latestData && ui.latestData.playing === false) {
+    if (ui.barCountdownText !== 'PAUSED') {
+      ui.barCountdownText = 'PAUSED';
+      if (!ui.isDragging && !ui.isDraggingY) drawMainChart($('mainChart'), ui.latestData, ui);
+    }
+    return;
+  }
+  const tfSec = ((ui.latestData && ui.latestData.timeframe_min) || 5) * 60;
+  const nowSec = Math.floor(Date.now() / 1000);
+  const rem = tfSec - (nowSec % tfSec);
+  const mm = String(Math.floor(rem / 60)).padStart(2, '0');
+  const ss = String(rem % 60).padStart(2, '0');
+  ui.barCountdownText = `${mm}:${ss}`;
+  if (ui.latestData && !ui.isDragging && !ui.isDraggingY) {
+    drawMainChart($('mainChart'), ui.latestData, ui);
+  }
+}
+refreshBarCountdown();
+setInterval(refreshBarCountdown, 1000);
+
+// Responsive Resize
+const ro = new ResizeObserver(() => {
+  if (!ui.latestData) return;
+  drawMainChart($('mainChart'), ui.latestData, ui);
+  drawSubChart($('subChart'), ui.latestData, ui);
+  if (ui.activeTab === 'chain') drawOiWallChart($('oiChart'), ui.latestData);
+  if (ui.activeTab === 'backtest' && ui.btData) drawBacktestEquityChart($('btChart'), ui.btData);
+});
+ro.observe($('mainChartWrap'));
+ro.observe($('subChartWrap'));
+
+// Boot via SSE + Initial Snapshot
+fetchSnapshot().then(renderAll).catch(() => {});
+connectLiveStream(
+  (data) => renderAll(data),
+  (status) => {
+    const el = $('streamStatus');
+    el.textContent = status === 'live' ? 'SSE Live Feed: Connected' : status === 'reconnecting' ? 'SSE Stream: Reconnecting...' : 'SSE Stream: Connecting...';
+    $('liveDot').classList.toggle('offline', status === 'reconnecting');
+  }
+);
