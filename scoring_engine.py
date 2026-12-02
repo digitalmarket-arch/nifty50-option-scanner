@@ -119,6 +119,9 @@ class MarketSnapshot:
     option_chain: List[OptionStrikeRow]
     fundamentals: FundamentalMacroState
     timeframe_min: int = 5
+    # Optional option chain captured ~15 min (3 x 5m bars) earlier. When supplied, the engine measures
+    # FRESH OI velocity (what writers are doing *now*) instead of relying only on cumulative ΔOI since 09:15.
+    option_chain_prev: Optional[List[OptionStrikeRow]] = None
 
 
 @dataclass
@@ -222,6 +225,12 @@ class ScannerOutput:
     parity_arb_spread: float = 0.0
     convexity_ratio: float = 1.8
     breakeven_1h_pts: float = 12.0
+    oc_confidence: float = 0.0
+    oc_flow_bias: float = 0.0
+    oc_flow_recent: float = 0.0
+    oc_flow_reversal: bool = False
+    oc_flow_intensity_pct: float = 0.0
+    oc_data_quality: float = 1.0
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -711,6 +720,112 @@ def _status_from_score(score: float) -> Literal["BULLISH", "BEARISH", "NEUTRAL"]
     return "NEUTRAL"
 
 
+# ---------------------------------------------------------------------------
+# Option Chain Flow Helpers (v4.3)
+# ---------------------------------------------------------------------------
+
+OC_NEAR_BAND_PTS = 200          # ATM ± 4 strikes for near-money flow
+OC_FULL_CONVICTION_CHURN = 0.05  # |ΔOI| >= 5% of near-ATM OI => full-conviction flow
+OC_FLOOR_CONVICTION = 0.35       # thin/early-session flows keep 35% of their score
+OC_RECENT_FULL_CHURN = 0.015     # 1.5% fresh OI churn in ~15 min => full-conviction velocity
+OC_REVERSAL_THRESHOLD = 0.40     # fresh velocity >= 0.40 against the cumulative flow => reversal
+
+
+def oi_flow_conviction(rows: List[OptionStrikeRow]) -> Tuple[float, float]:
+    """Return (conviction_multiplier, churn_ratio) from |ΔOI| relative to standing OI.
+
+    A 70:30 Put/Call ΔOI ratio built on 0.5% churn (09:20 IST / illiquid feed) is noise, while the same ratio on
+    25% churn is institutional positioning. Ratio-only factors could not tell the two apart.
+    """
+    churn = sum(abs(r.ce_chg_oi) + abs(r.pe_chg_oi) for r in rows)
+    base = sum(max(r.ce_oi, 0) + max(r.pe_oi, 0) for r in rows)
+    if base <= 0:
+        return OC_FLOOR_CONVICTION, 0.0
+    ratio = churn / base
+    conv = OC_FLOOR_CONVICTION + (1.0 - OC_FLOOR_CONVICTION) * min(1.0, ratio / OC_FULL_CONVICTION_CHURN)
+    return conv, ratio
+
+
+def recent_oi_velocity(
+    chain: List[OptionStrikeRow],
+    prev_chain: Optional[List[OptionStrikeRow]],
+    spot: float,
+    atm_strike: int,
+) -> Tuple[float, float, bool]:
+    """Delta- & proximity-weighted FRESH OI flow between the previous chain snapshot and now.
+
+    Returns (velocity_score in [-1, 1], churn_ratio, available). Positive = fresh Put writing / Call covering.
+    """
+    if not prev_chain:
+        return 0.0, 0.0, False
+    prev_map = {r.strike: r for r in prev_chain}
+    num = den = churn = base = 0.0
+    matched = 0
+    for r in chain:
+        if abs(r.strike - atm_strike) > OC_NEAR_BAND_PTS:
+            continue
+        p = prev_map.get(r.strike)
+        if p is None:
+            continue
+        matched += 1
+        prox = math.exp(-abs(r.strike - spot) / 160.0)
+        d_ce = r.ce_oi - p.ce_oi
+        d_pe = r.pe_oi - p.pe_oi
+        w_ce = max(abs(r.ce_delta), 0.15) * prox
+        w_pe = max(abs(r.pe_delta), 0.15) * prox
+        num += d_pe * w_pe - d_ce * w_ce
+        den += abs(d_pe) * w_pe + abs(d_ce) * w_ce
+        churn += abs(d_ce) + abs(d_pe)
+        base += max(r.ce_oi, 0) + max(r.pe_oi, 0)
+    if matched < 3 or den <= 0 or base <= 0:
+        return 0.0, 0.0, matched >= 3
+    ratio = churn / base
+    conv = min(1.0, ratio / OC_RECENT_FULL_CHURN)
+    return clamp((num / den) * 1.5) * conv, ratio, True
+
+
+def writer_centric_quadrant(chg_oi: int, ltp: float, prev_ltp: float, spot_move: float, is_call: bool) -> float:
+    """Classify a strike's (ΔOI, ΔLTP) into an institutional quadrant WITHOUT echoing spot direction.
+
+    Raw price/OI quadrants are a disguised spot echo: on any up-day every Call quadrant (long buildup / short
+    covering) AND every Put quadrant (short buildup / long unwinding) reads bullish. Nifty OI is writer-dominated,
+    so the OI sign decides polarity; premium is only used to detect *buyer-led* exceptions where the premium moves
+    AGAINST what spot implies (genuine demand / forced exits).
+    """
+    if chg_oi == 0:
+        return 0.0
+    dp = ltp - prev_ltp
+    thr = max(0.5, 0.02 * max(prev_ltp, 0.05))
+    # Spot direction that should LIFT this option's premium (+ for Calls on up-moves, + for Puts on down-moves)
+    favorable = spot_move if is_call else -spot_move
+    if chg_oi > 0:
+        if dp > thr and favorable < -10.0:
+            q = 0.70     # Buyer-led LONG BUILDUP: premium bid up despite adverse spot
+        elif dp < -thr:
+            q = -1.0     # Writing confirmed: premium suppressed while OI added
+        else:
+            q = -0.60    # OI added with premium drifting with spot: writer-likely, buyer-ambiguous
+    else:
+        if dp < -thr and favorable > 10.0:
+            q = -0.60    # LONG UNWINDING: premium dumped despite favourable spot
+        elif dp > thr:
+            q = 1.0      # SHORT COVERING confirmed: writers buying back
+        else:
+            q = 0.60     # OI shed quietly: covering-likely
+    # q is the option's OWN flow (+ = demand/covering, − = writing/dumping). Call flow maps to market direction
+    # as-is; Put flow inverts (Put writing = bullish floor, Put demand/covering = bearish).
+    return q if is_call else -q
+
+
+def option_chain_data_quality(rows: List[OptionStrikeRow]) -> float:
+    """Fraction of near-ATM strikes carrying usable ΔOI and ΔLTP data (0..1)."""
+    if not rows:
+        return 0.0
+    oi_ok = sum(1 for r in rows if r.ce_chg_oi != 0 or r.pe_chg_oi != 0)
+    px_ok = sum(1 for r in rows if abs(r.ce_ltp - r.ce_prev_ltp) > 0.01 or abs(r.pe_ltp - r.pe_prev_ltp) > 0.01)
+    return 0.5 * (oi_ok / len(rows)) + 0.5 * (px_ok / len(rows))
+
+
 def evaluate_scanner(
     snapshot: MarketSnapshot,
     strict_v3_gates: bool = True,
@@ -970,9 +1085,10 @@ def evaluate_scanner(
     else:
         intra_pcr_score = clamp(intra_oi_flow * 1.55)
     tot_pcr_score = clamp((pcr_total - 0.98) / 0.42)
+    chain_conv, chain_churn = oi_flow_conviction(chain)
 
-    # 11. PCR Total OI & Intraday ΔOI (6.5% base — 72% intraday ΔOI flow, 28% total OI)
-    f11_score = clamp(0.28 * tot_pcr_score + 0.72 * intra_pcr_score)
+    # 11. PCR Total OI & Intraday ΔOI (6.5% base — 72% conviction-scaled intraday ΔOI flow, 28% total OI)
+    f11_score = clamp(0.28 * tot_pcr_score + 0.72 * intra_pcr_score * chain_conv)
     factors.append(FactorResult(
         11, "PCR (Total OI & ΔOI)", "Open Interest", 6.5, f11_score, f11_score * 6.5,
         f"Tot {pcr_total:.2f} | ΔOI {pcr_intraday:.2f}", "ΔOI Flow Priority",
@@ -996,10 +1112,17 @@ def evaluate_scanner(
         sum(abs(r.pe_chg_oi) * max(abs(r.pe_delta), 0.15) + abs(r.ce_chg_oi) * max(abs(r.ce_delta), 0.15) for r in near_rows),
         1.0,
     )
-    f12_score = clamp(((w_near_pe - w_near_ce) / w_near_denom) * 1.65)
+    f12_raw = clamp(((w_near_pe - w_near_ce) / w_near_denom) * 1.65)
+    near_conv, near_churn = oi_flow_conviction(near_rows)
+    f12_score = clamp(f12_raw * near_conv)
+    # Fresh OI velocity (last ~15 min) — used as a reversal veto & confidence input, not double-counted in score
+    oc_recent, oc_recent_churn, oc_recent_avail = recent_oi_velocity(
+        chain, snapshot.option_chain_prev, spot, atm_strike,
+    )
     factors.append(FactorResult(
         12, "Near-ATM ΔOI Differential", "Open Interest", 6.5, f12_score, f12_score * 6.5,
-        f"Net {net_near_oi / 1e5:+.2f}L (PE−CE)", "Delta-Wt ATM ±4",
+        f"Net {net_near_oi / 1e5:+.2f}L (PE−CE)" + (f" | 15m {oc_recent * 100:+.0f}" if oc_recent_avail else ""),
+        f"Delta-Wt ATM ±4 | Churn {near_churn * 100:.1f}%",
         _status_from_score(f12_score),
         "Delta-weighted Put writing near ATM building institutional floor." if f12_score > 0.2
         else "Delta-weighted Call writing near ATM creating supply wall." if f12_score < -0.2
@@ -1025,6 +1148,8 @@ def evaluate_scanner(
         )
         f13_score = clamp(wall_flow * 0.85)
         f13_note = f"Inside OI corridor {max_pe_row.strike} (Sup) – {max_ce_row.strike} (Res); wall flow {wall_flow:+.2f}."
+    # Wall unwinding/defense on negligible churn is noise, not a squeeze trigger
+    f13_score = clamp(f13_score * near_conv)
     factors.append(FactorResult(
         13, "OI Walls & Squeeze Trigger", "Open Interest", 6.0, f13_score, f13_score * 6.0,
         f"S:{max_pe_row.strike} | R:{max_ce_row.strike}", "Wall Defense/Unwind",
@@ -1069,47 +1194,30 @@ def evaluate_scanner(
         f"Spot {'below' if mp_diff > 0 else 'above'} Max Pain {max_pain:,} (pin weight {int(expiry_weight * 100)}%).",
     ))
 
-    # 16. 4-Quadrant Option Chain Strike Buildup & OI Migration (5.5% base)
-    # Evaluates (ΔOI, ΔLTP) institutional quadrants across ATM ±5 strikes weighted by proximity
+    # 16. Writer-Centric 4-Quadrant Option Chain Buildup & OI Migration (5.5% base)
+    # OI sign sets polarity (Nifty OI is writer-dominated); premium only flags buyer-led exceptions that move
+    # AGAINST spot. Raw (ΔOI, ΔLTP) quadrants read 100% bullish on any up-day, i.e. they merely echoed spot.
     quad_num = 0.0
     quad_den = 0.0
     quad_rows = [r for r in chain if abs(r.strike - atm_strike) <= 250] or chain
     for r in quad_rows:
         prox = math.exp(-abs(r.strike - spot) / 160.0)
-        ce_dp = r.ce_ltp - r.ce_prev_ltp
-        pe_dp = r.pe_ltp - r.pe_prev_ltp
         if r.ce_chg_oi != 0:
-            if r.ce_chg_oi < 0 and ce_dp >= -0.5:
-                ce_q = 1.0    # Call Short Covering (bullish)
-            elif r.ce_chg_oi > 0 and ce_dp <= 0.5:
-                ce_q = -1.0   # Call Short Buildup (bearish wall)
-            elif r.ce_chg_oi > 0 and ce_dp > 0.5:
-                ce_q = 0.70   # Call Long Buildup (bullish buying)
-            else:
-                ce_q = -0.60  # Call Long Unwinding (bearish)
             w_ce = prox * abs(r.ce_chg_oi)
-            quad_num += ce_q * w_ce
+            quad_num += writer_centric_quadrant(r.ce_chg_oi, r.ce_ltp, r.ce_prev_ltp, day_chg, True) * w_ce
             quad_den += w_ce
         if r.pe_chg_oi != 0:
-            if r.pe_chg_oi > 0 and pe_dp <= 0.5:
-                pe_q = 1.0    # Put Short Buildup (bullish floor)
-            elif r.pe_chg_oi < 0 and pe_dp >= -0.5:
-                pe_q = -1.0   # Put Short Covering / Floor Break (bearish)
-            elif r.pe_chg_oi > 0 and pe_dp > 0.5:
-                pe_q = -0.70  # Put Long Buildup (bearish buying)
-            else:
-                pe_q = 0.60   # Put Long Unwinding (bullish)
             w_pe = prox * abs(r.pe_chg_oi)
-            quad_num += pe_q * w_pe
+            quad_num += writer_centric_quadrant(r.pe_chg_oi, r.pe_ltp, r.pe_prev_ltp, day_chg, False) * w_pe
             quad_den += w_pe
-    oc_quad_score = clamp(quad_num / max(quad_den, 1.0)) if quad_den > 0 else 0.0
+    oc_quad_score = clamp(quad_num / max(quad_den, 1.0)) * near_conv if quad_den > 0 else 0.0
     if abs(snapshot.oi_shift_score) > 0.01:
         f16_score = clamp(0.75 * oc_quad_score + 0.25 * clamp(snapshot.oi_shift_score))
     else:
         f16_score = oc_quad_score
     factors.append(FactorResult(
         16, "Option Chain 4Q Buildup & Shift", "Open Interest", 5.5, f16_score, f16_score * 5.5,
-        f"{f16_score * 100:+.0f} idx (4Q {oc_quad_score * 100:+.0f})", "ΔOI × ΔLTP Flow",
+        f"{f16_score * 100:+.0f} idx (4Q {oc_quad_score * 100:+.0f})", "Writer-Centric ΔOI×ΔLTP",
         _status_from_score(f16_score),
         "Put writing + Call short-covering dominating near-ATM chain." if f16_score > 0.25
         else "Call writing + Put unwinding dominating near-ATM chain." if f16_score < -0.25
@@ -1201,6 +1309,24 @@ def evaluate_scanner(
         opt_eff_dir = 0.45 if oc_flow_bias > 0 else -0.45
     else:
         opt_eff_dir = 0.0
+
+    # Option Chain Confidence (0–100) — how trustworthy is the option chain read right now?
+    oc_dir = 1.0 if oc_flow_bias > 0.05 else (-1.0 if oc_flow_bias < -0.05 else 0.0)
+    oc_core = (f11_score, f12_score, f13_score, f16_score, f20_score)
+    oc_agreement = (sum(1 for s in oc_core if s * oc_dir > 0.10) / len(oc_core)) if oc_dir != 0 else 0.0
+    oc_strength = min(1.0, abs(oc_flow_bias) / 0.45)
+    oc_data_quality = option_chain_data_quality(near_rows)
+    if oc_recent_avail:
+        recent_term = 1.0 if oc_recent * oc_dir > 0.10 else (0.0 if oc_recent * oc_dir < -0.10 else 0.5)
+    else:
+        recent_term = 0.5
+    oc_confidence = round(100.0 * oc_data_quality * (
+        0.35 * oc_agreement + 0.30 * oc_strength + 0.20 * near_conv + 0.15 * recent_term
+    ), 1)
+    # Fresh writers turning against the cumulative (since 09:15) option chain picture = flow reversal
+    oc_flow_reversal = bool(
+        oc_recent_avail and abs(oc_recent) >= OC_REVERSAL_THRESHOLD and oc_recent * oc_flow_bias < 0
+    )
 
     # 17. India VIX Regime & Price-VIX Divergence (3.0% base)
     if day_chg > 0 and vix_chg <= 0.5:
@@ -1554,8 +1680,16 @@ def evaluate_scanner(
     htf_aligned = htf_bull_ok if composite >= 0 else htf_bear_ok
     session_ok = not session_cutoff
     # Option-Chain Directional Confirmation (Mandatory on v4 for BOTH Strong and Moderate signals!)
-    oc_bull_ok = (oi_sc >= 12.0) and (oc_pillar_sc >= 14.0) and ce_above_vwap
-    oc_bear_ok = (oi_sc <= -12.0) and (oc_pillar_sc <= -14.0) and pe_above_vwap
+    # v4.3: also requires a trustworthy chain read (confidence) and no FRESH 15-min flow running against the trade.
+    oc_conf_ok = (oc_confidence >= 45.0) if use_v4 else True
+    oc_bull_ok = (
+        (oi_sc >= 12.0) and (oc_pillar_sc >= 14.0) and ce_above_vwap and oc_conf_ok
+        and not (use_v4 and oc_recent_avail and oc_recent <= -OC_REVERSAL_THRESHOLD)
+    )
+    oc_bear_ok = (
+        (oi_sc <= -12.0) and (oc_pillar_sc <= -14.0) and pe_above_vwap and oc_conf_ok
+        and not (use_v4 and oc_recent_avail and oc_recent >= OC_REVERSAL_THRESHOLD)
+    )
     oc_aligned = oc_bull_ok if composite >= 0 else oc_bear_ok
     alpha_ok = (not iv_crush_trap) and (ce_above_vwap if composite >= 0 else pe_above_vwap)
     range_not_exhausted = not chasing_exhausted
@@ -1592,6 +1726,7 @@ def evaluate_scanner(
         and tech_sc >= 18.0
         and oi_sc >= (22.0 if use_v4 else 15.0)
         and (oc_bull_ok or not use_v4)
+        and (near_conv >= 0.60 or not use_v4)
         and bull_pillars >= 3
         and trend_ok
         and bullish_count >= min_strong_factors
@@ -1615,6 +1750,7 @@ def evaluate_scanner(
         and tech_sc <= -18.0
         and oi_sc <= (-22.0 if use_v4 else -15.0)
         and (oc_bear_ok or not use_v4)
+        and (near_conv >= 0.60 or not use_v4)
         and bear_pillars >= 3
         and trend_ok
         and bearish_count >= min_strong_factors
@@ -2016,4 +2152,10 @@ def evaluate_scanner(
         parity_arb_spread=parity_arb_spread,
         convexity_ratio=convexity_ratio,
         breakeven_1h_pts=breakeven_1h_pts,
+        oc_confidence=oc_confidence,
+        oc_flow_bias=round(oc_flow_bias, 3),
+        oc_flow_recent=round(oc_recent, 3),
+        oc_flow_reversal=oc_flow_reversal,
+        oc_flow_intensity_pct=round(near_churn * 100.0, 2),
+        oc_data_quality=round(oc_data_quality, 2),
     )

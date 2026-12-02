@@ -39,7 +39,11 @@ from scoring_engine import (
     compute_max_pain,
     compute_realized_volatility,
     evaluate_scanner,
+    oi_flow_conviction,
+    option_chain_data_quality,
+    recent_oi_velocity,
     resample_htf_candles,
+    writer_centric_quadrant,
 )
 
 
@@ -1141,6 +1145,106 @@ class TestFullStackAppServerV4(unittest.TestCase):
         res_e = evaluate_scanner(snap_e)
         self.assertEqual(res_e.signal, "STRONG SELL")
         self.assertLess(res_e.pillar_scores["Open Interest"], -50.0)
+
+    def test_v43_option_chain_flow_conviction_velocity_and_confidence(self) -> None:
+        import copy
+
+        # 1. Helper units
+        self.assertEqual(writer_centric_quadrant(1000, 95.0, 100.0, 40.0, True), -1.0)   # Call writing = bearish
+        self.assertEqual(writer_centric_quadrant(1000, 95.0, 100.0, 40.0, False), 1.0)   # Put writing = bullish
+        self.assertEqual(writer_centric_quadrant(-1000, 110.0, 100.0, 40.0, True), 1.0)  # Call short covering = bullish
+        self.assertEqual(writer_centric_quadrant(0, 110.0, 100.0, 40.0, True), 0.0)
+        # Up-day Call OI added with premium merely drifting up with spot must NOT read bullish (old spot echo)
+        self.assertLess(writer_centric_quadrant(1000, 104.0, 100.0, 40.0, True), 0.0)
+
+        base = build_synthetic_snapshot("bull_breakout", seed=7)
+        base.candles[-1].timestamp = "10:30"
+        conv_full, churn_full = oi_flow_conviction(base.option_chain)
+        thin = copy.deepcopy(base.option_chain)
+        for r in thin:
+            r.ce_chg_oi = int(r.ce_chg_oi * 0.02)
+            r.pe_chg_oi = int(r.pe_chg_oi * 0.02)
+        conv_thin, churn_thin = oi_flow_conviction(thin)
+        self.assertLess(churn_thin, churn_full)
+        self.assertLess(conv_thin, conv_full)
+        self.assertGreaterEqual(conv_thin, 0.35)
+        self.assertAlmostEqual(option_chain_data_quality(base.option_chain), 1.0, places=6)
+        spot = base.spot
+        atm = int(round(spot / 50) * 50)
+        self.assertEqual(recent_oi_velocity(base.option_chain, None, spot, atm), (0.0, 0.0, False))
+
+        # 2. Confirmed bull flow keeps STRONG BUY with high OC confidence
+        res = evaluate_scanner(base)
+        self.assertEqual(res.signal, "STRONG BUY")
+        self.assertGreaterEqual(res.oc_confidence, 65.0)
+        self.assertFalse(res.oc_flow_reversal)
+
+        # 3. Fresh 15-min reversal (Call writing + Put unwinding) vetoes the stale cumulative-ΔOI STRONG BUY
+        rev = copy.deepcopy(base)
+        prev = copy.deepcopy(rev.option_chain)
+        for p in prev:
+            p.ce_oi = int(p.ce_oi * 0.90)
+            p.pe_oi = int(p.pe_oi * 1.08)
+        rev.option_chain_prev = prev
+        vel, _, avail = recent_oi_velocity(rev.option_chain, prev, spot, atm)
+        self.assertTrue(avail)
+        self.assertLessEqual(vel, -0.40)
+        res_rev = evaluate_scanner(rev)
+        self.assertTrue(res_rev.oc_flow_reversal)
+        self.assertEqual(res_rev.signal, "NEUTRAL")
+
+        conf = copy.deepcopy(base)
+        prev_c = copy.deepcopy(conf.option_chain)
+        for p in prev_c:
+            p.ce_oi = int(p.ce_oi * 1.05)
+            p.pe_oi = int(p.pe_oi * 0.94)
+        conf.option_chain_prev = prev_c
+        res_conf = evaluate_scanner(conf)
+        self.assertEqual(res_conf.signal, "STRONG BUY")
+        self.assertGreater(res_conf.oc_flow_recent, 0.40)
+        self.assertGreaterEqual(res_conf.oc_confidence, res.oc_confidence)
+
+        # 4. Thin (0.6% churn) early flow can never be STRONG
+        thin_snap = copy.deepcopy(base)
+        thin_snap.candles[-1].timestamp = "09:35"
+        thin_snap.option_chain = thin
+        res_thin = evaluate_scanner(thin_snap)
+        self.assertNotIn(res_thin.signal, ("STRONG BUY", "STRONG SELL"))
+        self.assertLess(res_thin.pillar_scores["Open Interest"], res.pillar_scores["Open Interest"])
+
+        # 5. Dead option-chain feed (no ΔOI / ΔLTP): confidence 0 => no directional trade
+        dead = copy.deepcopy(base)
+        for r in dead.option_chain:
+            r.ce_chg_oi = 0
+            r.pe_chg_oi = 0
+            r.ce_prev_ltp = r.ce_ltp
+            r.pe_prev_ltp = r.pe_ltp
+        res_dead = evaluate_scanner(dead)
+        self.assertEqual(res_dead.oc_confidence, 0.0)
+        self.assertEqual(res_dead.signal, "NEUTRAL")
+
+        # 6. Up-day Call writing + Put unwinding: writer-centric #16 must turn bearish (no spot echo)
+        echo = copy.deepcopy(base)
+        for r in echo.option_chain:
+            r.ce_chg_oi = abs(r.ce_oi) // 5
+            r.pe_chg_oi = -abs(r.pe_oi) // 8
+        res_echo = evaluate_scanner(echo)
+        f16 = next(f for f in res_echo.factors if f.id == 16)
+        self.assertLess(f16.score, 0.0)
+        self.assertLess(res_echo.pillar_scores["Open Interest"], 0.0)
+        self.assertEqual(res_echo.signal, "NEUTRAL")
+
+        # 7. Full-stack server supplies the ~15-min-old chain once 4+ bars exist
+        from app_server import LiveScannerEngine
+
+        engine = LiveScannerEngine(broker="sim", regime="bull_breakout")
+        engine._chain_hist.clear()
+        for _ in range(5):
+            engine.step(force_new_bar=True)
+        prev_chain = engine._prev_chain_for_velocity()
+        self.assertIsNotNone(prev_chain)
+        self.assertIsNot(prev_chain, engine.option_chain)
+        self.assertLessEqual(len(engine._chain_hist), 12)
 
 
 if __name__ == "__main__":
