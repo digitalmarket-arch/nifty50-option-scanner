@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Nifty 50 v4.2 32-Factor Pro Quant Option Scanner — Live Chart, Greeks &amp; Multi-Leg Desk</title>
   <meta name="description" content="Institutional v4.2 Nifty 50 index options scanner combining 32 dynamically weighted technical, OI, volatility/VRP, GEX flip, and macro factors with CE/PE ITM/ATM/OTM live charts, Portfolio Greeks, and 3-way backtest." />
-  <link rel="stylesheet" href="/assets/app.74c3d9dc.css" />
+  <link rel="stylesheet" href="/assets/app.c1214734.css" />
 </head>
 <body>
   <div id="appRoot" class="app-shell">
@@ -63,6 +63,7 @@
         <div class="controls-group">
           <button id="btnBrokerCfg" class="btn" title="Configure Zerodha, DhanHQ, Upstox, Fyers, or NSE Live Feed">Broker: SIM</button>
           <button id="btnAtmAlerts" type="button" class="btn atm-alert-btn" title="Configure Desktop Notifications for every ATM CE &amp; PE chart signal">🔔 ATM Alerts: ON</button>
+          <button id="btnOpenJournal" type="button" class="btn" title="Open Persistent Daily Signal Journal &amp; Strategy Improvement Coach">📒 Journal (<span id="hdrJournalCount">0</span>)</button>
           <button id="btnPlayPause" class="btn btn-primary">Pause Live</button>
           <button id="btnStepBar" class="btn">+1 Bar</button>
           <select id="selSpeed" class="select" aria-label="Engine tick speed">
@@ -344,8 +345,14 @@
         <!-- Live Chart Signal Tape -->
         <section data-panel="tape" data-panel-group="rail" data-panel-label="Signal tape" class="panel deck-card">
           <div class="signal-header">
-            <div class="section-kicker">Recent Chart Signals</div>
-            <span id="sigTapeCount" class="muted mono">0 signals</span>
+            <div style="display:flex;align-items:center;gap:6px">
+              <div class="section-kicker">Recent Chart Signals</div>
+              <span class="journal-autosave-badge" title="Every Entry &amp; ATM Exit signal is automatically saved">● Auto-Saved</span>
+            </div>
+            <div style="display:flex;align-items:center;gap:6px">
+              <span id="sigTapeCount" class="muted mono">0 signals</span>
+              <button id="btnTapeOpenJournal" type="button" class="btn btn-sm">Journal →</button>
+            </div>
           </div>
           <div id="signalTape" class="tape-list mono"></div>
         </section>
@@ -357,6 +364,7 @@
       <div class="tabs-header">
         <div class="tab-strip">
           <button data-tab="factors" class="tab-btn active">32-Factor Matrix</button>
+          <button data-tab="journal" class="tab-btn">📒 Signal Journal &amp; Daily Coach (<span id="journalCountTab">0</span>)</button>
           <button data-tab="chain" class="tab-btn">Live Option Chain &amp; OI Walls</button>
           <button data-tab="macro" class="tab-btn">Heavyweights &amp; Macro</button>
           <button data-tab="paper" class="tab-btn">Paper Desk &amp; Greeks (<span id="paperCountTab">0</span>)</button>
@@ -538,6 +546,89 @@
           </table>
         </div>
       </div>
+
+      <!-- TAB 7: PERSISTENT DAILY SIGNAL JOURNAL & STRATEGY IMPROVEMENT COACH -->
+      <div id="pane-journal" class="hidden">
+        <div class="signal-header" style="margin-bottom:10px">
+          <div>
+            <strong>Persistent Daily Signal Journal &amp; Quantitative Strategy Coach</strong>
+            <div class="muted" style="font-size:12px">Auto-saves every Spot &amp; ATM/ITM/OTM CE/PE Entry + Exit signal across days (Server Disk + Browser Storage), tracks MFE/MAE &amp; R-multiples, and surfaces daily tuning insights</div>
+          </div>
+          <div class="controls-group">
+            <button id="btnJournalCsv" type="button" class="btn btn-primary btn-sm" title="Download 32-column Signal Journal CSV">⬇ Signal Journal CSV</button>
+            <button id="btnJournalJson" type="button" class="btn btn-sm" title="Download JSON backup">⬇ Backup JSON</button>
+            <button id="btnJournalImport" type="button" class="btn btn-sm" title="Import JSON backup">⬆ Import JSON</button>
+            <input id="inJournalFile" type="file" accept=".json,application/json" class="hidden" />
+            <button id="btnJournalClearSim" type="button" class="btn btn-sm" title="Remove SIM signals while preserving Real Broker signals (Shift+Click to clear all)">🗑 Clear SIM</button>
+          </div>
+        </div>
+
+        <div class="journal-filter-bar">
+          <label class="field-inline">
+            <span>Date</span>
+            <select id="selJournalDate" class="select">
+              <option value="ALL">All Saved Dates</option>
+            </select>
+          </label>
+          <label class="field-inline">
+            <span>Feed</span>
+            <select id="selJournalFeed" class="select">
+              <option value="all">All Feeds (Live + Seed)</option>
+              <option value="live">Live Stream Only</option>
+              <option value="broker">Real Broker Feed Only</option>
+            </select>
+          </label>
+          <label class="field-inline">
+            <span>Type</span>
+            <select id="selJournalType" class="select">
+              <option value="all">All Signals (Entries + Exits)</option>
+              <option value="entries">Entries Only (CE &amp; PE)</option>
+              <option value="ce">CE Signals Only</option>
+              <option value="pe">PE Signals Only</option>
+              <option value="exits">ATM Exits Only</option>
+            </select>
+          </label>
+          <label class="field-inline">
+            <span>Outcome</span>
+            <select id="selJournalOutcome" class="select">
+              <option value="all">All Outcomes</option>
+              <option value="wins">Winners Only (&gt; ₹0)</option>
+              <option value="losses">Losers Only (&le; ₹0)</option>
+              <option value="open">Open / Tracking</option>
+            </select>
+          </label>
+          <span id="journalStorageBadge" class="mono bull" style="margin-left:auto;font-size:11px">● Auto-Saved (Server Disk + Browser)</span>
+        </div>
+
+        <div id="journalKpiStrip" class="kpi-strip mono" style="margin-bottom:10px"></div>
+
+        <div class="signal-header" style="margin-bottom:6px">
+          <span class="section-kicker">Daily Strategy Coach — Automated Tuning Diagnostics</span>
+          <span id="journalAttributionSummary" class="muted mono" style="font-size:11px"></span>
+        </div>
+        <div id="journalCoachGrid" class="journal-coach-grid"></div>
+
+        <div id="journalRegimeStrip" class="journal-regime-strip mono"></div>
+
+        <div class="table-wrap journal-table-wrap">
+          <table class="data-table mono">
+            <thead>
+              <tr>
+                <th>Date / IST</th>
+                <th>Chart Signal</th>
+                <th>ATM Contract &amp; ITM/OTM</th>
+                <th>Entry · SL / T1 / T2</th>
+                <th>LTP / Exit</th>
+                <th>MFE / MAE</th>
+                <th>Outcome &amp; 1L P&amp;L</th>
+                <th>Pillars · OC · Top Factors</th>
+                <th>Review Tag &amp; Daily Note</th>
+              </tr>
+            </thead>
+            <tbody id="journalTableBody"></tbody>
+          </table>
+        </div>
+      </div>
     </section>
   </div>
 
@@ -636,6 +727,6 @@
   <div id="atmAlertStack" class="atm-alert-stack mono" aria-live="assertive"></div>
   <div id="toastBanner" class="toast-banner mono hidden" role="status" aria-live="polite"></div>
 
-  <script src="/assets/app.803b2ea5.js"></script>
+  <script src="/assets/app.601fc3ea.js"></script>
 </body>
 </html>

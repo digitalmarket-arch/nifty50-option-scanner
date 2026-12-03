@@ -11,7 +11,8 @@ venv/
 .env.local
 .env.*.local
 
-# Node / OS
+# Node / OS / Runtime Journal Data
 node_modules/
+data/
 .DS_Store
 Thumbs.db

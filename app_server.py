@@ -110,6 +110,178 @@ class PaperPosition:
     vega_per_unit: float = 0.0
 
 
+DEFAULT_JOURNAL_PATH = BASE_DIR / "data" / "signal_journal.json"
+MAX_JOURNAL_RECORDS = 1500
+JOURNAL_FRICTION_RS = 95.0
+
+SIGNAL_JOURNAL_CSV_COLS = [
+    "id", "date", "time", "feed", "broker", "timeframe_min", "category", "chart_signal", "signal",
+    "side", "strike", "contract", "entry_ltp", "sl", "t1", "t2", "current_ltp", "exit_ltp", "exit_time",
+    "status", "outcome", "mfe_ltp", "mae_ltp", "mfe_r", "mae_r", "r_multiple", "pnl_1lot_rs",
+    "spot", "composite_score", "tech_score", "oi_score", "vol_score", "fund_score",
+    "oc_confidence", "oc_flow_15m", "pcr_total", "pcr_chg", "india_vix", "vrp_spread", "adx", "rsi",
+    "market_regime", "session_regime", "itm_strike", "itm_ltp", "otm_strike", "otm_ltp",
+    "rec_strategy", "top_bull_factors", "top_bear_factors", "tag", "note",
+]
+
+
+def compute_signal_journal_analytics(records: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """Compute daily strategy review KPIs, regime/session attribution & tuning recommendations from saved signals."""
+    entries = [r for r in records if r.get("category") == "ENTRY"]
+    exits = [r for r in records if r.get("category") == "EXIT"]
+    closed = [r for r in entries if r.get("status") == "CLOSED"]
+    open_rows = [r for r in entries if r.get("status") == "OPEN"]
+    wins = [r for r in closed if float(r.get("pnl_1lot_rs") or 0.0) > 0]
+    losses = [r for r in closed if float(r.get("pnl_1lot_rs") or 0.0) <= 0]
+
+    gross_win = sum(float(r.get("pnl_1lot_rs") or 0.0) for r in wins)
+    gross_loss = abs(sum(float(r.get("pnl_1lot_rs") or 0.0) for r in losses))
+    pf = round(gross_win / gross_loss, 2) if gross_loss > 1.0 else (round(gross_win / 100.0, 2) if gross_win > 0 else 0.0)
+    win_rate = round((len(wins) / len(closed)) * 100.0, 1) if closed else 0.0
+    avg_r = round(sum(float(r.get("r_multiple") or 0.0) for r in closed) / len(closed), 2) if closed else 0.0
+    realized_pnl = round(sum(float(r.get("pnl_1lot_rs") or 0.0) for r in closed), 1)
+    open_mtm = round(sum(float(r.get("pnl_1lot_rs") or 0.0) for r in open_rows), 1)
+    avg_mfe_r = round(sum(float(r.get("mfe_r") or 0.0) for r in entries) / len(entries), 2) if entries else 0.0
+    avg_mae_r = round(sum(float(r.get("mae_r") or 0.0) for r in entries) / len(entries), 2) if entries else 0.0
+    dates = sorted({str(r.get("date") or "") for r in records if r.get("date")}, reverse=True)
+
+    def _bucket_stats(rows: List[Dict[str, Any]], key_fn: Any) -> Dict[str, Dict[str, Any]]:
+        buckets: Dict[str, List[Dict[str, Any]]] = {}
+        for row in rows:
+            k = str(key_fn(row) or "UNKNOWN")
+            buckets.setdefault(k, []).append(row)
+        out: Dict[str, Dict[str, Any]] = {}
+        for k, grp in buckets.items():
+            c_grp = [x for x in grp if x.get("status") == "CLOSED"]
+            w_grp = [x for x in c_grp if float(x.get("pnl_1lot_rs") or 0.0) > 0]
+            out[k] = {
+                "count": len(grp),
+                "closed": len(c_grp),
+                "win_rate": round((len(w_grp) / len(c_grp)) * 100.0, 1) if c_grp else 0.0,
+                "pnl_rs": round(sum(float(x.get("pnl_1lot_rs") or 0.0) for x in c_grp), 1),
+                "avg_r": round(sum(float(x.get("r_multiple") or 0.0) for x in c_grp) / len(c_grp), 2) if c_grp else 0.0,
+            }
+        return out
+
+    by_side = _bucket_stats(entries, lambda r: r.get("side"))
+    by_strength = _bucket_stats(entries, lambda r: "STRONG" if str(r.get("signal", "")).startswith("STRONG") else "MODERATE")
+    by_session = _bucket_stats(entries, lambda r: r.get("session_regime"))
+    by_regime = _bucket_stats(entries, lambda r: r.get("market_regime"))
+
+    recs: List[Dict[str, str]] = []
+    # 1. Option-Chain & Pillar Threshold Diagnostic
+    if wins and losses:
+        w_oc = sum(float(x.get("oc_confidence") or 0.0) for x in wins) / len(wins)
+        l_oc = sum(float(x.get("oc_confidence") or 0.0) for x in losses) / len(losses)
+        w_sc = sum(abs(float(x.get("composite_score") or 0.0)) for x in wins) / len(wins)
+        l_sc = sum(abs(float(x.get("composite_score") or 0.0)) for x in losses) / len(losses)
+        if w_oc - l_oc >= 6.0:
+            recs.append({
+                "title": "Option-Chain Confidence Filter",
+                "metric": f"Win OC {w_oc:.0f}% vs Loss {l_oc:.0f}%",
+                "detail": f"Winners averaged {w_oc:.0f}% OC Confidence vs {l_oc:.0f}% on losers. Tightening entry gate to >= {min(85, int(round((w_oc + l_oc) / 2)))}% cuts weaker setups.",
+                "tone": "warn",
+            })
+        else:
+            recs.append({
+                "title": "Composite Score Edge",
+                "metric": f"|Score| Win {w_sc:.0f} vs Loss {l_sc:.0f}",
+                "detail": f"Winning signals carried avg |Composite| {w_sc:.1f} vs {l_sc:.1f} on losers. Prioritize |Score| >= {max(25, int(round(w_sc - 4)))} for full-size lots.",
+                "tone": "info",
+            })
+    elif wins:
+        w_oc = sum(float(x.get("oc_confidence") or 0.0) for x in wins) / len(wins)
+        w_oi = sum(abs(float(x.get("oi_score") or 0.0)) for x in wins) / len(wins)
+        recs.append({
+            "title": "Option-Chain Confluence Optimal",
+            "metric": f"{win_rate:.0f}% WR · Avg OC {w_oc:.0f}%",
+            "detail": f"Zero losing resolved signals in current sample (avg |OI Pillar| {w_oi:.0f}). Keep v4.4 OI-wall & velocity gates unchanged.",
+            "tone": "ok",
+        })
+    else:
+        recs.append({
+            "title": "Collecting Resolved Sample",
+            "metric": f"{len(entries)} Entries ({len(open_rows)} Open)",
+            "detail": "Let open signals hit T1/T2/SL or run more bars to unlock winner-vs-loser factor threshold comparisons.",
+            "tone": "info",
+        })
+
+    # 2. Excursion (MFE / MAE) Stop & Profit-Lock Calibration
+    givebacks = [x for x in losses if float(x.get("mfe_r") or 0.0) >= 0.55]
+    if givebacks:
+        recs.append({
+            "title": "Pre-T1 Profit Lock Tuning",
+            "metric": f"{len(givebacks)}/{len(losses)} Losses >= +0.55R MFE",
+            "detail": f"{len(givebacks)} losing signal(s) went +0.55R+ green before reversing. Consider lowering Pre-T1 BE lock from +0.85R to +0.65R.",
+            "tone": "warn",
+        })
+    else:
+        t2_hits = sum(1 for x in wins if x.get("outcome") == "T2_WIN")
+        recs.append({
+            "title": "MFE vs MAE Excursion Profile",
+            "metric": f"+{avg_mfe_r:.2f}R MFE / -{avg_mae_r:.2f}R MAE",
+            "detail": f"Favorable excursion outweighs drawdown ({t2_hits} full T2 runner(s) captured). Current ATR-Delta stop & +0.85R BE lock are well-calibrated.",
+            "tone": "ok",
+        })
+
+    # 3. Intraday Time Window & Regime Edge
+    if by_session:
+        best_sess = max(by_session.items(), key=lambda kv: (kv[1]["pnl_rs"], kv[1]["win_rate"]))
+        worst_sess = min(by_session.items(), key=lambda kv: (kv[1]["pnl_rs"], kv[1]["win_rate"]))
+        recs.append({
+            "title": "Best vs Weakest Session Window",
+            "metric": f"Best: {best_sess[0].replace('_', ' ')}",
+            "detail": f"Top window: {best_sess[0]} (₹{best_sess[1]['pnl_rs']:+.0f}, {best_sess[1]['win_rate']:.0f}% WR). Weakest: {worst_sess[0]} (₹{worst_sess[1]['pnl_rs']:+.0f}).",
+            "tone": "ok" if worst_sess[1]["pnl_rs"] >= 0 else "warn",
+        })
+
+    # 4. Direction & Strength Attribution (STRONG vs BUY, CE vs PE)
+    ce_st = by_side.get("CE", {"count": 0, "win_rate": 0.0, "pnl_rs": 0.0})
+    pe_st = by_side.get("PE", {"count": 0, "win_rate": 0.0, "pnl_rs": 0.0})
+    st_strong = by_strength.get("STRONG", {"count": 0, "win_rate": 0.0, "avg_r": 0.0})
+    st_mod = by_strength.get("MODERATE", {"count": 0, "win_rate": 0.0, "avg_r": 0.0})
+    recs.append({
+        "title": "CE vs PE & Conviction Tier",
+        "metric": f"CE {ce_st['win_rate']:.0f}% ({ce_st['count']}) · PE {pe_st['win_rate']:.0f}% ({pe_st['count']})",
+        "detail": f"STRONG tier: {st_strong['win_rate']:.0f}% WR ({st_strong['avg_r']:+.2f}R, n={st_strong['count']}) vs Moderate: {st_mod['win_rate']:.0f}% WR ({st_mod['avg_r']:+.2f}R, n={st_mod['count']}).",
+        "tone": "info",
+    })
+
+    return {
+        "total_signals": len(records),
+        "entry_count": len(entries),
+        "exit_count": len(exits),
+        "open_count": len(open_rows),
+        "resolved_count": len(closed),
+        "wins": len(wins),
+        "losses": len(losses),
+        "win_rate": win_rate,
+        "profit_factor": pf,
+        "avg_r": avg_r,
+        "realized_pnl_1lot_rs": realized_pnl,
+        "open_mtm_1lot_rs": open_mtm,
+        "net_pnl_1lot_rs": round(realized_pnl + open_mtm, 1),
+        "avg_mfe_r": avg_mfe_r,
+        "avg_mae_r": avg_mae_r,
+        "distinct_days": len(dates),
+        "dates": dates,
+        "by_side": by_side,
+        "by_strength": by_strength,
+        "by_session": by_session,
+        "by_regime": by_regime,
+        "recommendations": recs,
+    }
+
+
+def format_signal_journal_csv(records: List[Dict[str, Any]]) -> str:
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow([c.upper() for c in SIGNAL_JOURNAL_CSV_COLS])
+    for r in records:
+        w.writerow([r.get(c, "") for c in SIGNAL_JOURNAL_CSV_COLS])
+    return buf.getvalue()
+
+
 class LiveScannerEngine:
     """Thread-safe real-time 32-factor Nifty 50 v4.0 engine with CE/PE ITM/ATM/OTM charts, Portfolio Greeks & Paper Desk."""
 
@@ -119,6 +291,7 @@ class LiveScannerEngine:
         regime: str = "adaptive",
         expiry_iso: str = "2026-12-08",
         timeframe_min: int = 5,
+        journal_path: Optional[Path] = None,
     ) -> None:
         self.lock = threading.RLock()
         self.broker = broker
@@ -195,6 +368,16 @@ class LiveScannerEngine:
         self._pos_seq = 1
         self.latest_eval: Dict[str, Any] = {}
         self.adapter: Optional[BaseBrokerAdapter] = None
+
+        env_jp = os.environ.get("NIFTY_SIGNAL_JOURNAL_PATH", "").strip()
+        self.journal_path: Path = Path(journal_path) if journal_path is not None else (Path(env_jp) if env_jp else DEFAULT_JOURNAL_PATH)
+        self.signal_journal: List[Dict[str, Any]] = []
+        self._journal_by_id: Dict[str, Dict[str, Any]] = {}
+        self._is_seeding = False
+        self._journal_active_side: Optional[str] = None
+        self._journal_active_entry_id: str = ""
+        self._journal_dirty = False
+        self._load_signal_journal()
 
         self._subscribers: Set[queue.Queue] = set()
         self._sub_lock = threading.Lock()
@@ -585,7 +768,429 @@ class LiveScannerEngine:
             return None
         return self._chain_hist.get(self.candles[-1 - lookback_bars].timestamp)
 
-    def _evaluate_and_stamp(self, bar_idx: int) -> None:
+    # ------------------------------------------------------------------
+    # Persistent Multi-Day Signal Journal & Auto-Outcome Coach
+    # ------------------------------------------------------------------
+
+    def _load_signal_journal(self) -> None:
+        try:
+            if self.journal_path.is_file():
+                raw = json.loads(self.journal_path.read_text(encoding="utf-8"))
+                items = raw.get("signals", raw) if isinstance(raw, dict) else raw
+                if isinstance(items, list):
+                    valid = [x for x in items if isinstance(x, dict) and x.get("id")]
+                    valid.sort(key=lambda r: (str(r.get("date") or ""), str(r.get("time") or "")), reverse=True)
+                    self.signal_journal = valid[:MAX_JOURNAL_RECORDS]
+                    self._journal_by_id = {str(r["id"]): r for r in self.signal_journal}
+        except Exception:
+            self.signal_journal = []
+            self._journal_by_id = {}
+
+    def _flush_signal_journal(self, force: bool = False) -> None:
+        if not self._journal_dirty and not force:
+            return
+        try:
+            self.journal_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp_path = self.journal_path.with_suffix(".json.tmp")
+            payload = {
+                "version": "4.4",
+                "updated_at": datetime.now(IST).strftime("%Y-%m-%d %H:%M:%S IST"),
+                "count": len(self.signal_journal),
+                "signals": self.signal_journal[:MAX_JOURNAL_RECORDS],
+            }
+            tmp_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+            tmp_path.replace(self.journal_path)
+            self._journal_dirty = False
+        except Exception:
+            pass
+
+    def _upsert_journal_record(self, rec: Dict[str, Any]) -> Dict[str, Any]:
+        rec_id = str(rec["id"])
+        existing = self._journal_by_id.get(rec_id)
+        if existing is not None:
+            # Preserve trader's custom review tag, note & already-resolved CLOSED outcome across re-seeds
+            if existing.get("tag") and not rec.get("tag"):
+                rec["tag"] = existing["tag"]
+            if existing.get("note") and not rec.get("note"):
+                rec["note"] = existing["note"]
+            if existing.get("status") == "CLOSED" and rec.get("status") == "OPEN":
+                for k in ("status", "outcome", "current_ltp", "exit_ltp", "exit_time", "mfe_ltp", "mae_ltp", "mfe_r", "mae_r", "r_multiple", "pnl_1lot_rs", "bars_tracked", "t1_hit", "pre_t1_locked"):
+                    if k in existing:
+                        rec[k] = existing[k]
+            existing.update(rec)
+            self._journal_dirty = True
+            return existing
+        self.signal_journal.insert(0, rec)
+        self._journal_by_id[rec_id] = rec
+        if len(self.signal_journal) > MAX_JOURNAL_RECORDS:
+            dropped = self.signal_journal.pop()
+            self._journal_by_id.pop(str(dropped.get("id", "")), None)
+        self._journal_dirty = True
+        return rec
+
+    @staticmethod
+    def _hhmm_to_mins(hhmm: str) -> int:
+        try:
+            p = str(hhmm).split(":")
+            return int(p[0]) * 60 + int(p[1])
+        except Exception:
+            return 0
+
+    def _current_feed_tag(self) -> str:
+        if self._is_seeding:
+            return "SIM_SEED"
+        if self.broker != "sim" and self.warning is None:
+            return "LIVE_BROKER"
+        return "SIM_LIVE"
+
+    def _update_journal_outcomes(self, cur_date: str, cur_time: str, ev: Any, stamped: Optional[str], is_new_bar: bool) -> None:
+        cur_mins = self._hhmm_to_mins(cur_time)
+        feed_now = self._current_feed_tag()
+        allowed_feeds = {"SIM_SEED", "SIM_LIVE"} if feed_now.startswith("SIM") else {"LIVE_BROKER"}
+        for rec in self.signal_journal:
+            if rec.get("category") != "ENTRY" or rec.get("status") != "OPEN":
+                continue
+            if rec.get("date") != cur_date or rec.get("feed") not in allowed_feeds:
+                continue
+            r_mins = self._hhmm_to_mins(str(rec.get("time") or ""))
+            if cur_mins < r_mins or (is_new_bar and cur_mins == r_mins):
+                continue
+
+            side = str(rec.get("side") or "CE")
+            strike = int(rec.get("strike") or 0)
+            entry = float(rec.get("entry_ltp") or 0.0)
+            if entry <= 0 or strike <= 0:
+                continue
+            ltp = self._lookup_ltp(strike, side, float(rec.get("current_ltp") or entry))
+            sl_orig = float(rec.get("sl") or max(1.0, entry * 0.85))
+            t1 = float(rec.get("t1") or (entry + 25.0))
+            t2 = float(rec.get("t2") or (entry + 50.0))
+            risk = max(entry - sl_orig, 8.0)
+
+            mfe = max(float(rec.get("mfe_ltp") or entry), ltp)
+            mae = min(float(rec.get("mae_ltp") or entry), ltp)
+            rec["current_ltp"] = round(ltp, 2)
+            rec["mfe_ltp"] = round(mfe, 2)
+            rec["mae_ltp"] = round(mae, 2)
+            rec["mfe_r"] = round(max(0.0, (mfe - entry) / risk), 2)
+            rec["mae_r"] = round(max(0.0, (entry - mae) / risk), 2)
+            if is_new_bar and cur_mins > r_mins:
+                rec["bars_tracked"] = int(rec.get("bars_tracked") or 0) + 1
+                self._journal_dirty = True
+
+            if not rec.get("t1_hit") and not rec.get("pre_t1_locked") and ltp >= entry + risk * 0.85:
+                rec["pre_t1_locked"] = True
+            if not rec.get("t1_hit") and ltp >= t1:
+                rec["t1_hit"] = True
+
+            if rec.get("t1_hit"):
+                ratchet = 0.45 * risk if mfe >= entry + 2.2 * risk else 0.60 * risk
+                eff_sl = max(entry + 2.0, mfe - ratchet)
+            elif rec.get("pre_t1_locked"):
+                eff_sl = entry + 2.0
+            else:
+                eff_sl = sl_orig
+
+            close_reason: Optional[str] = None
+            exit_px = ltp
+            if ltp >= t2:
+                close_reason = "T2_WIN"
+                exit_px = t2
+            elif ltp <= eff_sl and cur_mins > r_mins:
+                exit_px = eff_sl
+                close_reason = "T1_WIN" if rec.get("t1_hit") else ("BE_LOCK" if rec.get("pre_t1_locked") else "SL_LOSS")
+            elif stamped in ("STRONG BUY", "BUY", "STRONG SELL", "SELL") and cur_mins > r_mins:
+                opp = (side == "CE" and "SELL" in stamped) or (side == "PE" and "BUY" in stamped)
+                if opp:
+                    close_reason = "T1_WIN" if rec.get("t1_hit") else ("OPP_WIN" if ltp > entry else "OPP_LOSS")
+            elif (
+                not rec.get("t1_hit")
+                and not rec.get("pre_t1_locked")
+                and cur_mins > r_mins
+                and ev.oc_flow_reversal
+                and ((side == "CE" and ev.oc_flow_recent <= -0.40) or (side == "PE" and ev.oc_flow_recent >= 0.40))
+                and ltp <= entry + risk * 0.35
+            ):
+                close_reason = "FLOW_EXIT"
+            elif not rec.get("t1_hit") and not rec.get("pre_t1_locked") and int(rec.get("bars_tracked") or 0) >= 7 and ltp < entry + risk * 0.20:
+                close_reason = "TIME_STOP"
+            elif cur_mins >= EOD_SQUARE_OFF_MINS and cur_mins > r_mins:
+                close_reason = "T1_WIN" if rec.get("t1_hit") else ("EOD_WIN" if ltp > entry else "EOD_EXIT")
+
+            pts = (0.5 * (t1 - entry) + 0.5 * (exit_px - entry)) if rec.get("t1_hit") else (exit_px - entry)
+            rec["r_multiple"] = round(pts / risk, 2)
+            rec["pnl_1lot_rs"] = round(pts * NIFTY_LOT_SIZE - JOURNAL_FRICTION_RS, 1)
+            if close_reason:
+                rec["status"] = "CLOSED"
+                rec["outcome"] = close_reason
+                rec["exit_ltp"] = round(exit_px, 2)
+                rec["exit_time"] = cur_time
+                self._journal_dirty = True
+
+    def _record_journal_signals(self, bar_idx: int, ev: Any, moneyness_now: Dict[str, Any], stamped: Optional[str], is_new_bar: bool) -> None:
+        if not self.candles or bar_idx < 0 or bar_idx >= len(self.candles):
+            return
+        bar_c = self.candles[bar_idx]
+        cur_date = bar_c.date or self._session_date
+        cur_time = bar_c.timestamp
+        spot = bar_c.close
+        feed = self._current_feed_tag()
+
+        # 1. Advance outcome tracking on open signals before recording new bar's signal
+        self._update_journal_outcomes(cur_date, cur_time, ev, stamped, is_new_bar)
+
+        bull_f = sorted([f for f in ev.factors if f.weighted_points > 0.25], key=lambda x: x.weighted_points, reverse=True)[:3]
+        bear_f = sorted([f for f in ev.factors if f.weighted_points < -0.25], key=lambda x: x.weighted_points)[:3]
+        top_bull_str = " · ".join(f"{f.name} (+{f.weighted_points:.1f})" for f in bull_f) or "None"
+        top_bear_str = " · ".join(f"{f.name} ({f.weighted_points:.1f})" for f in bear_f) or "None"
+        pillars = ev.pillar_scores or {}
+
+        def _make_base(cat: str, chart_sig: str, raw_sig: str, side: str, leg_bundle: Dict[str, Any]) -> Dict[str, Any]:
+            atm_leg = leg_bundle["atm"]
+            itm_leg = leg_bundle["itm"]
+            otm_leg = leg_bundle["otm"]
+            rec_id = f"{cur_date}|{cur_time}|{feed}|{cat}|{side}|{atm_leg['strike']}|{raw_sig}"
+            return {
+                "id": rec_id,
+                "date": cur_date,
+                "time": cur_time,
+                "saved_at": datetime.now(IST).strftime("%Y-%m-%d %H:%M:%S"),
+                "timeframe_min": self.timeframe_min,
+                "broker": self.broker,
+                "feed": feed,
+                "category": cat,
+                "signal": raw_sig,
+                "chart_signal": chart_sig,
+                "side": side,
+                "strike": atm_leg["strike"],
+                "contract": atm_leg["contract"],
+                "entry_ltp": atm_leg["ltp"],
+                "sl": atm_leg["sl"],
+                "t1": atm_leg["t1"],
+                "t2": atm_leg["t2"],
+                "delta": atm_leg["delta"],
+                "iv": atm_leg["iv"],
+                "itm_strike": itm_leg["strike"],
+                "itm_ltp": itm_leg["ltp"],
+                "otm_strike": otm_leg["strike"],
+                "otm_ltp": otm_leg["ltp"],
+                "rec_strategy": ev.trade_ticket.strategy_kind,
+                "rec_contract": ev.trade_ticket.contract,
+                "spot": spot,
+                "vwap": ev.vwap,
+                "atr": ev.atr,
+                "composite_score": ev.composite_score,
+                "tech_score": round(float(pillars.get("Technical", 0.0)), 1),
+                "oi_score": round(float(pillars.get("Open Interest", 0.0)), 1),
+                "vol_score": round(float(pillars.get("Options & Vol", 0.0)), 1),
+                "fund_score": round(float(pillars.get("Fundamental", 0.0)), 1),
+                "oc_confidence": round(float(ev.oc_confidence), 1),
+                "oc_flow_15m": round(float(ev.oc_flow_recent), 2),
+                "pcr_total": round(float(ev.pcr_total), 2),
+                "pcr_chg": round(float(ev.pcr_intraday), 2),
+                "india_vix": round(float(self.vix), 2),
+                "vrp_spread": round(float(ev.vrp_spread), 2),
+                "adx": round(float(ev.adx), 1),
+                "rsi": round(float(ev.rsi), 1),
+                "max_ce_wall": ev.max_ce_oi_strike,
+                "max_pe_wall": ev.max_pe_oi_strike,
+                "gex_flip": ev.gamma_flip_strike,
+                "market_regime": ev.market_regime,
+                "session_regime": ev.session_regime,
+                "top_bull_factors": top_bull_str if side == "CE" else top_bear_str,
+                "top_bear_factors": top_bear_str if side == "CE" else top_bull_str,
+                "tag": "",
+                "note": "",
+            }
+
+        if stamped in ("STRONG BUY", "BUY", "STRONG SELL", "SELL"):
+            is_bull = "BUY" in stamped
+            is_strong = stamped.startswith("STRONG")
+            entry_side = "CE" if is_bull else "PE"
+            opp_side = "PE" if is_bull else "CE"
+
+            if self._journal_active_side == opp_side:
+                opp_bundle = moneyness_now[opp_side.lower()]
+                exit_rec = _make_base("EXIT", f"EXIT {opp_side}", "OPPOSITE_SIGNAL", opp_side, opp_bundle)
+                exit_rec.update({
+                    "status": "LOGGED",
+                    "outcome": "EXIT_SIGNAL",
+                    "current_ltp": opp_bundle["atm"]["ltp"],
+                    "exit_ltp": opp_bundle["atm"]["ltp"],
+                    "exit_time": cur_time,
+                    "mfe_ltp": opp_bundle["atm"]["ltp"],
+                    "mae_ltp": opp_bundle["atm"]["ltp"],
+                    "mfe_r": 0.0,
+                    "mae_r": 0.0,
+                    "r_multiple": 0.0,
+                    "pnl_1lot_rs": 0.0,
+                    "bars_tracked": 0,
+                    "t1_hit": False,
+                    "pre_t1_locked": False,
+                    "linked_entry_id": self._journal_active_entry_id,
+                })
+                self._upsert_journal_record(exit_rec)
+
+            en_bundle = moneyness_now[entry_side.lower()]
+            chart_lbl = f"{'STRONG BUY' if is_strong else 'BUY'} {entry_side}"
+            en_rec = _make_base("ENTRY", chart_lbl, stamped, entry_side, en_bundle)
+            en_ltp = en_bundle["atm"]["ltp"]
+            en_rec.update({
+                "status": "OPEN",
+                "outcome": "OPEN",
+                "current_ltp": en_ltp,
+                "exit_ltp": None,
+                "exit_time": "",
+                "mfe_ltp": en_ltp,
+                "mae_ltp": en_ltp,
+                "mfe_r": 0.0,
+                "mae_r": 0.0,
+                "r_multiple": 0.0,
+                "pnl_1lot_rs": round(-JOURNAL_FRICTION_RS, 1),
+                "bars_tracked": 0,
+                "t1_hit": False,
+                "pre_t1_locked": False,
+                "linked_entry_id": "",
+            })
+            saved_en = self._upsert_journal_record(en_rec)
+            self._journal_active_side = entry_side
+            self._journal_active_entry_id = str(saved_en["id"])
+            return
+
+        if self._journal_active_side in ("CE", "PE") and bar_idx >= 18:
+            act_side = self._journal_active_side
+            flow_against = ev.oc_flow_reversal and (
+                (act_side == "CE" and ev.oc_flow_recent <= -0.40) or (act_side == "PE" and ev.oc_flow_recent >= 0.40)
+            )
+            cutoff_exit = ev.session_regime == "CLOSING_CUTOFF"
+            if flow_against or cutoff_exit:
+                act_bundle = moneyness_now[act_side.lower()]
+                reason_code = "CLOSING_CUTOFF" if cutoff_exit else "OI_FLOW_REVERSAL"
+                exit_rec = _make_base("EXIT", f"EXIT {act_side}", reason_code, act_side, act_bundle)
+                exit_rec.update({
+                    "status": "LOGGED",
+                    "outcome": "EXIT_SIGNAL",
+                    "current_ltp": act_bundle["atm"]["ltp"],
+                    "exit_ltp": act_bundle["atm"]["ltp"],
+                    "exit_time": cur_time,
+                    "mfe_ltp": act_bundle["atm"]["ltp"],
+                    "mae_ltp": act_bundle["atm"]["ltp"],
+                    "mfe_r": 0.0,
+                    "mae_r": 0.0,
+                    "r_multiple": 0.0,
+                    "pnl_1lot_rs": 0.0,
+                    "bars_tracked": 0,
+                    "t1_hit": False,
+                    "pre_t1_locked": False,
+                    "linked_entry_id": self._journal_active_entry_id,
+                })
+                self._upsert_journal_record(exit_rec)
+                self._journal_active_side = None
+                self._journal_active_entry_id = ""
+
+    def filter_signal_journal(
+        self,
+        date_filter: str = "",
+        feed_filter: str = "all",
+        type_filter: str = "all",
+        outcome_filter: str = "all",
+        limit: int = 500,
+    ) -> List[Dict[str, Any]]:
+        with self.lock:
+            out: List[Dict[str, Any]] = []
+            for r in self.signal_journal:
+                if date_filter and date_filter != "ALL" and str(r.get("date") or "") != date_filter:
+                    continue
+                if feed_filter == "live" and r.get("feed") == "SIM_SEED":
+                    continue
+                if feed_filter == "broker" and r.get("feed") != "LIVE_BROKER":
+                    continue
+                if type_filter == "entries" and r.get("category") != "ENTRY":
+                    continue
+                if type_filter == "exits" and r.get("category") != "EXIT":
+                    continue
+                if type_filter == "ce" and r.get("side") != "CE":
+                    continue
+                if type_filter == "pe" and r.get("side") != "PE":
+                    continue
+                if outcome_filter == "wins" and not (r.get("category") == "ENTRY" and r.get("status") == "CLOSED" and float(r.get("pnl_1lot_rs") or 0.0) > 0):
+                    continue
+                if outcome_filter == "losses" and not (r.get("category") == "ENTRY" and r.get("status") == "CLOSED" and float(r.get("pnl_1lot_rs") or 0.0) <= 0):
+                    continue
+                if outcome_filter == "open" and r.get("status") != "OPEN":
+                    continue
+                out.append(dict(r))
+                if len(out) >= limit:
+                    break
+            return out
+
+    def get_signal_journal_payload(
+        self,
+        date_filter: str = "",
+        feed_filter: str = "all",
+        type_filter: str = "all",
+        outcome_filter: str = "all",
+        limit: int = 300,
+    ) -> Dict[str, Any]:
+        with self.lock:
+            filtered = self.filter_signal_journal(date_filter, feed_filter, type_filter, outcome_filter, limit=MAX_JOURNAL_RECORDS)
+            all_dates = sorted({str(r.get("date") or "") for r in self.signal_journal if r.get("date")}, reverse=True)
+            analytics = compute_signal_journal_analytics(filtered)
+            analytics["all_dates"] = all_dates
+            return {
+                "total_saved": len(self.signal_journal),
+                "filtered_count": len(filtered),
+                "dates": all_dates,
+                "analytics": analytics,
+                "signals": filtered[:limit],
+            }
+
+    def mutate_signal_journal(self, body: Dict[str, Any]) -> Dict[str, Any]:
+        action = str(body.get("action") or "").lower().strip()
+        with self.lock:
+            if action == "note":
+                sig_id = str(body.get("id") or "")
+                rec = self._journal_by_id.get(sig_id)
+                if rec is None:
+                    raise ValueError(f"Signal '{sig_id}' not found in journal")
+                if "tag" in body:
+                    rec["tag"] = str(body.get("tag") or "")[:60]
+                if "note" in body:
+                    rec["note"] = str(body.get("note") or "")[:300]
+                self._journal_dirty = True
+                self._flush_signal_journal(force=True)
+                return {"status": "ok", "updated": dict(rec), **self.get_signal_journal_payload(limit=200)}
+
+            if action == "upsert":
+                incoming = body.get("signals")
+                if not isinstance(incoming, list):
+                    raise ValueError("'signals' must be a JSON list")
+                added = 0
+                for item in incoming[:MAX_JOURNAL_RECORDS]:
+                    if isinstance(item, dict) and item.get("id") and item.get("date") and item.get("time"):
+                        self._upsert_journal_record(dict(item))
+                        added += 1
+                self.signal_journal.sort(key=lambda r: (str(r.get("date") or ""), str(r.get("time") or "")), reverse=True)
+                self.signal_journal = self.signal_journal[:MAX_JOURNAL_RECORDS]
+                self._journal_by_id = {str(r["id"]): r for r in self.signal_journal}
+                self._flush_signal_journal(force=True)
+                return {"status": "ok", "upserted": added, **self.get_signal_journal_payload(limit=200)}
+
+            if action == "clear":
+                scope = str(body.get("scope") or "sim").lower()
+                if scope == "all":
+                    self.signal_journal = []
+                    self._journal_by_id = {}
+                else:
+                    self.signal_journal = [r for r in self.signal_journal if r.get("feed") == "LIVE_BROKER"]
+                    self._journal_by_id = {str(r["id"]): r for r in self.signal_journal}
+                self._journal_dirty = True
+                self._flush_signal_journal(force=True)
+                return {"status": "ok", "cleared": scope, **self.get_signal_journal_payload(limit=200)}
+
+            raise ValueError("action must be 'note', 'upsert', or 'clear'")
+
+    def _evaluate_and_stamp(self, bar_idx: int, is_new_bar: bool = True) -> None:
         spot = self.candles[-1].close
         vix_chg = ((self.vix - self.vix_prev) / self.vix_prev) * 100.0
         prev_chain = self._prev_chain_for_velocity()
@@ -682,6 +1287,7 @@ class LiveScannerEngine:
 
         self.latest_eval = ev_dict
         self._latest_moneyness = moneyness_now
+        self._record_journal_signals(bar_idx, ev, moneyness_now, stamped, is_new_bar)
         self._mark_paper_positions()
 
     def _seed_session(self) -> None:
@@ -694,6 +1300,8 @@ class LiveScannerEngine:
             self._chain_hist = {}
             self._last_signal_bar = -20
             self._last_signal_type = "NEUTRAL"
+            self._journal_active_side = None
+            self._journal_active_entry_id = ""
             self._bar_counter = 0
             self._seq_base = 0
             self._session_anchor = self.prev_close
@@ -706,28 +1314,33 @@ class LiveScannerEngine:
             price = 25885.0
             self._day_high = price
             self._day_low = price
-            for i in range(seed_bars):
-                rt = self._regime_targets("adaptive", i)
-                self._apply_regime_macro(rt)
-                o = price
-                drift = self._bounded_drift(o, rt["drift"])
-                c = round(o + drift + self._rng.uniform(-rt["vol"] * 0.45, rt["vol"] * 0.45), 2)
-                h = round(max(o, c) + self._rng.uniform(2.0, rt["vol"] * 0.55), 2)
-                l = round(min(o, c) - self._rng.uniform(2.0, rt["vol"] * 0.55), 2)
-                v = round(135_000 + self._rng.uniform(0, 145_000) * (1 + abs(rt["bias"]) * 0.6), 0)
-                bar = Candle(self._format_time(i), o, h, l, c, v, date=self._session_date)
-                self.candles.append(bar)
-                self._base_1m.extend(self._subdivide_to_1m(bar, self.timeframe_min, self._sub_rng))
-                self._day_high = max(self._day_high, h)
-                self._day_low = min(self._day_low, l)
-                price = c
-                self._bar_counter = i + 1
+            self._is_seeding = True
+            try:
+                for i in range(seed_bars):
+                    rt = self._regime_targets("adaptive", i)
+                    self._apply_regime_macro(rt)
+                    o = price
+                    drift = self._bounded_drift(o, rt["drift"])
+                    c = round(o + drift + self._rng.uniform(-rt["vol"] * 0.45, rt["vol"] * 0.45), 2)
+                    h = round(max(o, c) + self._rng.uniform(2.0, rt["vol"] * 0.55), 2)
+                    l = round(min(o, c) - self._rng.uniform(2.0, rt["vol"] * 0.55), 2)
+                    v = round(135_000 + self._rng.uniform(0, 145_000) * (1 + abs(rt["bias"]) * 0.6), 0)
+                    bar = Candle(self._format_time(i), o, h, l, c, v, date=self._session_date)
+                    self.candles.append(bar)
+                    self._base_1m.extend(self._subdivide_to_1m(bar, self.timeframe_min, self._sub_rng))
+                    self._day_high = max(self._day_high, h)
+                    self._day_low = min(self._day_low, l)
+                    price = c
+                    self._bar_counter = i + 1
 
-                self.option_chain = self._build_chain(c, rt["bias"], rt["chop"])
-                atm_r = self.option_chain[6]
-                straddle = atm_r.ce_ltp + atm_r.pe_ltp
-                self._straddle_vwap = straddle if i == 0 else (self._straddle_vwap * 0.96 + straddle * 0.04)
-                self._evaluate_and_stamp(i)
+                    self.option_chain = self._build_chain(c, rt["bias"], rt["chop"])
+                    atm_r = self.option_chain[6]
+                    straddle = atm_r.ce_ltp + atm_r.pe_ltp
+                    self._straddle_vwap = straddle if i == 0 else (self._straddle_vwap * 0.96 + straddle * 0.04)
+                    self._evaluate_and_stamp(i, is_new_bar=True)
+            finally:
+                self._is_seeding = False
+                self._flush_signal_journal()
 
     # ------------------------------------------------------------------
     # Real-Time Tick Advancement & Broker Ingestion
@@ -740,6 +1353,7 @@ class LiveScannerEngine:
                 try:
                     live_snap = self.adapter.fetch_market_snapshot(self._current_fundamentals())
                     self._ingest_live_snapshot(live_snap)
+                    self._flush_signal_journal()
                     payload = self.get_payload()
                     self._broadcast(payload)
                     return payload
@@ -751,6 +1365,7 @@ class LiveScannerEngine:
                     live_snap = parse_nse_public_snapshot(raw, self.expiry_iso)
                     if live_snap:
                         self._ingest_live_snapshot(live_snap)
+                        self._flush_signal_journal()
                         payload = self.get_payload()
                         self._broadcast(payload)
                         return payload
@@ -788,7 +1403,7 @@ class LiveScannerEngine:
                 self.option_chain = self._build_chain(c, rt["bias"], rt["chop"])
                 atm_r = self.option_chain[6]
                 self._straddle_vwap = self._straddle_vwap * 0.96 + (atm_r.ce_ltp + atm_r.pe_ltp) * 0.04
-                self._evaluate_and_stamp(len(self.candles) - 1)
+                self._evaluate_and_stamp(len(self.candles) - 1, is_new_bar=True)
             else:
                 self._tick_in_bar += 1
                 cur = self.candles[-1]
@@ -808,8 +1423,9 @@ class LiveScannerEngine:
                     b1.low = round(min(b1.low, cur.close), 2)
                     b1.volume = round(b1.volume + vol_add, 0)
                 self.option_chain = self._build_chain(cur.close, rt["bias"], rt["chop"])
-                self._evaluate_and_stamp(len(self.candles) - 1)
+                self._evaluate_and_stamp(len(self.candles) - 1, is_new_bar=False)
 
+            self._flush_signal_journal()
             payload = self.get_payload()
         self._broadcast(payload)
         return payload
@@ -847,6 +1463,7 @@ class LiveScannerEngine:
                 self._base_1m.extend(self._subdivide_to_1m(c, self.timeframe_min, self._sub_rng))
             self._base_1m = self._base_1m[-900:]
         # Keep bar_meta (signals/score history) aligned when the broker's rolling window slides forward
+        prev_last_key = f"{self.candles[-1].date}|{self.candles[-1].timestamp}" if self.candles else ""
         dropped = 0
         if self.candles and new_candles:
             prev_first_ts = self.candles[0].timestamp
@@ -864,6 +1481,7 @@ class LiveScannerEngine:
             for s in self.signals_log:
                 s["bar_idx"] -= dropped
         self.candles = new_candles
+        new_last_key = f"{self.candles[-1].date}|{self.candles[-1].timestamp}" if self.candles else ""
         self.option_chain = snap.option_chain
         self.prev_close = snap.prev_close
         self._session_anchor = snap.prev_close
@@ -877,7 +1495,7 @@ class LiveScannerEngine:
             self.bar_meta.append({"vwap": snap.spot, "supertrend": snap.spot, "supertrend_dir": 1, "score": 0.0, "rsi": 50.0, "adx": 20.0, "net_oi_l": 0.0, "signal": None, "option_prices": None})
         if len(self.bar_meta) > len(self.candles):
             self.bar_meta = self.bar_meta[-len(self.candles):]
-        self._evaluate_and_stamp(len(self.candles) - 1)
+        self._evaluate_and_stamp(len(self.candles) - 1, is_new_bar=(new_last_key != prev_last_key))
 
     # ------------------------------------------------------------------
     # Paper Trading Desk (ITM / ATM / OTM CE & PE, 65 Qty / Lot)
@@ -1346,6 +1964,7 @@ class LiveScannerEngine:
                 "constituents": [asdict(c) for c in self.constituents],
                 "macro": dict(self.macro),
                 "signals_log": list(self.signals_log[:18]),
+                "signal_journal": self.get_signal_journal_payload(limit=200),
                 "paper_book": {
                     "open_pnl": round(open_pnl, 2),
                     "realized_pnl": round(realized_pnl, 2),
@@ -1385,6 +2004,18 @@ class LiveScannerEngine:
                     w.writerow(["OPTION_SIGNAL", leg["contract"], f"{side.upper()} {mon.upper()}", leg["signal"], leg["strike"], leg["ltp"], f"SL {leg['sl']} / T2 {leg['t2']}", f"Delta {leg['delta']}", f"IV {leg['iv']}%"])
             for p in self.positions:
                 w.writerow(["PAPER_TRADE", p.id, p.contract, p.status, p.qty, p.entry_ltp, p.exit_ltp or p.current_ltp, p.pnl, f"{p.signal} {p.moneyness} ({p.opened_at})"])
+            for r in self.signal_journal[:500]:
+                w.writerow([
+                    "SAVED_SIGNAL",
+                    r.get("contract", ""),
+                    f"{r.get('date', '')} {r.get('time', '')} {r.get('chart_signal', '')}",
+                    r.get("outcome", ""),
+                    r.get("strike", ""),
+                    r.get("entry_ltp", ""),
+                    r.get("exit_ltp") if r.get("exit_ltp") is not None else r.get("current_ltp", ""),
+                    r.get("pnl_1lot_rs", 0.0),
+                    f"Score {r.get('composite_score', 0)} | OC {r.get('oc_confidence', 0)}% | MFE +{r.get('mfe_r', 0)}R / MAE -{r.get('mae_r', 0)}R | {r.get('tag', '')} {r.get('note', '')}".strip(),
+                ])
             return buf.getvalue()
 
     def subscribe(self) -> queue.Queue:
@@ -1489,6 +2120,36 @@ class FullStackHandler(BaseHTTPRequestHandler):
             self._send_json(self.engine.get_payload())
             return
 
+        if path == "/api/signals":
+            qs = parse_qs(parsed_url.query)
+            date_f = qs.get("date", [""])[0]
+            feed_f = qs.get("feed", ["all"])[0]
+            type_f = qs.get("type", ["all"])[0]
+            out_f = qs.get("outcome", ["all"])[0]
+            try:
+                lim = max(1, min(MAX_JOURNAL_RECORDS, int(qs.get("limit", ["500"])[0])))
+            except ValueError:
+                self._send_json({"error": "limit must be an integer"}, status=400)
+                return
+            self._send_json(self.engine.get_signal_journal_payload(date_f, feed_f, type_f, out_f, limit=lim))
+            return
+
+        if path == "/api/signals/csv":
+            qs = parse_qs(parsed_url.query)
+            date_f = qs.get("date", [""])[0]
+            feed_f = qs.get("feed", ["all"])[0]
+            type_f = qs.get("type", ["all"])[0]
+            out_f = qs.get("outcome", ["all"])[0]
+            rows = self.engine.filter_signal_journal(date_f, feed_f, type_f, out_f, limit=MAX_JOURNAL_RECORDS)
+            csv_txt = format_signal_journal_csv(rows)
+            fname = f"nifty50_signal_journal_{date_f or 'all'}.csv"
+            self._send_bytes(
+                csv_txt.encode("utf-8"),
+                "text/csv; charset=utf-8",
+                extra_headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+            )
+            return
+
         if path == "/api/backtest":
             qs = parse_qs(parsed_url.query)
             try:
@@ -1567,6 +2228,16 @@ class FullStackHandler(BaseHTTPRequestHandler):
                 self._send_json(payload)
             except Exception as exc:
                 self._send_json({"error": str(exc)}, status=400)
+            return
+
+        if path == "/api/signals":
+            try:
+                res = self.engine.mutate_signal_journal(body)
+                self._send_json(res)
+            except (ValueError, KeyError, TypeError) as exc:
+                self._send_json({"error": str(exc)}, status=400)
+            except Exception as exc:  # pragma: no cover - defensive
+                self._send_json({"error": f"Internal error: {exc}"}, status=500)
             return
 
         if path == "/api/oauth/exchange":

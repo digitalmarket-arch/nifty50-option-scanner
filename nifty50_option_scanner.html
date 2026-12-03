@@ -106,6 +106,7 @@
         <div class="flex flex-wrap items-center gap-1.5">
           <button id="btnBrokerCfg" class="px-2.5 py-1 rounded-lg text-xs font-semibold bg-[var(--secondary)] text-[var(--secondary-foreground)] border border-[var(--border)] cursor-pointer hover:border-[var(--primary)]" title="Configure Upstox, Fyers, Zerodha, DhanHQ, or NSE Live Feed">Broker: SIM (API)</button>
           <button id="btnAtmAlerts" type="button" class="atm-alert-btn px-2.5 py-1 rounded-lg text-xs font-semibold bg-[var(--secondary)] text-[var(--secondary-foreground)] border border-[var(--border)] cursor-pointer hover:border-[var(--primary)]" title="Configure Desktop Notifications for every ATM CE &amp; PE chart signal">🔔 ATM Alerts: ON</button>
+          <button id="btnOpenJournal" type="button" class="px-2.5 py-1 rounded-lg text-xs font-semibold bg-[var(--secondary)] text-[var(--secondary-foreground)] border border-[var(--border)] cursor-pointer hover:border-[var(--primary)]" title="Open Persistent Daily Signal Journal &amp; Strategy Improvement Coach">📒 Journal (<span id="hdrJournalCount">0</span>)</button>
           <button id="btnPlayPause" class="px-2.5 py-1 rounded-lg text-xs font-semibold bg-[var(--primary)] text-[var(--primary-foreground)] cursor-pointer border-0">Pause Live</button>
           <button id="btnStepBar" class="px-2.5 py-1 rounded-lg text-xs font-semibold bg-[var(--secondary)] text-[var(--secondary-foreground)] border border-[var(--border)] cursor-pointer">+1 Bar</button>
           <select id="selSpeed" class="px-2 py-1 rounded-lg text-xs bg-[var(--background)] text-[var(--foreground)] border border-[var(--border)]" title="Live tick cadence (Clock 1s = real-time IST wall-clock bars)">
@@ -388,9 +389,15 @@
 
         <!-- RECENT CHART SIGNALS TAPE -->
         <section data-panel="tape" data-panel-group="rail" data-panel-label="Signal tape" class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-3 space-y-2">
-          <div class="flex items-center justify-between">
-            <div class="text-xs uppercase tracking-wider text-[var(--muted-foreground)] font-semibold">Recent Chart Signals</div>
-            <span id="sigTapeCount" class="mono text-xs text-[var(--muted-foreground)]">0 signals</span>
+          <div class="flex items-center justify-between gap-1.5">
+            <div class="flex items-center gap-1.5 min-w-0">
+              <div class="text-xs uppercase tracking-wider text-[var(--muted-foreground)] font-semibold truncate">Recent Chart Signals</div>
+              <span class="px-1.5 py-0.5 rounded text-[10px] font-bold bg-[var(--success)]/15 text-[var(--success)] whitespace-nowrap" title="Every Entry &amp; ATM Exit signal is automatically saved to your persistent Signal Journal">● Auto-Saved</span>
+            </div>
+            <div class="flex items-center gap-1.5 shrink-0">
+              <span id="sigTapeCount" class="mono text-xs text-[var(--muted-foreground)]">0 signals</span>
+              <button id="btnTapeOpenJournal" type="button" class="px-1.5 py-0.5 rounded text-[11px] font-semibold bg-[var(--secondary)] text-[var(--primary)] border border-[var(--border)] cursor-pointer hover:border-[var(--primary)]">Journal →</button>
+            </div>
           </div>
           <div id="signalTape" class="space-y-1.5 max-h-[185px] overflow-y-auto scroll-thin mono text-xs"></div>
         </section>
@@ -402,6 +409,7 @@
       <div class="flex items-center justify-between gap-2 border-b border-[var(--border)] pb-2 overflow-x-auto scroll-thin">
         <div class="flex items-center gap-1.5 whitespace-nowrap">
           <button data-tab="factors" class="tab-btn px-3 py-1 rounded-lg text-xs font-semibold bg-[var(--primary)] text-[var(--primary-foreground)] border-0 cursor-pointer">32-Factor Matrix</button>
+          <button data-tab="journal" class="tab-btn px-3 py-1 rounded-lg text-xs font-semibold bg-[var(--secondary)] border border-[var(--border)] cursor-pointer">📒 Signal Journal &amp; Daily Coach (<span id="journalCountTab">0</span>)</button>
           <button data-tab="chain" class="tab-btn px-3 py-1 rounded-lg text-xs font-semibold bg-[var(--secondary)] border border-[var(--border)] cursor-pointer">Option Chain &amp; OI Walls</button>
           <button data-tab="macro" class="tab-btn px-3 py-1 rounded-lg text-xs font-semibold bg-[var(--secondary)] border border-[var(--border)] cursor-pointer">Heavyweights &amp; Macro</button>
           <button data-tab="paper" class="tab-btn px-3 py-1 rounded-lg text-xs font-semibold bg-[var(--secondary)] border border-[var(--border)] cursor-pointer">Paper Desk &amp; Greeks (<span id="paperCountTab">0</span>)</button>
@@ -575,6 +583,91 @@
               </tr>
             </thead>
             <tbody id="btTableBody" class="divide-y divide-[var(--border)]"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- TAB 7: PERSISTENT DAILY SIGNAL JOURNAL & STRATEGY IMPROVEMENT COACH -->
+      <div id="pane-journal" class="hidden space-y-3">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <strong class="text-xs sm:text-sm">Persistent Daily Signal Journal &amp; Quantitative Strategy Coach</strong>
+            <div class="text-xs text-[var(--muted-foreground)]">Auto-saves every Spot &amp; ATM/ITM/OTM CE/PE Entry + Exit signal across days, tracks post-signal MFE/MAE &amp; R-multiples, and surfaces daily tuning insights</div>
+          </div>
+          <div class="flex flex-wrap items-center gap-1.5">
+            <button id="btnJournalCsv" type="button" class="px-2.5 py-1 rounded-lg text-xs font-semibold bg-[var(--primary)] text-[var(--primary-foreground)] border-0 cursor-pointer" title="Download all matching saved signals as a 32-column CSV for Excel / Python / AI analysis">⬇ Signal Journal CSV</button>
+            <button id="btnJournalJson" type="button" class="px-2.5 py-1 rounded-lg text-xs font-semibold bg-[var(--secondary)] text-[var(--secondary-foreground)] border border-[var(--border)] cursor-pointer hover:border-[var(--primary)]" title="Download full JSON backup of your multi-day Signal Journal">⬇ Backup JSON</button>
+            <button id="btnJournalImport" type="button" class="px-2.5 py-1 rounded-lg text-xs font-semibold bg-[var(--secondary)] text-[var(--secondary-foreground)] border border-[var(--border)] cursor-pointer hover:border-[var(--primary)]" title="Import or merge a previously exported Signal Journal JSON file">⬆ Import JSON</button>
+            <input id="inJournalFile" type="file" accept=".json,application/json" class="hidden" />
+            <button id="btnJournalClearSim" type="button" class="px-2.5 py-1 rounded-lg text-xs font-semibold bg-[var(--secondary)] text-[var(--muted-foreground)] border border-[var(--border)] cursor-pointer hover:text-[var(--error)]" title="Remove simulated (SIM) entries while preserving real broker signals (Shift+Click to clear all)">🗑 Clear SIM</button>
+          </div>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-2 p-2 rounded-lg border border-[var(--border)] bg-[var(--background)] text-xs">
+          <label class="flex items-center gap-1.5 text-[var(--muted-foreground)]">
+            <span>Date</span>
+            <select id="selJournalDate" class="px-2 py-1 rounded bg-[var(--card)] text-[var(--foreground)] border border-[var(--border)]">
+              <option value="ALL">All Saved Dates</option>
+            </select>
+          </label>
+          <label class="flex items-center gap-1.5 text-[var(--muted-foreground)]">
+            <span>Feed</span>
+            <select id="selJournalFeed" class="px-2 py-1 rounded bg-[var(--card)] text-[var(--foreground)] border border-[var(--border)]">
+              <option value="all">All Feeds (Live + Seed)</option>
+              <option value="live">Live Stream Only</option>
+              <option value="broker">Real Broker Feed Only</option>
+            </select>
+          </label>
+          <label class="flex items-center gap-1.5 text-[var(--muted-foreground)]">
+            <span>Type</span>
+            <select id="selJournalType" class="px-2 py-1 rounded bg-[var(--card)] text-[var(--foreground)] border border-[var(--border)]">
+              <option value="all">All Signals (Entries + Exits)</option>
+              <option value="entries">Entries Only (CE &amp; PE)</option>
+              <option value="ce">CE Signals Only</option>
+              <option value="pe">PE Signals Only</option>
+              <option value="exits">ATM Exits Only</option>
+            </select>
+          </label>
+          <label class="flex items-center gap-1.5 text-[var(--muted-foreground)]">
+            <span>Outcome</span>
+            <select id="selJournalOutcome" class="px-2 py-1 rounded bg-[var(--card)] text-[var(--foreground)] border border-[var(--border)]">
+              <option value="all">All Outcomes</option>
+              <option value="wins">Winners Only (&gt; ₹0)</option>
+              <option value="losses">Losers Only (&le; ₹0)</option>
+              <option value="open">Open / Tracking</option>
+            </select>
+          </label>
+          <span id="journalStorageBadge" class="ml-auto mono text-[11px] text-[var(--success)]">● Saved in Browser Storage</span>
+        </div>
+
+        <div id="journalKpiStrip" class="grid grid-cols-2 sm:grid-cols-5 gap-2 mono text-xs"></div>
+
+        <div class="space-y-1.5">
+          <div class="flex items-center justify-between text-xs">
+            <strong class="uppercase tracking-wider text-[var(--muted-foreground)]">Daily Strategy Coach — Automated Tuning Diagnostics</strong>
+            <span id="journalAttributionSummary" class="mono text-[11px] text-[var(--muted-foreground)]"></span>
+          </div>
+          <div id="journalCoachGrid" class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-2 text-xs"></div>
+        </div>
+
+        <div id="journalRegimeStrip" class="flex flex-wrap items-center gap-1.5 mono text-[11px]"></div>
+
+        <div class="overflow-x-auto scroll-thin max-h-[420px] overflow-y-auto rounded-lg border border-[var(--border)]">
+          <table class="w-full text-left border-collapse text-xs mono">
+            <thead class="sticky top-0 bg-[var(--card)] z-10">
+              <tr class="border-b border-[var(--border)] text-[var(--muted-foreground)]">
+                <th class="py-1.5 px-2">Date / IST</th>
+                <th class="py-1.5 px-2">Chart Signal</th>
+                <th class="py-1.5 px-2">ATM Contract &amp; ITM/OTM</th>
+                <th class="py-1.5 px-2">Entry · SL / T1 / T2</th>
+                <th class="py-1.5 px-2">LTP / Exit</th>
+                <th class="py-1.5 px-2">MFE / MAE</th>
+                <th class="py-1.5 px-2">Outcome &amp; 1L P&amp;L</th>
+                <th class="py-1.5 px-2">Pillars · OC · Top Factors</th>
+                <th class="py-1.5 px-2">Review Tag &amp; Daily Note</th>
+              </tr>
+            </thead>
+            <tbody id="journalTableBody" class="divide-y divide-[var(--border)]"></tbody>
           </table>
         </div>
       </div>
@@ -2486,6 +2579,486 @@
     }, true);
   }
 
+  // =========================================================================
+  // PERSISTENT MULTI-DAY SIGNAL JOURNAL & DAILY STRATEGY IMPROVEMENT COACH
+  // =========================================================================
+  const SIGNAL_JOURNAL_KEY = 'nifty_signal_journal_v1';
+  const MAX_JOURNAL_ITEMS = 1500;
+  const JOURNAL_FRICTION_RS = 95.0;
+  const SIGNAL_JOURNAL_CSV_COLS = [
+    'id', 'date', 'time', 'feed', 'broker', 'timeframe_min', 'category', 'chart_signal', 'signal',
+    'side', 'strike', 'contract', 'entry_ltp', 'sl', 't1', 't2', 'current_ltp', 'exit_ltp', 'exit_time',
+    'status', 'outcome', 'mfe_ltp', 'mae_ltp', 'mfe_r', 'mae_r', 'r_multiple', 'pnl_1lot_rs',
+    'spot', 'composite_score', 'tech_score', 'oi_score', 'vol_score', 'fund_score',
+    'oc_confidence', 'oc_flow_15m', 'pcr_total', 'pcr_chg', 'india_vix', 'vrp_spread', 'adx', 'rsi',
+    'market_regime', 'session_regime', 'itm_strike', 'itm_ltp', 'otm_strike', 'otm_ltp',
+    'rec_strategy', 'top_bull_factors', 'top_bear_factors', 'tag', 'note',
+  ];
+  const JOURNAL_REVIEW_TAGS = [
+    '', 'A+ Setup', 'Clean OI Breakout', 'Short-Covering Squeeze',
+    'Choppy IV Crush', 'OI Wall Headwind', 'Late Entry', 'Early Exit',
+  ];
+  const signalJournal = {
+    records: [],
+    byId: new Map(),
+    seeding: false,
+    activeSide: null,
+    activeEntryId: '',
+    dirty: false,
+    filterDate: 'ALL',
+    filterFeed: 'all',
+    filterType: 'all',
+    filterOutcome: 'all',
+  };
+
+  function loadSignalJournal() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(SIGNAL_JOURNAL_KEY) || 'null');
+      const arr = Array.isArray(raw) ? raw : (raw && Array.isArray(raw.signals) ? raw.signals : []);
+      const valid = arr.filter(x => x && typeof x === 'object' && x.id && x.date && x.time);
+      valid.sort((a, b) => `${b.date}|${b.time}`.localeCompare(`${a.date}|${a.time}`));
+      signalJournal.records = valid.slice(0, MAX_JOURNAL_ITEMS);
+      signalJournal.byId = new Map(signalJournal.records.map(r => [String(r.id), r]));
+    } catch (_) {
+      signalJournal.records = [];
+      signalJournal.byId = new Map();
+    }
+  }
+  loadSignalJournal();
+
+  function saveSignalJournal(force = false) {
+    if (!signalJournal.dirty && !force) return;
+    try {
+      localStorage.setItem(SIGNAL_JOURNAL_KEY, JSON.stringify({
+        version: '4.4',
+        updated_at: `${istTodayIso(0)} ${istNowTimeStr()}`,
+        signals: signalJournal.records.slice(0, MAX_JOURNAL_ITEMS),
+      }));
+      signalJournal.dirty = false;
+    } catch (_) { /* storage quota fallback */ }
+  }
+
+  function upsertJournalRecord(rec) {
+    if (!rec || !rec.id) return null;
+    const id = String(rec.id);
+    const existing = signalJournal.byId.get(id);
+    if (existing) {
+      if (existing.tag && !rec.tag) rec.tag = existing.tag;
+      if (existing.note && !rec.note) rec.note = existing.note;
+      if (existing.status === 'CLOSED' && rec.status === 'OPEN') {
+        for (const k of ['status', 'outcome', 'current_ltp', 'exit_ltp', 'exit_time', 'mfe_ltp', 'mae_ltp', 'mfe_r', 'mae_r', 'r_multiple', 'pnl_1lot_rs', 'bars_tracked', 't1_hit', 'pre_t1_locked']) {
+          if (k in existing) rec[k] = existing[k];
+        }
+      }
+      Object.assign(existing, rec);
+      signalJournal.dirty = true;
+      return existing;
+    }
+    signalJournal.records.unshift(rec);
+    signalJournal.byId.set(id, rec);
+    if (signalJournal.records.length > MAX_JOURNAL_ITEMS) {
+      const dropped = signalJournal.records.pop();
+      if (dropped) signalJournal.byId.delete(String(dropped.id));
+    }
+    signalJournal.dirty = true;
+    return rec;
+  }
+
+  function mergeIncomingJournalSignals(items) {
+    if (!Array.isArray(items) || !items.length) return 0;
+    let count = 0;
+    for (const it of items) {
+      if (it && typeof it === 'object' && it.id && it.date && it.time) {
+        upsertJournalRecord({ ...it });
+        count++;
+      }
+    }
+    signalJournal.records.sort((a, b) => `${b.date}|${b.time}`.localeCompare(`${a.date}|${a.time}`));
+    if (signalJournal.records.length > MAX_JOURNAL_ITEMS) {
+      signalJournal.records = signalJournal.records.slice(0, MAX_JOURNAL_ITEMS);
+      signalJournal.byId = new Map(signalJournal.records.map(r => [String(r.id), r]));
+    }
+    saveSignalJournal(true);
+    return count;
+  }
+
+  function currentJournalFeed() {
+    if (signalJournal.seeding) return 'SIM_SEED';
+    try {
+      if (typeof brokerState !== 'undefined' && brokerState.activeBroker !== 'sim' && brokerState.status === 'live') return 'LIVE_BROKER';
+    } catch (_) {}
+    return 'SIM_LIVE';
+  }
+  function currentJournalBroker() {
+    try {
+      if (typeof brokerState !== 'undefined' && brokerState.activeBroker) return brokerState.activeBroker;
+    } catch (_) {}
+    return 'sim';
+  }
+
+  function updateJournalOutcomesJs(curDate, curTime, ev, stampedSig, isNewBar) {
+    const curMins = hhmmToMins(curTime);
+    const feedNow = currentJournalFeed();
+    const isSimFeed = feedNow.startsWith('SIM');
+    for (const rec of signalJournal.records) {
+      if (rec.category !== 'ENTRY' || rec.status !== 'OPEN') continue;
+      if (rec.date !== curDate) continue;
+      if (isSimFeed ? !String(rec.feed || '').startsWith('SIM') : rec.feed !== 'LIVE_BROKER') continue;
+      const rMins = hhmmToMins(rec.time);
+      if (curMins < rMins || (isNewBar && curMins === rMins)) continue;
+
+      const entry = Number(rec.entry_ltp || 0);
+      const strike = Number(rec.strike || 0);
+      if (entry <= 0 || strike <= 0) continue;
+      const ltp = lookupLtp(strike, rec.side || 'CE', Number(rec.current_ltp || entry));
+      const slOrig = Number(rec.sl || Math.max(1, entry * 0.85));
+      const t1 = Number(rec.t1 || entry + 25);
+      const t2 = Number(rec.t2 || entry + 50);
+      const risk = Math.max(entry - slOrig, 8);
+
+      const mfe = Math.max(Number(rec.mfe_ltp || entry), ltp);
+      const mae = Math.min(Number(rec.mae_ltp || entry), ltp);
+      rec.current_ltp = Number(ltp.toFixed(2));
+      rec.mfe_ltp = Number(mfe.toFixed(2));
+      rec.mae_ltp = Number(mae.toFixed(2));
+      rec.mfe_r = Number(Math.max(0, (mfe - entry) / risk).toFixed(2));
+      rec.mae_r = Number(Math.max(0, (entry - mae) / risk).toFixed(2));
+      if (isNewBar && curMins > rMins) {
+        rec.bars_tracked = Number(rec.bars_tracked || 0) + 1;
+        signalJournal.dirty = true;
+      }
+      if (!rec.t1_hit && !rec.pre_t1_locked && ltp >= entry + risk * 0.85) rec.pre_t1_locked = true;
+      if (!rec.t1_hit && ltp >= t1) rec.t1_hit = true;
+
+      let effSl = slOrig;
+      if (rec.t1_hit) {
+        const ratchet = mfe >= entry + 2.2 * risk ? 0.45 * risk : 0.60 * risk;
+        effSl = Math.max(entry + 2.0, mfe - ratchet);
+      } else if (rec.pre_t1_locked) {
+        effSl = entry + 2.0;
+      }
+
+      let closeReason = null, exitPx = ltp;
+      if (ltp >= t2) {
+        closeReason = 'T2_WIN'; exitPx = t2;
+      } else if (ltp <= effSl && curMins > rMins) {
+        exitPx = effSl;
+        closeReason = rec.t1_hit ? 'T1_WIN' : (rec.pre_t1_locked ? 'BE_LOCK' : 'SL_LOSS');
+      } else if (stampedSig && (stampedSig.includes('BUY') || stampedSig.includes('SELL')) && curMins > rMins) {
+        const opp = (rec.side === 'CE' && stampedSig.includes('SELL')) || (rec.side === 'PE' && stampedSig.includes('BUY'));
+        if (opp) closeReason = rec.t1_hit ? 'T1_WIN' : (ltp > entry ? 'OPP_WIN' : 'OPP_LOSS');
+      } else if (!rec.t1_hit && !rec.pre_t1_locked && curMins > rMins && ev.oc_flow_reversal && ((rec.side === 'CE' && ev.oc_flow_recent <= -0.40) || (rec.side === 'PE' && ev.oc_flow_recent >= 0.40)) && ltp <= entry + risk * 0.35) {
+        closeReason = 'FLOW_EXIT';
+      } else if (!rec.t1_hit && !rec.pre_t1_locked && Number(rec.bars_tracked || 0) >= 7 && ltp < entry + risk * 0.20) {
+        closeReason = 'TIME_STOP';
+      } else if (curMins >= EOD_SQUARE_OFF_MINS && curMins > rMins) {
+        closeReason = rec.t1_hit ? 'T1_WIN' : (ltp > entry ? 'EOD_WIN' : 'EOD_EXIT');
+      }
+
+      const pts = rec.t1_hit ? (0.5 * (t1 - entry) + 0.5 * (exitPx - entry)) : (exitPx - entry);
+      rec.r_multiple = Number((pts / risk).toFixed(2));
+      rec.pnl_1lot_rs = Number((pts * LOT_SIZE - JOURNAL_FRICTION_RS).toFixed(1));
+      if (closeReason) {
+        rec.status = 'CLOSED';
+        rec.outcome = closeReason;
+        rec.exit_ltp = Number(exitPx.toFixed(2));
+        rec.exit_time = curTime;
+        signalJournal.dirty = true;
+      }
+    }
+  }
+
+  function recordAndTrackJournal(barCandle, ev, mb, stampedSig, isNewBar, barIdx) {
+    if (!barCandle || !ev || !mb || !mb.ce || !mb.pe) return;
+    const curDate = barCandle.date || state.sessionDate || istTodayIso(0);
+    const curTime = barCandle.timestamp || '';
+    const feed = currentJournalFeed();
+    const broker = currentJournalBroker();
+
+    updateJournalOutcomesJs(curDate, curTime, ev, stampedSig, isNewBar);
+
+    const bullF = [...(ev.factors || [])].filter(f => f.weighted_points > 0.25).sort((a, b) => b.weighted_points - a.weighted_points).slice(0, 3);
+    const bearF = [...(ev.factors || [])].filter(f => f.weighted_points < -0.25).sort((a, b) => a.weighted_points - b.weighted_points).slice(0, 3);
+    const topBullStr = bullF.map(f => `${f.name} (+${f.weighted_points.toFixed(1)})`).join(' · ') || 'None';
+    const topBearStr = bearF.map(f => `${f.name} (${f.weighted_points.toFixed(1)})`).join(' · ') || 'None';
+    const ps = ev.pillar_scores || {};
+
+    const makeBase = (cat, chartSig, rawSig, side, legBundle) => {
+      const atmL = legBundle.atm, itmL = legBundle.itm, otmL = legBundle.otm;
+      return {
+        id: `${curDate}|${curTime}|${feed}|${cat}|${side}|${atmL.strike}|${rawSig}`,
+        date: curDate,
+        time: curTime,
+        saved_at: `${istTodayIso(0)} ${istNowTimeStr()}`,
+        timeframe_min: state.timeframeMin,
+        broker,
+        feed,
+        category: cat,
+        signal: rawSig,
+        chart_signal: chartSig,
+        side,
+        strike: atmL.strike,
+        contract: atmL.contract,
+        entry_ltp: Number(atmL.ltp.toFixed(2)),
+        sl: Number(atmL.sl.toFixed(2)),
+        t1: Number(atmL.t1.toFixed(2)),
+        t2: Number(atmL.t2.toFixed(2)),
+        delta: Number(atmL.delta.toFixed(2)),
+        iv: Number(atmL.iv.toFixed(1)),
+        itm_strike: itmL.strike,
+        itm_ltp: Number(itmL.ltp.toFixed(2)),
+        otm_strike: otmL.strike,
+        otm_ltp: Number(otmL.ltp.toFixed(2)),
+        rec_strategy: ev.trade_ticket?.strategy_kind || 'NAKED_LONG',
+        rec_contract: ev.trade_ticket?.contract || atmL.contract,
+        spot: Number(barCandle.close.toFixed(2)),
+        vwap: Number(ev.vwap.toFixed(2)),
+        atr: Number(ev.atr.toFixed(2)),
+        composite_score: Number(ev.composite_score.toFixed(1)),
+        tech_score: Number((ps['Technical'] || 0).toFixed(1)),
+        oi_score: Number((ps['Open Interest'] || 0).toFixed(1)),
+        vol_score: Number((ps['Options & Vol'] || 0).toFixed(1)),
+        fund_score: Number((ps['Fundamental'] || 0).toFixed(1)),
+        oc_confidence: Number((ev.oc_confidence || 0).toFixed(1)),
+        oc_flow_15m: Number((ev.oc_flow_recent || 0).toFixed(2)),
+        pcr_total: Number((ev.pcr_total || 1).toFixed(2)),
+        pcr_chg: Number((ev.pcr_intraday || 1).toFixed(2)),
+        india_vix: Number((state.vix || 15).toFixed(2)),
+        vrp_spread: Number((ev.vrp_spread || 0).toFixed(2)),
+        adx: Number((ev.adx || 20).toFixed(1)),
+        rsi: Number((ev.rsi || 50).toFixed(1)),
+        max_ce_wall: ev.max_ce_oi_strike,
+        max_pe_wall: ev.max_pe_oi_strike,
+        gex_flip: ev.gamma_flip_strike,
+        market_regime: ev.market_regime || 'BALANCED',
+        session_regime: ev.session_regime || 'MORNING_TREND_PRIME',
+        top_bull_factors: side === 'CE' ? topBullStr : topBearStr,
+        top_bear_factors: side === 'CE' ? topBearStr : topBullStr,
+        tag: '',
+        note: '',
+      };
+    };
+
+    if (stampedSig === 'STRONG BUY' || stampedSig === 'BUY' || stampedSig === 'STRONG SELL' || stampedSig === 'SELL') {
+      const isBull = stampedSig.includes('BUY');
+      const isStrong = stampedSig.startsWith('STRONG');
+      const entrySide = isBull ? 'CE' : 'PE';
+      const oppSide = isBull ? 'PE' : 'CE';
+
+      if (signalJournal.activeSide === oppSide) {
+        const oppB = mb[oppSide.toLowerCase()];
+        const exRec = makeBase('EXIT', `EXIT ${oppSide}`, 'OPPOSITE_SIGNAL', oppSide, oppB);
+        Object.assign(exRec, {
+          status: 'LOGGED', outcome: 'EXIT_SIGNAL', current_ltp: oppB.atm.ltp, exit_ltp: oppB.atm.ltp,
+          exit_time: curTime, mfe_ltp: oppB.atm.ltp, mae_ltp: oppB.atm.ltp, mfe_r: 0, mae_r: 0,
+          r_multiple: 0, pnl_1lot_rs: 0, bars_tracked: 0, t1_hit: false, pre_t1_locked: false,
+          linked_entry_id: signalJournal.activeEntryId,
+        });
+        upsertJournalRecord(exRec);
+      }
+
+      const enB = mb[entrySide.toLowerCase()];
+      const enRec = makeBase('ENTRY', `${isStrong ? 'STRONG BUY' : 'BUY'} ${entrySide}`, stampedSig, entrySide, enB);
+      Object.assign(enRec, {
+        status: 'OPEN', outcome: 'OPEN', current_ltp: enB.atm.ltp, exit_ltp: null, exit_time: '',
+        mfe_ltp: enB.atm.ltp, mae_ltp: enB.atm.ltp, mfe_r: 0, mae_r: 0,
+        r_multiple: 0, pnl_1lot_rs: Number((-JOURNAL_FRICTION_RS).toFixed(1)),
+        bars_tracked: 0, t1_hit: false, pre_t1_locked: false, linked_entry_id: '',
+      });
+      const saved = upsertJournalRecord(enRec);
+      signalJournal.activeSide = entrySide;
+      signalJournal.activeEntryId = saved ? saved.id : '';
+      if (!signalJournal.seeding) saveSignalJournal();
+      return;
+    }
+
+    if (signalJournal.activeSide && barIdx >= 18) {
+      const actSide = signalJournal.activeSide;
+      const flowAgainst = ev.oc_flow_reversal && ((actSide === 'CE' && ev.oc_flow_recent <= -0.40) || (actSide === 'PE' && ev.oc_flow_recent >= 0.40));
+      const cutoffExit = ev.session_regime === 'CLOSING_CUTOFF';
+      if (flowAgainst || cutoffExit) {
+        const actB = mb[actSide.toLowerCase()];
+        const exRec = makeBase('EXIT', `EXIT ${actSide}`, cutoffExit ? 'CLOSING_CUTOFF' : 'OI_FLOW_REVERSAL', actSide, actB);
+        Object.assign(exRec, {
+          status: 'LOGGED', outcome: 'EXIT_SIGNAL', current_ltp: actB.atm.ltp, exit_ltp: actB.atm.ltp,
+          exit_time: curTime, mfe_ltp: actB.atm.ltp, mae_ltp: actB.atm.ltp, mfe_r: 0, mae_r: 0,
+          r_multiple: 0, pnl_1lot_rs: 0, bars_tracked: 0, t1_hit: false, pre_t1_locked: false,
+          linked_entry_id: signalJournal.activeEntryId,
+        });
+        upsertJournalRecord(exRec);
+        signalJournal.activeSide = null;
+        signalJournal.activeEntryId = '';
+      }
+    }
+    if (!signalJournal.seeding) saveSignalJournal();
+  }
+
+  function getFilteredJournalRecords() {
+    return signalJournal.records.filter(r => {
+      if (signalJournal.filterDate && signalJournal.filterDate !== 'ALL' && r.date !== signalJournal.filterDate) return false;
+      if (signalJournal.filterFeed === 'live' && r.feed === 'SIM_SEED') return false;
+      if (signalJournal.filterFeed === 'broker' && r.feed !== 'LIVE_BROKER') return false;
+      if (signalJournal.filterType === 'entries' && r.category !== 'ENTRY') return false;
+      if (signalJournal.filterType === 'exits' && r.category !== 'EXIT') return false;
+      if (signalJournal.filterType === 'ce' && r.side !== 'CE') return false;
+      if (signalJournal.filterType === 'pe' && r.side !== 'PE') return false;
+      if (signalJournal.filterOutcome === 'wins' && !(r.category === 'ENTRY' && r.status === 'CLOSED' && Number(r.pnl_1lot_rs || 0) > 0)) return false;
+      if (signalJournal.filterOutcome === 'losses' && !(r.category === 'ENTRY' && r.status === 'CLOSED' && Number(r.pnl_1lot_rs || 0) <= 0)) return false;
+      if (signalJournal.filterOutcome === 'open' && r.status !== 'OPEN') return false;
+      return true;
+    });
+  }
+
+  function computeJournalAnalyticsJs(records) {
+    const entries = records.filter(r => r.category === 'ENTRY');
+    const exits = records.filter(r => r.category === 'EXIT');
+    const closed = entries.filter(r => r.status === 'CLOSED');
+    const openRows = entries.filter(r => r.status === 'OPEN');
+    const wins = closed.filter(r => Number(r.pnl_1lot_rs || 0) > 0);
+    const losses = closed.filter(r => Number(r.pnl_1lot_rs || 0) <= 0);
+    const grossWin = wins.reduce((a, r) => a + Number(r.pnl_1lot_rs || 0), 0);
+    const grossLoss = Math.abs(losses.reduce((a, r) => a + Number(r.pnl_1lot_rs || 0), 0));
+    const pf = grossLoss > 1 ? Number((grossWin / grossLoss).toFixed(2)) : (grossWin > 0 ? Number((grossWin / 100).toFixed(2)) : 0);
+    const winRate = closed.length ? Number(((wins.length / closed.length) * 100).toFixed(1)) : 0;
+    const avgR = closed.length ? Number((closed.reduce((a, r) => a + Number(r.r_multiple || 0), 0) / closed.length).toFixed(2)) : 0;
+    const realPnl = Number(closed.reduce((a, r) => a + Number(r.pnl_1lot_rs || 0), 0).toFixed(1));
+    const openMtm = Number(openRows.reduce((a, r) => a + Number(r.pnl_1lot_rs || 0), 0).toFixed(1));
+    const avgMfe = entries.length ? Number((entries.reduce((a, r) => a + Number(r.mfe_r || 0), 0) / entries.length).toFixed(2)) : 0;
+    const avgMae = entries.length ? Number((entries.reduce((a, r) => a + Number(r.mae_r || 0), 0) / entries.length).toFixed(2)) : 0;
+    const dates = [...new Set(records.map(r => r.date).filter(Boolean))].sort().reverse();
+
+    const bucketStats = (rows, fn) => {
+      const map = {};
+      for (const r of rows) {
+        const k = String(fn(r) || 'UNKNOWN');
+        (map[k] ||= []).push(r);
+      }
+      const out = {};
+      for (const [k, grp] of Object.entries(map)) {
+        const cG = grp.filter(x => x.status === 'CLOSED');
+        const wG = cG.filter(x => Number(x.pnl_1lot_rs || 0) > 0);
+        out[k] = {
+          count: grp.length,
+          closed: cG.length,
+          win_rate: cG.length ? Number(((wG.length / cG.length) * 100).toFixed(1)) : 0,
+          pnl_rs: Number(cG.reduce((a, x) => a + Number(x.pnl_1lot_rs || 0), 0).toFixed(1)),
+          avg_r: cG.length ? Number((cG.reduce((a, x) => a + Number(x.r_multiple || 0), 0) / cG.length).toFixed(2)) : 0,
+        };
+      }
+      return out;
+    };
+
+    const bySide = bucketStats(entries, r => r.side);
+    const byStrength = bucketStats(entries, r => String(r.signal || '').startsWith('STRONG') ? 'STRONG' : 'MODERATE');
+    const bySession = bucketStats(entries, r => r.session_regime);
+    const byRegime = bucketStats(entries, r => r.market_regime);
+
+    const recs = [];
+    if (wins.length && losses.length) {
+      const wOc = wins.reduce((a, x) => a + Number(x.oc_confidence || 0), 0) / wins.length;
+      const lOc = losses.reduce((a, x) => a + Number(x.oc_confidence || 0), 0) / losses.length;
+      const wSc = wins.reduce((a, x) => a + Math.abs(Number(x.composite_score || 0)), 0) / wins.length;
+      const lSc = losses.reduce((a, x) => a + Math.abs(Number(x.composite_score || 0)), 0) / losses.length;
+      if (wOc - lOc >= 6) {
+        recs.push({
+          title: 'Option-Chain Confidence Filter',
+          metric: `Win OC ${wOc.toFixed(0)}% vs Loss ${lOc.toFixed(0)}%`,
+          detail: `Winners averaged ${wOc.toFixed(0)}% OC Confidence vs ${lOc.toFixed(0)}% on losers. Tightening entry gate to >= ${Math.min(85, Math.round((wOc + lOc) / 2))}% filters weaker setups.`,
+          tone: 'warn',
+        });
+      } else {
+        recs.push({
+          title: 'Composite Score Edge',
+          metric: `|Score| Win ${wSc.toFixed(0)} vs Loss ${lSc.toFixed(0)}`,
+          detail: `Winners averaged |Composite| ${wSc.toFixed(1)} vs ${lSc.toFixed(1)} on losers. Prioritize |Score| >= ${Math.max(25, Math.round(wSc - 4))} for full-lot entries.`,
+          tone: 'info',
+        });
+      }
+    } else if (wins.length) {
+      const wOc = wins.reduce((a, x) => a + Number(x.oc_confidence || 0), 0) / wins.length;
+      const wOi = wins.reduce((a, x) => a + Math.abs(Number(x.oi_score || 0)), 0) / wins.length;
+      recs.push({
+        title: 'Option-Chain Confluence Optimal',
+        metric: `${winRate.toFixed(0)}% WR · Avg OC ${wOc.toFixed(0)}%`,
+        detail: `Zero losing resolved signals in active sample (avg |OI Pillar| ${wOi.toFixed(0)}). Keep v4.4 OI-wall & 15m velocity thresholds active.`,
+        tone: 'ok',
+      });
+    } else {
+      recs.push({
+        title: 'Tracking Live Forward Excursion',
+        metric: `${entries.length} Entries (${openRows.length} Open)`,
+        detail: 'Signals are saved and tracking MFE/MAE live. Step bars or stream market ticks to unlock Win-vs-Loss threshold tuning.',
+        tone: 'info',
+      });
+    }
+
+    const givebacks = losses.filter(x => Number(x.mfe_r || 0) >= 0.55);
+    if (givebacks.length) {
+      recs.push({
+        title: 'Pre-T1 Profit Lock Tuning',
+        metric: `${givebacks.length}/${losses.length} Losses >= +0.55R MFE`,
+        detail: `${givebacks.length} losing signal(s) went +0.55R+ green before reversing. Consider tightening Pre-T1 BE lock from +0.85R to +0.65R.`,
+        tone: 'warn',
+      });
+    } else {
+      const t2Hits = wins.filter(x => x.outcome === 'T2_WIN').length;
+      recs.push({
+        title: 'MFE vs MAE Stop Calibration',
+        metric: `+${avgMfe.toFixed(2)}R MFE / -${avgMae.toFixed(2)}R MAE`,
+        detail: `Favorable excursion leads adverse heat (${t2Hits} full T2 runner(s)). Current ATR-Delta SL & +0.85R BE lock are well-calibrated.`,
+        tone: 'ok',
+      });
+    }
+
+    const sessEntries = Object.entries(bySession);
+    if (sessEntries.length) {
+      sessEntries.sort((a, b) => (b[1].pnl_rs - a[1].pnl_rs) || (b[1].win_rate - a[1].win_rate));
+      const best = sessEntries[0], worst = sessEntries[sessEntries.length - 1];
+      recs.push({
+        title: 'Best vs Weakest Session Window',
+        metric: `Best: ${best[0].replace(/_/g, ' ')}`,
+        detail: `Top window: ${best[0]} (${best[1].pnl_rs >= 0 ? '+' : ''}₹${fmtInt(best[1].pnl_rs)}, ${best[1].win_rate}% WR). Weakest: ${worst[0]} (${worst[1].pnl_rs >= 0 ? '+' : ''}₹${fmtInt(worst[1].pnl_rs)}).`,
+        tone: worst[1].pnl_rs >= 0 ? 'ok' : 'warn',
+      });
+    }
+
+    const ceS = bySide.CE || { count: 0, win_rate: 0, pnl_rs: 0 };
+    const peS = bySide.PE || { count: 0, win_rate: 0, pnl_rs: 0 };
+    const stS = byStrength.STRONG || { count: 0, win_rate: 0, avg_r: 0 };
+    const mdS = byStrength.MODERATE || { count: 0, win_rate: 0, avg_r: 0 };
+    recs.push({
+      title: 'CE vs PE & Conviction Tier',
+      metric: `CE ${ceS.win_rate}% (${ceS.count}) · PE ${peS.win_rate}% (${peS.count})`,
+      detail: `STRONG tier: ${stS.win_rate}% WR (${stS.avg_r >= 0 ? '+' : ''}${stS.avg_r}R, n=${stS.count}) vs Moderate: ${mdS.win_rate}% WR (${mdS.avg_r >= 0 ? '+' : ''}${mdS.avg_r}R, n=${mdS.count}).`,
+      tone: 'info',
+    });
+
+    return {
+      total_signals: records.length,
+      entry_count: entries.length,
+      exit_count: exits.length,
+      open_count: openRows.length,
+      resolved_count: closed.length,
+      wins: wins.length,
+      losses: losses.length,
+      win_rate: winRate,
+      profit_factor: pf,
+      avg_r: avgR,
+      realized_pnl_1lot_rs: realPnl,
+      open_mtm_1lot_rs: openMtm,
+      net_pnl_1lot_rs: Number((realPnl + openMtm).toFixed(1)),
+      avg_mfe_r: avgMfe,
+      avg_mae_r: avgMae,
+      distinct_days: dates.length,
+      dates,
+      by_side: bySide,
+      by_strength: byStrength,
+      by_session: bySession,
+      by_regime: byRegime,
+      recommendations: recs,
+    };
+  }
+
   function evaluateAndStamp(barIdx, newBar) {
     const c = state.candles[barIdx];
     const snap = {
@@ -2522,6 +3095,7 @@
       ce_snapshot: { itm: mb.ce.itm, atm: mb.ce.atm, otm: mb.ce.otm }, pe_snapshot: { itm: mb.pe.itm, atm: mb.pe.atm, otm: mb.pe.otm },
     };
     if (barIdx < state.barMeta.length) state.barMeta[barIdx] = meta; else state.barMeta.push(meta);
+    recordAndTrackJournal(c, ev, mb, stamped, Boolean(newBar || signalJournal.seeding), barIdx);
     processAtmChartSignals(c, ev, mb, stamped);
     markPositions(newBar);
   }
@@ -2632,6 +3206,9 @@
   function seedSession() {
     atmAlerts.ready = false;
     atmAlerts.activeSide = null;
+    signalJournal.seeding = true;
+    signalJournal.activeSide = null;
+    signalJournal.activeEntryId = '';
     let px = 25885;
     state.chainHist = new Map();
     state.base1m = [];
@@ -2718,13 +3295,18 @@
     // Evaluate along active timeframe candles so signalsLog & barMeta populate cleanly for any saved TF
     const fullCandles = resampleCandles(state.base1m, state.timeframeMin, 1, 130);
     state.candles = [];
-    for (let i = 0; i < fullCandles.length; i++) {
-      state.candles.push(fullCandles[i]);
-      const rt = regimeTargets('adaptive', Math.max(0, i - (fullCandles.length - 62)));
-      state.optionChain = buildChain(fullCandles[i].close, rt.bias, rt.chop, state.vix, state.dteDays);
-      const ar = state.optionChain[6];
-      state.straddleVwap = i === 0 ? (ar.ce_ltp + ar.pe_ltp) : (state.straddleVwap * 0.95 + (ar.ce_ltp + ar.pe_ltp) * 0.05);
-      evaluateAndStamp(i, false);
+    try {
+      for (let i = 0; i < fullCandles.length; i++) {
+        state.candles.push(fullCandles[i]);
+        const rt = regimeTargets('adaptive', Math.max(0, i - (fullCandles.length - 62)));
+        state.optionChain = buildChain(fullCandles[i].close, rt.bias, rt.chop, state.vix, state.dteDays);
+        const ar = state.optionChain[6];
+        state.straddleVwap = i === 0 ? (ar.ce_ltp + ar.pe_ltp) : (state.straddleVwap * 0.95 + (ar.ce_ltp + ar.pe_ltp) * 0.05);
+        evaluateAndStamp(i, false);
+      }
+    } finally {
+      signalJournal.seeding = false;
+      saveSignalJournal();
     }
     state.lastClockBucket = `${istNow.toISOString().slice(0, 10)}|${minsToHHMM(nowMins)}`;
     atmAlerts.ready = true;
@@ -3693,11 +4275,170 @@
     renderActiveTab();
   }
 
+  function renderJournalCounts() {
+    const cnt = String(signalJournal.records.length);
+    if ($('hdrJournalCount')) $('hdrJournalCount').textContent = cnt;
+    if ($('journalCountTab')) $('journalCountTab').textContent = cnt;
+  }
+
+  function renderJournalPane(forceTable = false) {
+    const allDates = [...new Set(signalJournal.records.map(r => r.date).filter(Boolean))].sort().reverse();
+    const dateSel = $('selJournalDate');
+    if (dateSel) {
+      const prevVal = signalJournal.filterDate || 'ALL';
+      const dateCounts = {};
+      for (const r of signalJournal.records) if (r.date) dateCounts[r.date] = (dateCounts[r.date] || 0) + 1;
+      const optsHtml = [`<option value="ALL">All Saved Dates (${signalJournal.records.length})</option>`]
+        .concat(allDates.map(d => `<option value="${d}">${fmtDateShort(d)} · ${d} (${dateCounts[d] || 0})</option>`))
+        .join('');
+      if (dateSel.dataset.sigHash !== `${signalJournal.records.length}|${allDates.join(',')}`) {
+        dateSel.innerHTML = optsHtml;
+        dateSel.dataset.sigHash = `${signalJournal.records.length}|${allDates.join(',')}`;
+      }
+      dateSel.value = allDates.includes(prevVal) ? prevVal : 'ALL';
+      signalJournal.filterDate = dateSel.value;
+    }
+    if ($('journalStorageBadge')) {
+      const hasBackend = typeof brokerState !== 'undefined' && brokerState.transport === 'backend' && brokerState.status === 'live';
+      $('journalStorageBadge').textContent = hasBackend
+        ? `● Auto-Saved (Browser + Server Disk · ${signalJournal.records.length})`
+        : `● Auto-Saved in Browser Storage (${signalJournal.records.length})`;
+    }
+
+    const filtered = getFilteredJournalRecords();
+    const an = computeJournalAnalyticsJs(filtered);
+    const netClr = an.net_pnl_1lot_rs > 0 ? 'var(--success)' : an.net_pnl_1lot_rs < 0 ? 'var(--error)' : 'var(--foreground)';
+    if ($('journalKpiStrip')) {
+      $('journalKpiStrip').innerHTML = `
+        <div class="p-2 rounded-lg border border-[var(--border)] bg-[var(--background)]">
+          <div class="text-[var(--muted-foreground)]">Saved Signals</div>
+          <strong class="text-sm">${an.total_signals}</strong>
+          <div class="text-[10px] text-[var(--muted-foreground)]">${an.entry_count} Entry · ${an.exit_count} Exit · ${Math.max(1, an.distinct_days)}d</div>
+        </div>
+        <div class="p-2 rounded-lg border border-[var(--border)] bg-[var(--background)]">
+          <div class="text-[var(--muted-foreground)]">Auto-Graded Win Rate</div>
+          <strong class="text-sm" style="color:${an.win_rate >= 60 ? 'var(--success)' : an.resolved_count ? 'var(--warning)' : 'var(--foreground)'}">${an.win_rate.toFixed(1)}%</strong>
+          <div class="text-[10px] text-[var(--muted-foreground)]">${an.wins}W / ${an.losses}L · ${an.open_count} Open</div>
+        </div>
+        <div class="p-2 rounded-lg border border-[var(--border)] bg-[var(--background)]">
+          <div class="text-[var(--muted-foreground)]">Profit Factor &amp; Avg R</div>
+          <strong class="text-sm text-[var(--primary)]">PF ${an.profit_factor.toFixed(2)} · ${an.avg_r >= 0 ? '+' : ''}${an.avg_r.toFixed(2)}R</strong>
+          <div class="text-[10px] text-[var(--muted-foreground)]">Post ₹95/lot friction</div>
+        </div>
+        <div class="p-2 rounded-lg border border-[var(--border)] bg-[var(--background)]">
+          <div class="text-[var(--muted-foreground)]">1-Lot Net P&amp;L (65 Qty)</div>
+          <strong class="text-sm" style="color:${netClr}">${an.net_pnl_1lot_rs >= 0 ? '+' : ''}₹${fmtInt(an.net_pnl_1lot_rs)}</strong>
+          <div class="text-[10px] text-[var(--muted-foreground)]">Real ₹${fmtInt(an.realized_pnl_1lot_rs)} · Open ₹${fmtInt(an.open_mtm_1lot_rs)}</div>
+        </div>
+        <div class="p-2 rounded-lg border border-[var(--border)] bg-[var(--background)]">
+          <div class="text-[var(--muted-foreground)]">Avg MFE vs MAE</div>
+          <strong class="text-sm"><span class="text-[var(--success)]">+${an.avg_mfe_r.toFixed(2)}R</span> / <span class="text-[var(--error)]">-${an.avg_mae_r.toFixed(2)}R</span></strong>
+          <div class="text-[10px] text-[var(--muted-foreground)]">Peak Excursion vs Heat</div>
+        </div>`;
+    }
+
+    if ($('journalCoachGrid')) {
+      $('journalCoachGrid').innerHTML = an.recommendations.map(rc => {
+        const bdr = rc.tone === 'ok' ? 'var(--success)' : rc.tone === 'warn' ? 'var(--warning)' : 'var(--primary)';
+        return `<div class="p-2.5 rounded-lg border bg-[var(--background)] space-y-1" style="border-color:${bdr}">
+          <div class="flex items-center justify-between gap-1">
+            <strong class="text-xs">${escHtml(rc.title)}</strong>
+            <span class="mono text-[10px] font-bold px-1.5 py-0.5 rounded bg-[var(--card)]" style="color:${bdr}">${escHtml(rc.metric)}</span>
+          </div>
+          <div class="text-[11px] text-[var(--muted-foreground)] leading-snug">${escHtml(rc.detail)}</div>
+        </div>`;
+      }).join('');
+    }
+
+    if ($('journalRegimeStrip')) {
+      const regPills = Object.entries(an.by_regime).map(([k, v]) => {
+        const c = v.pnl_rs > 0 ? 'var(--success)' : v.pnl_rs < 0 ? 'var(--error)' : 'var(--muted-foreground)';
+        return `<span class="px-2 py-0.5 rounded border border-[var(--border)] bg-[var(--background)]">${escHtml(k)}: <b>${v.win_rate}%</b> (${v.count}) <b style="color:${c}">${v.pnl_rs >= 0 ? '+' : ''}₹${fmtInt(v.pnl_rs)}</b></span>`;
+      }).join('');
+      $('journalRegimeStrip').innerHTML = regPills ? `<span class="text-[var(--muted-foreground)] font-semibold">Regime Attribution:</span> ${regPills}` : '';
+    }
+    if ($('journalAttributionSummary')) {
+      $('journalAttributionSummary').textContent = `Evaluated on ${an.entry_count} saved entry signals (${an.resolved_count} closed, ${an.open_count} live tracking)`;
+    }
+
+    const tbody = $('journalTableBody');
+    if (!tbody) return;
+    const activeEl = document.activeElement;
+    const editingRow = !forceTable && activeEl && activeEl.closest && activeEl.closest('#journalTableBody');
+    if (editingRow) {
+      // Update live LTP/MFE/P&L cells in-place without disturbing user's active note/tag input
+      for (const r of filtered.slice(0, 250)) {
+        const rowEl = tbody.querySelector(`[data-jrow-id="${CSS.escape(r.id)}"]`);
+        if (!rowEl || r.category !== 'ENTRY') continue;
+        const ltpCell = rowEl.querySelector('[data-jcell-ltp]');
+        const mfeCell = rowEl.querySelector('[data-jcell-mfe]');
+        const outCell = rowEl.querySelector('[data-jcell-out]');
+        if (ltpCell) ltpCell.textContent = r.exit_ltp != null ? `₹${Number(r.exit_ltp).toFixed(1)} (${r.exit_time})` : `₹${Number(r.current_ltp || r.entry_ltp).toFixed(1)} (Live)`;
+        if (mfeCell) mfeCell.innerHTML = `<span class="text-[var(--success)]">+${Number(r.mfe_r || 0).toFixed(2)}R</span> / <span class="text-[var(--error)]">-${Number(r.mae_r || 0).toFixed(2)}R</span>`;
+        if (outCell) {
+          const p = Number(r.pnl_1lot_rs || 0);
+          outCell.innerHTML = `<strong style="color:${p >= 0 ? 'var(--success)' : 'var(--error)'}">${escHtml(r.outcome)} · ${Number(r.r_multiple || 0) >= 0 ? '+' : ''}${Number(r.r_multiple || 0).toFixed(2)}R (${p >= 0 ? '+' : ''}₹${fmtInt(p)})</strong>`;
+        }
+      }
+      return;
+    }
+
+    tbody.innerHTML = filtered.length ? filtered.slice(0, 250).map(r => {
+      const isExit = r.category === 'EXIT';
+      const sigColor = isExit ? 'var(--warning)' : (r.side === 'CE' ? 'var(--success)' : 'var(--error)');
+      const icon = isExit ? '🟠' : (r.side === 'CE' ? '🟢' : '🔴');
+      const pnl = Number(r.pnl_1lot_rs || 0);
+      const outColor = isExit ? 'var(--warning)' : (r.status === 'OPEN' ? 'var(--primary)' : (pnl > 0 ? 'var(--success)' : 'var(--error)'));
+      const feedBadge = r.feed === 'LIVE_BROKER' ? `<span class="px-1 rounded bg-[var(--success)]/20 text-[var(--success)]">${escHtml(String(r.broker || 'LIVE').toUpperCase())}</span>` : `<span class="px-1 rounded bg-[var(--secondary)] text-[var(--muted-foreground)]">${r.feed === 'SIM_SEED' ? 'SEED' : 'SIM'}</span>`;
+      const tagOpts = JOURNAL_REVIEW_TAGS.map(t => `<option value="${escHtml(t)}" ${r.tag === t ? 'selected' : ''}>${t || 'Tag setup…'}</option>`).join('');
+      return `<tr data-jrow-id="${escHtml(r.id)}" class="hover:bg-[var(--secondary)]/30 align-top">
+        <td class="py-1.5 px-1.5 whitespace-nowrap">
+          <div><strong>${fmtDateShort(r.date)}</strong> · ${escHtml(r.time)}</div>
+          <div class="text-[10px] text-[var(--muted-foreground)]">${r.timeframe_min || 5}m · ${feedBadge}</div>
+        </td>
+        <td class="py-1.5 px-1.5 whitespace-nowrap">
+          <button type="button" data-sig-time="${escHtml(r.time)}" data-sig-date="${escHtml(r.date)}" class="sig-jump bg-transparent border-0 p-0 text-left font-bold cursor-pointer hover:underline" style="color:${sigColor}" title="Click to jump chart to ${escHtml(r.time)}">${icon} ${escHtml(r.chart_signal || r.signal)}</button>
+          <div class="text-[10px] text-[var(--muted-foreground)]">Spot ${fmt(r.spot, 1)} · ${escHtml((r.market_regime || '').replace(/_/g, ' '))}</div>
+        </td>
+        <td class="py-1.5 px-1.5 whitespace-nowrap">
+          <div><strong>ATM ${r.strike} ${escHtml(r.side)}</strong> <span class="text-[var(--muted-foreground)]">(Δ${Number(r.delta || 0).toFixed(2)} · IV ${Number(r.iv || 0).toFixed(1)}%)</span></div>
+          <div class="text-[10px] text-[var(--muted-foreground)]">ITM ${r.itm_strike} ₹${Math.round(r.itm_ltp || 0)} · OTM ${r.otm_strike} ₹${Math.round(r.otm_ltp || 0)}</div>
+        </td>
+        <td class="py-1.5 px-1.5 whitespace-nowrap">
+          <div><strong>₹${Number(r.entry_ltp || 0).toFixed(1)}</strong></div>
+          <div class="text-[10px] text-[var(--muted-foreground)]">${isExit ? escHtml(r.signal) : `SL ₹${Number(r.sl || 0).toFixed(0)} · T1 ₹${Number(r.t1 || 0).toFixed(0)} · T2 ₹${Number(r.t2 || 0).toFixed(0)}`}</div>
+        </td>
+        <td class="py-1.5 px-1.5 whitespace-nowrap" data-jcell-ltp>${isExit ? `₹${Number(r.entry_ltp || 0).toFixed(1)}` : (r.exit_ltp != null ? `₹${Number(r.exit_ltp).toFixed(1)} (${escHtml(r.exit_time || '')})` : `₹${Number(r.current_ltp || r.entry_ltp || 0).toFixed(1)} (Live)`)}</td>
+        <td class="py-1.5 px-1.5 whitespace-nowrap" data-jcell-mfe>${isExit ? '<span class="text-[var(--muted-foreground)]">—</span>' : `<span class="text-[var(--success)]">+${Number(r.mfe_r || 0).toFixed(2)}R</span> / <span class="text-[var(--error)]">-${Number(r.mae_r || 0).toFixed(2)}R</span>`}</td>
+        <td class="py-1.5 px-1.5 whitespace-nowrap" data-jcell-out>
+          ${isExit
+            ? `<strong style="color:var(--warning)">EXIT LOGGED</strong>`
+            : `<strong style="color:${outColor}">${escHtml(r.outcome)} · ${Number(r.r_multiple || 0) >= 0 ? '+' : ''}${Number(r.r_multiple || 0).toFixed(2)}R (${pnl >= 0 ? '+' : ''}₹${fmtInt(pnl)})</strong>`}
+          <div class="text-[10px] text-[var(--muted-foreground)]">${isExit ? escHtml(r.session_regime || '') : `${r.bars_tracked || 0}b tracked${r.t1_hit ? ' · T1✓' : r.pre_t1_locked ? ' · BE✓' : ''}`}</div>
+        </td>
+        <td class="py-1.5 px-1.5 max-w-[205px]">
+          <div class="whitespace-nowrap"><strong>Sc ${Number(r.composite_score || 0) >= 0 ? '+' : ''}${Number(r.composite_score || 0).toFixed(0)}</strong> · OC ${Math.round(r.oc_confidence || 0)}% | T${Math.round(r.tech_score || 0)} OI${Math.round(r.oi_score || 0)} V${Math.round(r.vol_score || 0)}</div>
+          <div class="text-[10px] text-[var(--muted-foreground)] font-sans truncate" title="${escHtml(r.top_bull_factors || '')}">${escHtml(r.top_bull_factors || '')}</div>
+        </td>
+        <td class="py-1.5 px-1.5 min-w-[165px]">
+          <div class="flex flex-col gap-1 font-sans">
+            <select data-jtag-id="${escHtml(r.id)}" class="px-1.5 py-0.5 rounded text-[11px] bg-[var(--background)] text-[var(--foreground)] border border-[var(--border)]">${tagOpts}</select>
+            <input data-jnote-id="${escHtml(r.id)}" type="text" value="${escHtml(r.note || '')}" placeholder="Note to improve tomorrow…" class="px-1.5 py-0.5 rounded text-[11px] bg-[var(--background)] text-[var(--foreground)] border border-[var(--border)]" />
+          </div>
+        </td>
+      </tr>`;
+    }).join('') : `<tr><td colspan="9" class="py-6 text-center text-[var(--muted-foreground)] font-sans">No signals match the active filters. Switch Feed/Outcome to "All" or step +1 Bar to capture new signals.</td></tr>`;
+  }
+
   function renderActiveTab() {
     const ev = state.latestEval;
     if (!ev) return;
     $('paperCountTab').textContent = String(state.positions.length);
+    renderJournalCounts();
 
+    if (ui.activeTab === 'journal') {
+      renderJournalPane(false);
+    }
     if (ui.activeTab === 'factors') {
       const list = ui.activePillar === 'ALL' ? ev.factors : ev.factors.filter(f => f.pillar === ui.activePillar);
       $('factorsTableBody').innerHTML = list.map(f => {
@@ -4638,6 +5379,9 @@
       state.barMeta = payload.bar_meta;
     } else {
       rebuildBarMetaForLiveCandles();
+    }
+    if (payload.signal_journal && Array.isArray(payload.signal_journal.signals)) {
+      mergeIncomingJournalSignals(payload.signal_journal.signals);
     }
     if (state.candles.length && state.optionChain.length) {
       evaluateAndStamp(state.candles.length - 1, false);
@@ -5837,15 +6581,152 @@
     });
     drawSubChart();
   }));
-  document.querySelectorAll('.tab-btn').forEach(b => b.addEventListener('click', () => {
-    ui.activeTab = b.dataset.tab;
+  function activateAnalyticsTab(tabName, scrollToPanel = false) {
+    ui.activeTab = tabName;
     document.querySelectorAll('.tab-btn').forEach(x => {
       const on = x.dataset.tab === ui.activeTab;
       x.className = `tab-btn px-3 py-1 rounded-lg text-xs font-semibold cursor-pointer ${on ? 'bg-[var(--primary)] text-[var(--primary-foreground)] border-0' : 'bg-[var(--secondary)] border border-[var(--border)]'}`;
     });
-    ['factors', 'chain', 'macro', 'paper', 'risk', 'backtest'].forEach(p => $(`pane-${p}`).classList.toggle('hidden', p !== ui.activeTab));
+    ['factors', 'journal', 'chain', 'macro', 'paper', 'risk', 'backtest'].forEach(p => {
+      const el = $(`pane-${p}`);
+      if (el) el.classList.toggle('hidden', p !== ui.activeTab);
+    });
     renderActiveTab();
-  }));
+    if (tabName === 'journal') renderJournalPane(true);
+    if (scrollToPanel) {
+      const sec = document.querySelector('section[data-panel="tabs"]');
+      if (sec) sec.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  }
+
+  document.querySelectorAll('.tab-btn').forEach(b => b.addEventListener('click', () => activateAnalyticsTab(b.dataset.tab, false)));
+  if ($('btnOpenJournal')) $('btnOpenJournal').addEventListener('click', () => activateAnalyticsTab('journal', true));
+  if ($('btnTapeOpenJournal')) $('btnTapeOpenJournal').addEventListener('click', () => activateAnalyticsTab('journal', true));
+
+  // Signal Journal Filters, Exports, Import & Daily Review Annotations
+  if ($('selJournalDate')) $('selJournalDate').addEventListener('change', (e) => { signalJournal.filterDate = e.target.value; renderJournalPane(true); });
+  if ($('selJournalFeed')) $('selJournalFeed').addEventListener('change', (e) => { signalJournal.filterFeed = e.target.value; renderJournalPane(true); });
+  if ($('selJournalType')) $('selJournalType').addEventListener('change', (e) => { signalJournal.filterType = e.target.value; renderJournalPane(true); });
+  if ($('selJournalOutcome')) $('selJournalOutcome').addEventListener('change', (e) => { signalJournal.filterOutcome = e.target.value; renderJournalPane(true); });
+
+  function downloadBlobText(content, mime, filename) {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([content], { type: mime }));
+    a.download = filename;
+    a.click();
+  }
+  if ($('btnJournalCsv')) {
+    $('btnJournalCsv').addEventListener('click', () => {
+      const rows = getFilteredJournalRecords();
+      const header = SIGNAL_JOURNAL_CSV_COLS.map(c => c.toUpperCase());
+      const csvRows = [header].concat(rows.map(r => SIGNAL_JOURNAL_CSV_COLS.map(c => r[c] ?? '')));
+      const csv = csvRows.map(r => r.map(x => `"${String(x).replace(/"/g, '""')}"`).join(',')).join('\n');
+      const dTag = signalJournal.filterDate && signalJournal.filterDate !== 'ALL' ? signalJournal.filterDate : istTodayIso(0);
+      downloadBlobText(csv, 'text/csv;charset=utf-8', `nifty50_signal_journal_${dTag}.csv`);
+      showToast(`Exported ${rows.length} saved signals to CSV`, 'ok');
+    });
+  }
+  if ($('btnJournalJson')) {
+    $('btnJournalJson').addEventListener('click', () => {
+      const json = JSON.stringify({
+        version: '4.4',
+        exported_at: `${istTodayIso(0)} ${istNowTimeStr()} IST`,
+        count: signalJournal.records.length,
+        analytics: computeJournalAnalyticsJs(signalJournal.records),
+        signals: signalJournal.records,
+      }, null, 2);
+      downloadBlobText(json, 'application/json', `nifty50_signal_journal_backup_${istTodayIso(0)}.json`);
+      showToast(`Backed up ${signalJournal.records.length} signals to JSON`, 'ok');
+    });
+  }
+  if ($('btnJournalImport') && $('inJournalFile')) {
+    $('btnJournalImport').addEventListener('click', () => $('inJournalFile').click());
+    $('inJournalFile').addEventListener('change', (e) => {
+      const file = e.target.files && e.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        try {
+          const parsed = JSON.parse(String(reader.result || '{}'));
+          const arr = Array.isArray(parsed) ? parsed : (parsed.signals || []);
+          const merged = mergeIncomingJournalSignals(arr);
+          renderJournalCounts();
+          renderJournalPane(true);
+          if (brokerState.transport === 'backend') {
+            brokerFetchJson(`${brokerState.backendUrl.replace(/\/+$/, '')}/api/signals`, {
+              method: 'POST', headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ action: 'upsert', signals: arr }),
+            }).catch(() => {});
+          }
+          showToast(`Imported / merged ${merged} signals into Signal Journal`, 'ok');
+        } catch (err) {
+          showToast(`Invalid Signal Journal JSON: ${err.message || err}`, 'err');
+        }
+        e.target.value = '';
+      };
+      reader.readAsText(file);
+    });
+  }
+  if ($('btnJournalClearSim')) {
+    $('btnJournalClearSim').addEventListener('click', (e) => {
+      const clearAll = Boolean(e.shiftKey);
+      signalJournal.records = clearAll ? [] : signalJournal.records.filter(r => r.feed === 'LIVE_BROKER');
+      signalJournal.byId = new Map(signalJournal.records.map(r => [String(r.id), r]));
+      saveSignalJournal(true);
+      if (brokerState.transport === 'backend') {
+        brokerFetchJson(`${brokerState.backendUrl.replace(/\/+$/, '')}/api/signals`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'clear', scope: clearAll ? 'all' : 'sim' }),
+        }).catch(() => {});
+      }
+      renderJournalCounts();
+      renderJournalPane(true);
+      showToast(clearAll ? 'Cleared all saved journal signals.' : 'Cleared simulated signals (Real Broker signals preserved).', 'ok');
+    });
+  }
+  if ($('journalTableBody')) {
+    const syncNoteToBackend = (rec) => {
+      if (brokerState.transport === 'backend') {
+        brokerFetchJson(`${brokerState.backendUrl.replace(/\/+$/, '')}/api/signals`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'note', id: rec.id, tag: rec.tag || '', note: rec.note || '' }),
+        }).catch(() => {});
+      }
+    };
+    $('journalTableBody').addEventListener('change', (e) => {
+      const tagSel = e.target.closest('[data-jtag-id]');
+      if (tagSel) {
+        const rec = signalJournal.byId.get(tagSel.dataset.jtagId);
+        if (rec) { rec.tag = tagSel.value; saveSignalJournal(true); syncNoteToBackend(rec); showToast('Saved setup review tag', 'ok'); }
+        return;
+      }
+      const noteIn = e.target.closest('[data-jnote-id]');
+      if (noteIn) {
+        const rec = signalJournal.byId.get(noteIn.dataset.jnoteId);
+        if (rec) { rec.note = noteIn.value.slice(0, 300); saveSignalJournal(true); syncNoteToBackend(rec); showToast('Saved daily review note', 'ok'); }
+      }
+    });
+    $('journalTableBody').addEventListener('input', (e) => {
+      const noteIn = e.target.closest('[data-jnote-id]');
+      if (noteIn) {
+        const rec = signalJournal.byId.get(noteIn.dataset.jnoteId);
+        if (rec) { rec.note = noteIn.value.slice(0, 300); signalJournal.dirty = true; saveSignalJournal(); }
+      }
+    });
+    $('journalTableBody').addEventListener('click', (e) => {
+      const jump = e.target.closest('.sig-jump');
+      if (!jump) return;
+      const idx = state.candles.findIndex(c => c.timestamp === jump.dataset.sigTime && (!jump.dataset.sigDate || c.date === jump.dataset.sigDate));
+      if (idx >= 0) {
+        const cnt = Math.min(Math.max(14, Math.round(ui.visibleBars || 66)), state.candles.length);
+        ui.panOffset = Math.max(0, Math.min(state.candles.length - cnt, state.candles.length - 1 - idx - Math.floor(cnt / 3)));
+        ui.hoverIdx = idx;
+        redrawCharts();
+        $('mainChart')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+    });
+  }
+
   document.querySelectorAll('.filter-btn').forEach(b => b.addEventListener('click', () => {
     ui.activePillar = b.dataset.pillar;
     document.querySelectorAll('.filter-btn').forEach(x => {
@@ -5931,12 +6812,15 @@
     evaluateAndStamp(state.candles.length - 1, false); renderAll();
   });
 
-  // CSV Export
+  // CSV Export (32 Factors + Saved Signal Journal)
   $('btnExportCsv').addEventListener('click', () => {
-    const rows = [['ID', 'Factor', 'Pillar', 'Weight%', 'Score', 'Reading', 'Bias', 'Rationale']];
-    for (const f of state.latestEval.factors) rows.push([f.id, f.name, f.pillar, f.weight.toFixed(1), f.weighted_points.toFixed(2), f.value_display, f.status, f.rationale]);
+    const rows = [['SECTION', 'ID/DATE', 'NAME/SIGNAL', 'PILLAR/OUTCOME', 'WEIGHT/STRIKE', 'SCORE/ENTRY', 'READING/EXIT', 'BIAS/PNL_RS', 'RATIONALE/FACTORS']];
+    for (const f of state.latestEval.factors) rows.push(['FACTOR', f.id, f.name, f.pillar, f.weight.toFixed(1), f.weighted_points.toFixed(2), f.value_display, f.status, f.rationale]);
+    for (const r of signalJournal.records.slice(0, 500)) {
+      rows.push(['SAVED_SIGNAL', `${r.date} ${r.time}`, `${r.chart_signal} (${r.contract})`, r.outcome, r.strike, r.entry_ltp, r.exit_ltp ?? r.current_ltp, r.pnl_1lot_rs, `Sc ${r.composite_score} | OC ${r.oc_confidence}% | MFE +${r.mfe_r}R / MAE -${r.mae_r}R | ${r.tag || ''} ${r.note || ''}`.trim()]);
+    }
     const csv = rows.map(r => r.map(x => `"${String(x).replace(/"/g, '""')}"`).join(',')).join('\n');
-    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' })); a.download = 'nifty50_v42_32factor_report.csv'; a.click();
+    downloadBlobText(csv, 'text/csv;charset=utf-8', `nifty50_v44_report_and_signals_${istTodayIso(0)}.csv`);
   });
 
   // =========================================================================
