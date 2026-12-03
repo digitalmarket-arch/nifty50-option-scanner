@@ -25,6 +25,7 @@ import random
 import time
 import urllib.request
 from dataclasses import asdict
+from datetime import datetime
 from http.cookiejar import CookieJar
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -32,6 +33,7 @@ from typing import Dict, List, Optional
 
 from broker_adapters import (
     BROKER_REGISTRY,
+    IST,
     BaseBrokerAdapter,
     BrokerAuthError,
     broker_status_summary,
@@ -379,6 +381,7 @@ def parse_nse_public_snapshot(raw_nse: dict, expiry_iso: str) -> Optional[Market
             round(c.low + delta_px, 2),
             round(c.close + delta_px, 2),
             c.volume,
+            date=datetime.now(IST).strftime("%Y-%m-%d"),
         )
         for c in sim_base.candles
     ]

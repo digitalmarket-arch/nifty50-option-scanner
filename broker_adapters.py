@@ -125,8 +125,20 @@ def next_tuesday_expiry_iso(ref: Optional[datetime] = None) -> str:
     return (now + timedelta(days=days_ahead)).strftime("%Y-%m-%d")
 
 
+def nse_bucket_hhmm(dt: datetime, timeframe_min: int) -> str:
+    """Align intraday candle buckets to NSE 09:15 IST market open (e.g. 1h -> 09:15, 10:15, ...)."""
+    tf = max(1, int(timeframe_min))
+    mins = dt.hour * 60 + dt.minute
+    open_mins = 9 * 60 + 15
+    if mins >= open_mins:
+        b = open_mins + ((mins - open_mins) // tf) * tf
+    else:
+        b = (mins // tf) * tf
+    return f"{(b // 60) % 24:02d}:{b % 60:02d}"
+
+
 class LiveCandleAggregator:
-    """Thread-safe WebSocket tick -> OHLCV candle aggregator (default 5m bars)."""
+    """Thread-safe WebSocket tick -> OHLCV candle aggregator (NSE 09:15-aligned)."""
 
     def __init__(self, timeframe_min: int = 5, max_bars: int = 120) -> None:
         self.timeframe_min = max(1, timeframe_min)
@@ -138,30 +150,37 @@ class LiveCandleAggregator:
     def seed(self, candles: List[Candle]) -> None:
         with self._lock:
             self._candles = list(candles[-self.max_bars :])
-            self._current_bucket = self._candles[-1].timestamp if self._candles else None
+            if self._candles:
+                last = self._candles[-1]
+                self._current_bucket = f"{last.date or ''}|{last.timestamp}"
+            else:
+                self._current_bucket = None
 
     def on_tick(self, ltp: float, volume_delta: float = 0.0, ts: Optional[datetime] = None) -> None:
         if ltp <= 0:
             return
         now = ts or datetime.now(IST)
-        bucket_min = (now.minute // self.timeframe_min) * self.timeframe_min
-        label = f"{now.hour:02d}:{bucket_min:02d}"
+        date_str = now.strftime("%Y-%m-%d")
+        label = nse_bucket_hhmm(now, self.timeframe_min)
+        bkey = f"{date_str}|{label}"
         with self._lock:
-            if self._candles and self._current_bucket == label:
+            if self._candles and self._current_bucket == bkey:
                 c = self._candles[-1]
                 c.high = max(c.high, ltp)
                 c.low = min(c.low, ltp)
                 c.close = ltp
                 c.volume += max(volume_delta, 100.0)
+                if not c.date:
+                    c.date = date_str
             else:
-                self._current_bucket = label
-                self._candles.append(Candle(label, ltp, ltp, ltp, ltp, max(volume_delta, 1000.0)))
+                self._current_bucket = bkey
+                self._candles.append(Candle(label, ltp, ltp, ltp, ltp, max(volume_delta, 1000.0), date=date_str))
                 if len(self._candles) > self.max_bars:
                     self._candles.pop(0)
 
     def snapshot(self) -> List[Candle]:
         with self._lock:
-            return [Candle(c.timestamp, c.open, c.high, c.low, c.close, c.volume) for c in self._candles]
+            return [Candle(c.timestamp, c.open, c.high, c.low, c.close, c.volume, date=c.date) for c in self._candles]
 
 
 @dataclass
@@ -354,7 +373,7 @@ class BaseBrokerAdapter(ABC):
     ) -> MarketSnapshot:
         if not candles:
             now_lbl = datetime.now(IST).strftime("%H:%M")
-            candles = [Candle(now_lbl, prev_close, max(prev_close, spot), min(prev_close, spot), spot, 150_000)]
+            candles = [Candle(now_lbl, prev_close, max(prev_close, spot), min(prev_close, spot), spot, 150_000, date=datetime.now(IST).strftime('%Y-%m-%d'))]
 
         atm = int(round(spot / NIFTY_STRIKE_STEP) * NIFTY_STRIKE_STEP)
         atm_row = min(chain, key=lambda r: abs(r.strike - atm))
@@ -720,7 +739,7 @@ class DhanHQAdapter(BaseBrokerAdapter):
                 hist.get("close", []), hist.get("volume", []), hist.get("timestamp", []),
             )
             parsed = [
-                Candle(datetime.fromtimestamp(t, IST).strftime("%H:%M"), float(o), float(h), float(l), float(c), float(v or 120000))
+                Candle(datetime.fromtimestamp(t, IST).strftime("%H:%M"), float(o), float(h), float(l), float(c), float(v or 120000), date=datetime.fromtimestamp(t, IST).strftime("%Y-%m-%d"))
                 for o, h, l, c, v, t in zip(opens, highs, lows, closes, vols, ts_list)
             ]
             if parsed:
@@ -1131,7 +1150,7 @@ class UpstoxAdapter(BaseBrokerAdapter):
             if len(raw_c) >= 2 and str(raw_c[0][0]) > str(raw_c[-1][0]):
                 raw_c = list(reversed(raw_c))
             parsed = [
-                Candle(str(r[0])[11:16], float(r[1]), float(r[2]), float(r[3]), float(r[4]), float(r[5] or 120000))
+                Candle(str(r[0])[11:16], float(r[1]), float(r[2]), float(r[3]), float(r[4]), float(r[5] or 120000), date=str(r[0])[:10] if len(str(r[0])) >= 10 else datetime.now(IST).strftime("%Y-%m-%d"))
                 for r in raw_c[-120:]
             ]
             if parsed:
@@ -1369,7 +1388,7 @@ class FyersAdapter(BaseBrokerAdapter):
         # 3. Intraday candles (4-day lookback guarantees populated bars at 09:15 open & after-hours)
         now_ist = datetime.now(IST)
         today_str = now_ist.strftime("%Y-%m-%d")
-        from_str = (now_ist - timedelta(days=4)).strftime("%Y-%m-%d")
+        from_str = (now_ist - timedelta(days=7)).strftime("%Y-%m-%d")
         candles = self.aggregator.snapshot()
         try:
             hist_params = {
@@ -1378,7 +1397,6 @@ class FyersAdapter(BaseBrokerAdapter):
                 "date_format": "1",
                 "range_from": from_str,
                 "range_to": today_str,
-                "cont_flag": "1",
             }
             if sdk is not None and hasattr(sdk, "history"):
                 hist = sdk.history(data=hist_params)
@@ -1386,7 +1404,7 @@ class FyersAdapter(BaseBrokerAdapter):
                 h_qs = urllib.parse.urlencode(hist_params)
                 hist = _http_json(f"{self.BASE_URL}/history?{h_qs}", self._headers(), timeout=self.config.timeout_sec)
             parsed = [
-                Candle(datetime.fromtimestamp(int(r[0]), IST).strftime("%H:%M"), float(r[1]), float(r[2]), float(r[3]), float(r[4]), float(r[5] or 120000))
+                Candle(datetime.fromtimestamp(int(r[0]), IST).strftime("%H:%M"), float(r[1]), float(r[2]), float(r[3]), float(r[4]), float(r[5] or 120000), date=datetime.fromtimestamp(int(r[0]), IST).strftime("%Y-%m-%d"))
                 for r in (hist.get("candles", []) if isinstance(hist, dict) else [])
             ][-120:]
             if parsed:
