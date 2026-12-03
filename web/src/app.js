@@ -938,6 +938,324 @@ function syncControlSelects(data) {
   }
 }
 
+// --- ATM CE & PE Chart Signal Desktop Notifications (shared storage key with Pages build) ---
+const ATM_ALERT_PREFS_KEY = 'nifty_atm_alerts_v1';
+let atmWebAudioCtx = null;
+const atmAlertsWeb = {
+  enabled: true,
+  sound: true,
+  scope: 'all',
+  ready: false,
+  lastLogSigKey: '',
+  activeSide: null,
+  sentKeys: new Set(),
+  history: [],
+};
+const escWeb = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+function loadAtmAlertPrefsWeb() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(ATM_ALERT_PREFS_KEY) || 'null');
+    if (raw && typeof raw === 'object') {
+      if (typeof raw.enabled === 'boolean') atmAlertsWeb.enabled = raw.enabled;
+      if (typeof raw.sound === 'boolean') atmAlertsWeb.sound = raw.sound;
+      if (['all', 'pair_markers', 'entry', 'strong'].includes(raw.scope)) atmAlertsWeb.scope = raw.scope;
+    }
+  } catch (_) { /* ignore */ }
+}
+function saveAtmAlertPrefsWeb() {
+  try {
+    localStorage.setItem(ATM_ALERT_PREFS_KEY, JSON.stringify({
+      enabled: atmAlertsWeb.enabled,
+      sound: atmAlertsWeb.sound,
+      scope: atmAlertsWeb.scope,
+    }));
+  } catch (_) { /* ignore */ }
+}
+loadAtmAlertPrefsWeb();
+
+function atmPermWeb() {
+  if (typeof window === 'undefined' || !('Notification' in window)) return 'unsupported';
+  return window.Notification.permission || 'default';
+}
+function makeAtmIconWeb(kind) {
+  const bg = kind === 'ce' ? '%2323b87a' : kind === 'pe' ? '%23e54858' : '%23f59e0b';
+  const glyph = kind === 'ce' ? 'CE%E2%96%B2' : kind === 'pe' ? 'PE%E2%96%BC' : 'EXIT';
+  return `data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96"><rect width="96" height="96" rx="20" fill="%230f141c"/><rect x="6" y="6" width="84" height="84" rx="16" fill="${bg}" fill-opacity="0.18" stroke="${bg}" stroke-width="4"/><text x="48" y="57" text-anchor="middle" font-family="monospace" font-weight="800" font-size="24" fill="${bg}">${glyph}</text></svg>`;
+}
+function playAtmChimeWeb(kind) {
+  if (!atmAlertsWeb.sound) return;
+  try {
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (!Ctx) return;
+    if (!atmWebAudioCtx) atmWebAudioCtx = new Ctx();
+    if (atmWebAudioCtx.state === 'suspended') atmWebAudioCtx.resume().catch(() => {});
+    const now = atmWebAudioCtx.currentTime;
+    const notes = kind === 'ce' ? [587.33, 880.0] : kind === 'pe' ? [523.25, 783.99] : [659.25, 440.0];
+    notes.forEach((freq, idx) => {
+      const osc = atmWebAudioCtx.createOscillator();
+      const gain = atmWebAudioCtx.createGain();
+      osc.type = kind === 'exit' ? 'triangle' : 'sine';
+      osc.frequency.setValueAtTime(freq, now + idx * 0.09);
+      gain.gain.setValueAtTime(0.0001, now + idx * 0.09);
+      gain.gain.exponentialRampToValueAtTime(0.08, now + idx * 0.09 + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + idx * 0.09 + 0.16);
+      osc.connect(gain);
+      gain.connect(atmWebAudioCtx.destination);
+      osc.start(now + idx * 0.09);
+      osc.stop(now + idx * 0.09 + 0.17);
+    });
+  } catch (_) { /* ignore */ }
+}
+function focusAtmLegWeb(side) {
+  const card = $(side === 'PE' ? 'atmPeCard' : 'atmCeCard') || $('atmTwinPanel');
+  if (card) {
+    card.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    card.classList.remove('atm-alert-flash');
+    void card.offsetWidth;
+    card.classList.add('atm-alert-flash');
+  }
+}
+function renderAtmAlertUiWeb() {
+  const perm = atmPermWeb();
+  const armed = atmAlertsWeb.enabled && perm === 'granted';
+  const needsPerm = atmAlertsWeb.enabled && perm === 'default';
+  for (const id of ['btnAtmAlerts', 'btnTwinAlerts']) {
+    const btn = $(id);
+    if (!btn) continue;
+    btn.classList.toggle('armed', armed);
+    btn.classList.toggle('needs-perm', needsPerm);
+    if (id === 'btnAtmAlerts') {
+      btn.textContent = !atmAlertsWeb.enabled
+        ? '🔕 ATM Alerts: OFF'
+        : perm === 'granted'
+          ? '🔔 ATM Alerts: ON'
+          : perm === 'default'
+            ? '🔔 Allow ATM Alerts'
+            : '🔔 ATM Alerts (In-App)';
+    } else {
+      btn.textContent = !atmAlertsWeb.enabled ? '🔕 Alerts OFF' : perm === 'granted' ? '🔔 Alerts ON' : '🔔 Allow Alerts';
+    }
+  }
+  if ($('chkAtmAlertsOn')) $('chkAtmAlertsOn').checked = atmAlertsWeb.enabled;
+  if ($('chkAtmAlertSound')) $('chkAtmAlertSound').checked = atmAlertsWeb.sound;
+  if ($('selAtmAlertScope')) $('selAtmAlertScope').value = atmAlertsWeb.scope;
+  const permEl = $('atmPermStatus');
+  if (permEl) {
+    permEl.textContent = perm === 'granted'
+      ? 'OS Desktop Granted ✓'
+      : perm === 'default'
+        ? 'Needs Permission (Click Allow)'
+        : perm === 'denied'
+          ? 'Blocked in Browser Settings (In-App Active)'
+          : 'Unsupported (In-App Active)';
+    permEl.className = `mono ${perm === 'granted' ? 'bull' : perm === 'default' ? 'warn' : 'muted'}`;
+  }
+  if ($('btnGrantAtmPerm')) $('btnGrantAtmPerm').classList.toggle('hidden', perm !== 'default');
+  const histEl = $('atmAlertHistory');
+  if (histEl) {
+    histEl.innerHTML = atmAlertsWeb.history.length
+      ? atmAlertsWeb.history.map((h) => {
+          const cls = h.kind === 'ce' ? 'bull' : h.kind === 'pe' ? 'bear' : 'warn';
+          return `<div data-atm-hist-side="${h.side || 'CE'}" style="padding:6px 8px;border:1px solid var(--border);border-radius:6px;background:var(--bg);cursor:pointer">
+            <div style="display:flex;justify-content:space-between;gap:6px"><strong class="${cls}">${escWeb(h.title)}</strong><span class="muted">${escWeb(h.via)}</span></div>
+            <div class="muted" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escWeb(h.body)}</div>
+          </div>`;
+        }).join('')
+      : `<div class="muted" style="padding:8px;text-align:center">Waiting for next live ATM CE or ATM PE chart signal…</div>`;
+  }
+}
+function pushAtmBannerWeb(item, via) {
+  const stack = $('atmAlertStack');
+  if (!stack) return;
+  while (stack.children.length >= 3) stack.firstElementChild.remove();
+  const perm = atmPermWeb();
+  const card = document.createElement('div');
+  card.className = `atm-alert-card ${item.kind || 'ce'}`;
+  card.dataset.atmSide = item.side || 'CE';
+  const cls = item.kind === 'ce' ? 'bull' : item.kind === 'pe' ? 'bear' : 'warn';
+  card.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;font-size:12px">
+      <strong class="${cls}">${escWeb(item.title)}</strong>
+      <button type="button" data-dismiss-atm-card style="background:transparent;border:0;color:var(--fg-muted);cursor:pointer">✕</button>
+    </div>
+    <div class="muted" style="font-size:11px;margin-top:3px">${escWeb(item.body)}</div>
+    <div class="muted" style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-top:5px;font-size:10px">
+      <span>${via === 'OS Desktop' ? '✓ Sent to OS Desktop · Click to view ATM chart' : 'Click to focus ATM chart'}</span>
+      ${perm === 'default' ? '<button type="button" data-grant-os-inline class="btn btn-primary btn-sm" style="padding:2px 6px;font-size:10px">Allow OS Popups</button>' : ''}
+    </div>`;
+  stack.appendChild(card);
+  setTimeout(() => { if (card.parentElement) card.remove(); }, 6500);
+}
+function dispatchAtmAlertWeb(item, force = false) {
+  if (!atmAlertsWeb.enabled && !force) return false;
+  let via = 'In-App Banner';
+  const perm = atmPermWeb();
+  const icon = makeAtmIconWeb(item.kind);
+  if (perm === 'granted') {
+    try {
+      const n = new window.Notification(item.title, {
+        body: item.body,
+        tag: item.tag || `nifty-atm-${Date.now()}`,
+        icon,
+        badge: icon,
+        renotify: true,
+        silent: false,
+      });
+      n.onclick = () => {
+        try { window.focus(); } catch (_) {}
+        focusAtmLegWeb(item.side || 'CE');
+        try { n.close(); } catch (_) {}
+      };
+      via = 'OS Desktop';
+    } catch (_) {
+      try {
+        if (navigator.serviceWorker && navigator.serviceWorker.getRegistration) {
+          navigator.serviceWorker.getRegistration().then((reg) => {
+            if (reg && reg.showNotification) reg.showNotification(item.title, { body: item.body, tag: item.tag, icon });
+          });
+          via = 'OS Desktop';
+        }
+      } catch (__) { /* fallback */ }
+    }
+  }
+  playAtmChimeWeb(item.kind);
+  pushAtmBannerWeb(item, via);
+  atmAlertsWeb.history.unshift({ ...item, via });
+  if (atmAlertsWeb.history.length > 12) atmAlertsWeb.history.pop();
+  renderAtmAlertUiWeb();
+  return via === 'OS Desktop';
+}
+function checkWebAtmSignals(data) {
+  if (!data || !data.evaluation || !data.live_moneyness) return;
+  const ev = data.evaluation;
+  const mb = data.live_moneyness;
+  const ceAtm = mb.ce && mb.ce.atm, peAtm = mb.pe && mb.pe.atm;
+  if (!ceAtm || !peAtm) return;
+  const logs = data.signals_log || [];
+  const s0 = logs[0] || null;
+  const s0Key = s0 ? `${s0.date || data.stream_date || ''}|${s0.time}|${s0.signal}` : '';
+  if (!atmAlertsWeb.ready) {
+    atmAlertsWeb.lastLogSigKey = s0Key;
+    if (s0) {
+      atmAlertsWeb.activeSide = s0.signal.includes('BUY') ? 'CE' : s0.signal.includes('SELL') ? 'PE' : null;
+    }
+    atmAlertsWeb.ready = true;
+    renderAtmAlertUiWeb();
+    return;
+  }
+  const rememberKey = (k) => {
+    if (atmAlertsWeb.sentKeys.has(k)) return false;
+    atmAlertsWeb.sentKeys.add(k);
+    if (atmAlertsWeb.sentKeys.size > 160) atmAlertsWeb.sentKeys.delete(atmAlertsWeb.sentKeys.values().next().value);
+    return true;
+  };
+  if (s0 && s0Key !== atmAlertsWeb.lastLogSigKey) {
+    atmAlertsWeb.lastLogSigKey = s0Key;
+    const stampedSig = s0.signal || '';
+    const barDate = s0.date || data.stream_date || '';
+    const barTime = s0.time || '';
+    const spotPx = Number(s0.spot || data.spot || 0);
+    if (stampedSig === 'STRONG BUY' || stampedSig === 'BUY' || stampedSig === 'STRONG SELL' || stampedSig === 'SELL') {
+      const isBull = stampedSig.includes('BUY');
+      const isStrong = stampedSig.startsWith('STRONG');
+      const entrySide = isBull ? 'CE' : 'PE';
+      const oppSide = isBull ? 'PE' : 'CE';
+      const entryLeg = isBull ? ceAtm : peAtm;
+      const oppLeg = isBull ? peAtm : ceAtm;
+
+      const fireOppExit = atmAlertsWeb.scope === 'pair_markers' || (atmAlertsWeb.scope === 'all' && atmAlertsWeb.activeSide === oppSide);
+      if (fireOppExit && rememberKey(`EXIT|${oppSide}|${barDate}|${barTime}`)) {
+        dispatchAtmAlertWeb({
+          kind: 'exit',
+          side: oppSide,
+          tag: `nifty-atm-${oppSide.toLowerCase()}-${barDate}-${barTime}`,
+          title: `🟠 EXIT · ATM ${oppLeg.strike} ${oppSide} @ ₹${Number(oppLeg.ltp).toFixed(1)}`,
+          body: `Opposite ${isStrong ? 'STRONG BUY' : 'BUY'} ${entrySide} printed on ${barTime} IST | Exit / trail ATM ${oppLeg.strike} ${oppSide} · Spot ${fmt(spotPx, 1)}`,
+        });
+      }
+      if (!(atmAlertsWeb.scope === 'strong' && !isStrong)) {
+        const buyLbl = isStrong ? 'STRONG BUY' : 'BUY';
+        if (rememberKey(`${buyLbl}|${entrySide}|${barDate}|${barTime}`)) {
+          dispatchAtmAlertWeb({
+            kind: entrySide.toLowerCase(),
+            side: entrySide,
+            tag: `nifty-atm-${entrySide.toLowerCase()}-${barDate}-${barTime}`,
+            title: `${entrySide === 'CE' ? '🟢' : '🔴'} ${buyLbl} · ATM ${entryLeg.strike} ${entrySide} @ ₹${Number(entryLeg.ltp).toFixed(1)}`,
+            body: `SL ₹${Number(entryLeg.sl).toFixed(1)} · T1 ₹${Number(entryLeg.t1).toFixed(1)} · T2 ₹${Number(entryLeg.t2).toFixed(1)} | Δ ${Number(entryLeg.delta).toFixed(2)} · IV ${Number(entryLeg.iv).toFixed(1)}% | Spot ${fmt(spotPx, 1)} · Score ${Number(ev.composite_score) >= 0 ? '+' : ''}${Number(ev.composite_score).toFixed(0)} · OC ${Math.round(Number(ev.oc_confidence || 0))}% (${barTime} IST)`,
+          });
+        }
+      }
+      atmAlertsWeb.activeSide = entrySide;
+      return;
+    }
+  }
+  const lastBar = (data.candles || [])[data.candles.length - 1];
+  if (lastBar && atmAlertsWeb.activeSide && (atmAlertsWeb.scope === 'all' || atmAlertsWeb.scope === 'pair_markers')) {
+    const actSide = atmAlertsWeb.activeSide;
+    const ocR = Number(ev.oc_flow_recent || 0);
+    const flowAgainst = Boolean(ev.oc_flow_reversal && ((actSide === 'CE' && ocR <= -0.40) || (actSide === 'PE' && ocR >= 0.40)));
+    const cutoffExit = ev.session_regime === 'CLOSING_CUTOFF';
+    if (flowAgainst || cutoffExit) {
+      const actLeg = actSide === 'CE' ? ceAtm : peAtm;
+      const barDate = lastBar.date || data.stream_date || '';
+      const barTime = lastBar.timestamp || '';
+      if (rememberKey(`FLOW_EXIT|${actSide}|${barDate}|${barTime}`)) {
+        dispatchAtmAlertWeb({
+          kind: 'exit',
+          side: actSide,
+          tag: `nifty-atm-${actSide.toLowerCase()}-exit-${barDate}-${barTime}`,
+          title: `🟠 EXIT · ATM ${actLeg.strike} ${actSide} @ ₹${Number(actLeg.ltp).toFixed(1)} (${cutoffExit ? '15:10 Cutoff' : '15m OI Reversal'})`,
+          body: `${cutoffExit ? 'NSE 15:10 IST closing cutoff — square off intraday ATM leg' : `15m Near-ATM OI flipped against ${actSide} (${(ocR * 100).toFixed(0)} idx)`} · Spot ${fmt(data.spot || lastBar.close, 1)} (${barTime} IST)`,
+        });
+      }
+      atmAlertsWeb.activeSide = null;
+    }
+  }
+}
+async function requestAtmPermWeb(sendSample = false) {
+  if (!('Notification' in window)) {
+    showToast('Browser Notification API unavailable here — live in-app banner + audio alerts active.', 'warn');
+    renderAtmAlertUiWeb();
+    if (sendSample) sendTestAtmAlertWeb();
+    return 'unsupported';
+  }
+  let perm = window.Notification.permission;
+  if (perm === 'default') {
+    try { perm = await window.Notification.requestPermission(); } catch (_) {}
+  }
+  renderAtmAlertUiWeb();
+  if (perm === 'granted') {
+    atmAlertsWeb.enabled = true;
+    saveAtmAlertPrefsWeb();
+    renderAtmAlertUiWeb();
+    if (sendSample) sendTestAtmAlertWeb();
+    else showToast('🔔 Desktop Notifications enabled for ATM CE & PE chart signals!', 'ok');
+  } else if (perm === 'denied') {
+    showToast('OS Notifications are blocked in site settings — using In-App + Audio alerts.', 'warn');
+    if (sendSample) sendTestAtmAlertWeb();
+  }
+  return perm;
+}
+function sendTestAtmAlertWeb() {
+  const data = ui.latestData || {};
+  const lm = data.live_moneyness || {};
+  const ev = data.evaluation || {};
+  const ce = (lm.ce && lm.ce.atm) || { strike: 25900, ltp: 196.4, sl: 170.0, t1: 236.0, t2: 262.4, delta: 0.52, iv: 15.1 };
+  const pe = (lm.pe && lm.pe.atm) || { strike: 25900, ltp: 181.2, sl: 156.5, t1: 218.2, t2: 242.9, delta: -0.48, iv: 15.8 };
+  const preferPe = ev.signal === 'STRONG SELL' || ev.signal === 'SELL';
+  const leg = preferPe ? pe : ce;
+  const side = preferPe ? 'PE' : 'CE';
+  const ts = ((data.candles || []).slice(-1)[0]?.timestamp) || 'LIVE';
+  dispatchAtmAlertWeb({
+    kind: side.toLowerCase(),
+    side,
+    tag: `nifty-atm-test-${Date.now()}`,
+    title: `${side === 'CE' ? '🟢' : '🔴'} TEST · ATM ${leg.strike} ${side} @ ₹${Number(leg.ltp).toFixed(1)}`,
+    body: `SL ₹${Number(leg.sl).toFixed(1)} · T1 ₹${Number(leg.t1).toFixed(1)} · T2 ₹${Number(leg.t2).toFixed(1)} | ATM CE ₹${Number(ce.ltp).toFixed(1)} · PE ₹${Number(pe.ltp).toFixed(1)} | Spot ${fmt(data.spot || 25920, 1)} (${ts} IST)`,
+  }, true);
+}
+
 function renderAll(data) {
   reconcileBufferShift(data);
   ui.latestData = data;
@@ -953,6 +1271,7 @@ function renderAll(data) {
   renderHeader(data);
   renderRightRail(data);
   renderActiveTab(data);
+  checkWebAtmSignals(data);
 }
 
 // --- Broker Modal Helper ---
@@ -2088,6 +2407,74 @@ initCustomizer({
 });
 
 // Boot via SSE + Initial Snapshot
+function openAtmAlertModalWeb() {
+  if (atmAlertsWeb.enabled && atmPermWeb() === 'default') requestAtmPermWeb(false);
+  renderAtmAlertUiWeb();
+  if ($('atmAlertModal')) $('atmAlertModal').classList.remove('hidden');
+}
+function closeAtmAlertModalWeb() {
+  if ($('atmAlertModal')) $('atmAlertModal').classList.add('hidden');
+}
+if ($('btnAtmAlerts')) $('btnAtmAlerts').addEventListener('click', openAtmAlertModalWeb);
+if ($('btnTwinAlerts')) $('btnTwinAlerts').addEventListener('click', openAtmAlertModalWeb);
+if ($('btnCloseAtmAlerts')) $('btnCloseAtmAlerts').addEventListener('click', closeAtmAlertModalWeb);
+if ($('btnDoneAtmAlerts')) $('btnDoneAtmAlerts').addEventListener('click', closeAtmAlertModalWeb);
+if ($('atmAlertModal')) $('atmAlertModal').addEventListener('click', (e) => { if (e.target === $('atmAlertModal')) closeAtmAlertModalWeb(); });
+if ($('chkAtmAlertsOn')) $('chkAtmAlertsOn').addEventListener('change', (e) => {
+  atmAlertsWeb.enabled = e.target.checked;
+  saveAtmAlertPrefsWeb();
+  if (atmAlertsWeb.enabled && atmPermWeb() === 'default') requestAtmPermWeb(false);
+  else renderAtmAlertUiWeb();
+});
+if ($('btnGrantAtmPerm')) $('btnGrantAtmPerm').addEventListener('click', () => requestAtmPermWeb(true));
+if ($('selAtmAlertScope')) $('selAtmAlertScope').addEventListener('change', (e) => {
+  atmAlertsWeb.scope = e.target.value;
+  saveAtmAlertPrefsWeb();
+  renderAtmAlertUiWeb();
+});
+if ($('chkAtmAlertSound')) $('chkAtmAlertSound').addEventListener('change', (e) => {
+  atmAlertsWeb.sound = e.target.checked;
+  saveAtmAlertPrefsWeb();
+  if (atmAlertsWeb.sound) playAtmChimeWeb('ce');
+});
+if ($('btnTestAtmAlert')) $('btnTestAtmAlert').addEventListener('click', async () => {
+  if (atmPermWeb() === 'default') await requestAtmPermWeb(true);
+  else sendTestAtmAlertWeb();
+});
+if ($('btnClearAtmAlertHist')) $('btnClearAtmAlertHist').addEventListener('click', () => {
+  atmAlertsWeb.history = [];
+  renderAtmAlertUiWeb();
+});
+if ($('atmAlertHistory')) $('atmAlertHistory').addEventListener('click', (e) => {
+  const row = e.target.closest('[data-atm-hist-side]');
+  if (!row) return;
+  closeAtmAlertModalWeb();
+  focusAtmLegWeb(row.dataset.atmHistSide);
+});
+if ($('atmAlertStack')) $('atmAlertStack').addEventListener('click', (e) => {
+  if (e.target.closest('[data-dismiss-atm-card]')) {
+    const c = e.target.closest('.atm-alert-card');
+    if (c) c.remove();
+    return;
+  }
+  if (e.target.closest('[data-grant-os-inline]')) {
+    e.stopPropagation();
+    requestAtmPermWeb(true);
+    return;
+  }
+  const card = e.target.closest('.atm-alert-card');
+  if (card) {
+    focusAtmLegWeb(card.dataset.atmSide || 'CE');
+    card.remove();
+  }
+});
+window.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && $('atmAlertModal') && !$('atmAlertModal').classList.contains('hidden')) {
+    closeAtmAlertModalWeb();
+  }
+});
+renderAtmAlertUiWeb();
+
 fetchSnapshot().then(renderAll).catch(() => {});
 connectLiveStream(
   (data) => renderAll(data),

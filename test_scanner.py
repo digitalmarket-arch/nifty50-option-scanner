@@ -1367,6 +1367,111 @@ class TestFullStackAppServerV4(unittest.TestCase):
         for token in ("function setWebChartTimeframe(", "function toggleWebTfSync("):
             self.assertIn(token, web_app)
 
+    def test_v44_oi_wall_headwind_and_trade_management_precision(self) -> None:
+        import copy
+
+        # 1. Buying right under an actively defended Call OI wall (ce_chg_oi > 0 within 35 pts) is vetoed
+        bull = build_synthetic_snapshot("bull_breakout", seed=7)
+        bull.candles[-1].timestamp = "10:30"
+        atm = int(round(bull.spot / 50) * 50)
+        wall_strike = atm if atm >= bull.spot else atm + 50
+        bull.spot = float(wall_strike - 18)
+        bull.candles[-1].close = bull.spot
+        defended = copy.deepcopy(bull)
+        for r in defended.option_chain:
+            if r.strike == wall_strike:
+                r.ce_oi = 95_00_000
+                r.ce_chg_oi = 18_50_000  # Writers actively defending resistance ceiling
+            else:
+                r.pe_chg_oi = int(r.pe_chg_oi * 0.25)
+                r.ce_chg_oi = int(abs(r.ce_chg_oi) * 0.15)
+        res_defended = evaluate_scanner(defended)
+        self.assertEqual(res_defended.signal, "NEUTRAL")
+
+        # When that exact same Call wall UNWINDS (short-covering squeeze, ce_chg_oi < 0), STRONG BUY fires!
+        squeeze = copy.deepcopy(bull)
+        for r in squeeze.option_chain:
+            if r.strike == wall_strike:
+                r.ce_oi = 95_00_000
+                r.ce_chg_oi = -18_50_000
+        res_squeeze = evaluate_scanner(squeeze)
+        self.assertIn(res_squeeze.signal, ("BUY", "STRONG BUY"))
+
+        # 2. Selling right into an actively defended Put OI support floor (pe_chg_oi > 0 within 35 pts) is vetoed
+        bear = build_synthetic_snapshot("bear_distribution", seed=11)
+        bear.candles[-1].timestamp = "10:30"
+        atm_b = int(round(bear.spot / 50) * 50)
+        put_wall = atm_b if atm_b <= bear.spot else atm_b - 50
+        bear.spot = float(put_wall + 18)
+        bear.candles[-1].close = bear.spot
+        for r in bear.option_chain:
+            if r.strike == put_wall:
+                r.pe_oi = 95_00_000
+                r.pe_chg_oi = 19_00_000  # Put writers actively defending support floor
+            else:
+                r.ce_chg_oi = int(r.ce_chg_oi * 0.25)
+                r.pe_chg_oi = int(abs(r.pe_chg_oi) * 0.15)
+        res_put_defended = evaluate_scanner(bear)
+        self.assertEqual(res_put_defended.signal, "NEUTRAL")
+
+        # 3. Walk-forward v4.4 quality bar: >= 85% win rate, PF > 50, Max DD < ₹250
+        bt = run_ab_backtest(sessions=5, seed=2026)
+        v4 = bt["v4_pro"]
+        self.assertGreaterEqual(v4["win_rate_pct"], 85.0)
+        self.assertGreater(v4["profit_factor"], 50.0)
+        self.assertLess(v4["max_drawdown_rs"], 250.0)
+
+    def test_atm_ce_pe_desktop_notifications_wired_in_all_frontends(self) -> None:
+        from pathlib import Path
+
+        root = Path(__file__).resolve().parent
+        docs = (root / "docs" / "index.html").read_text(encoding="utf-8")
+        standalone = (root / "nifty50_option_scanner.html").read_text(encoding="utf-8")
+        self.assertEqual(docs, standalone)
+        web_html = (root / "web" / "index.html").read_text(encoding="utf-8")
+        web_app = (root / "web" / "src" / "app.js").read_text(encoding="utf-8")
+        web_css = (root / "web" / "styles" / "main.css").read_text(encoding="utf-8")
+
+        for html in (docs, web_html):
+            for token in (
+                'id="btnAtmAlerts"',
+                'id="btnTwinAlerts"',
+                'id="atmAlertModal"',
+                'id="chkAtmAlertsOn"',
+                'id="atmPermStatus"',
+                'id="btnGrantAtmPerm"',
+                'id="selAtmAlertScope"',
+                'id="chkAtmAlertSound"',
+                'id="btnTestAtmAlert"',
+                'id="atmAlertHistory"',
+                'id="atmAlertStack"',
+                'value="pair_markers"',
+            ):
+                self.assertIn(token, html)
+
+        for token in (
+            "nifty_atm_alerts_v1",
+            "function dispatchAtmDesktopAlert(",
+            "function processAtmChartSignals(",
+            "function requestAtmNotificationPermission(",
+            "function sendTestAtmAlert(",
+            "new window.Notification(",
+        ):
+            self.assertIn(token, docs)
+
+        for token in (
+            "nifty_atm_alerts_v1",
+            "function dispatchAtmAlertWeb(",
+            "function checkWebAtmSignals(",
+            "function requestAtmPermWeb(",
+            "function sendTestAtmAlertWeb(",
+            "new window.Notification(",
+        ):
+            self.assertIn(token, web_app)
+
+        self.assertIn(".atm-alert-stack", web_css)
+        self.assertIn(".atm-alert-card", web_css)
+
 
 if __name__ == "__main__":
     unittest.main()

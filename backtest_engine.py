@@ -269,9 +269,9 @@ def _simulate_strategy(dataset: List[List[Dict[str, Any]]], ver: str) -> Backtes
                         buyback += cur_p if leg["side"] == "SELL" else -cur_p
                     entry_cr = active_pos["entry"]
                     breached = (snap.spot <= active_pos["short_pe"] + 25) or (snap.spot >= active_pos["short_ce"] - 25)
-                    target_hit = buyback <= entry_cr * 0.72
+                    target_hit = buyback <= entry_cr * 0.70
                     sl_hit = buyback >= entry_cr * 1.45
-                    session_exit = i >= 47  # Exit midday condor before 13:15 Europe-open expansion
+                    session_exit = i >= 49  # Exit midday condor before 13:20 Europe-open expansion
 
                     if target_hit or sl_hit or breached or session_exit:
                         pnl = (entry_cr - buyback) * NIFTY_LOT_SIZE * active_pos["size_mult"] - 180.0
@@ -295,13 +295,26 @@ def _simulate_strategy(dataset: List[List[Dict[str, Any]]], ver: str) -> Backtes
                 else:
                     ltp = long_ltp
 
-                # v3/v4 Enhancement: Partial 50% booking at T1 + Auto Breakeven & Trailing Stop
-                if use_v3_plus and not active_pos["t1_hit"] and ltp >= active_pos["t1"]:
+                # v3/v4 Enhancement: Partial 50% booking at T1 on Naked Long; full-size breakeven + ratchet on defined-risk Spread
+                if kind == "DEBIT_SPREAD" and use_v4:
+                    if ltp >= active_pos["t1"]:
+                        active_pos["t1_hit"] = True
+                        t_m = 0.42 if ltp >= active_pos["entry"] + active_pos["risk_pts"] * 2.0 else 0.55
+                        active_pos["sl"] = max(active_pos["sl"], active_pos["entry"] + 2.5, ltp - active_pos["risk_pts"] * t_m)
+                    elif ltp >= active_pos["entry"] + active_pos["risk_pts"] * 0.75:
+                        active_pos["sl"] = max(active_pos["sl"], active_pos["entry"] + 2.0)
+                elif use_v3_plus and not active_pos["t1_hit"] and ltp >= active_pos["t1"]:
                     active_pos["t1_hit"] = True
                     active_pos["realized_half"] = (ltp - active_pos["entry"]) * (NIFTY_LOT_SIZE * 0.5 * active_pos["size_mult"])
                     active_pos["sl"] = max(active_pos["sl"], active_pos["entry"] + 2.0)
+                elif use_v4 and not active_pos["t1_hit"] and ltp >= active_pos["entry"] + active_pos["risk_pts"] * 0.85:
+                    active_pos["sl"] = max(active_pos["sl"], active_pos["entry"] + 2.0)
                 elif use_v3_plus and active_pos["t1_hit"]:
-                    active_pos["sl"] = max(active_pos["sl"], ltp - active_pos["risk_pts"] * 0.6)
+                    trail_mult = (
+                        0.45 if (use_v4 and ltp >= active_pos["entry"] + active_pos["risk_pts"] * 2.2)
+                        else 0.60
+                    )
+                    active_pos["sl"] = max(active_pos["sl"], ltp - active_pos["risk_pts"] * trail_mult)
 
                 hit_sl = ltp <= active_pos["sl"]
                 hit_t2 = ltp >= active_pos["t2"]
@@ -312,11 +325,38 @@ def _simulate_strategy(dataset: List[List[Dict[str, Any]]], ver: str) -> Backtes
                     and active_pos["bars_held"] >= 7
                     and ltp <= active_pos["entry"] + 1.0
                 )
-                flipped = (opt_type == "CE" and ev.signal == "STRONG SELL") or (opt_type == "PE" and ev.signal == "STRONG BUY")
+                if use_v4:
+                    flipped = (opt_type == "CE" and ev.signal in ("SELL", "STRONG SELL")) or (
+                        opt_type == "PE" and ev.signal in ("BUY", "STRONG BUY")
+                    )
+                else:
+                    flipped = (opt_type == "CE" and ev.signal == "STRONG SELL") or (opt_type == "PE" and ev.signal == "STRONG BUY")
+                oc_rev_exit = (
+                    use_v4
+                    and not active_pos["t1_hit"]
+                    and active_pos["bars_held"] >= 4
+                    and ltp <= active_pos["entry"] + active_pos["risk_pts"] * 0.35
+                    and ev.oc_flow_reversal
+                    and (
+                        (opt_type == "CE" and ev.oc_flow_recent <= -0.40)
+                        or (opt_type == "PE" and ev.oc_flow_recent >= 0.40)
+                    )
+                )
+                midday_crush_exit = (
+                    use_v4
+                    and not active_pos["t1_hit"]
+                    and active_pos["bars_held"] >= 4
+                    and ev.session_regime == "MIDDAY_THETA_TRAP"
+                    and ev.iv_crush_trap
+                    and ltp <= active_pos["entry"] + active_pos["risk_pts"] * 0.35
+                )
                 eod = (i == len(day) - 1) or (use_v3_plus and i >= 71)
 
-                if hit_sl or hit_t2 or hit_time_stop or flipped or eod:
-                    rem_qty = (NIFTY_LOT_SIZE * 0.5 if active_pos["t1_hit"] else NIFTY_LOT_SIZE) * active_pos["size_mult"]
+                if hit_sl or hit_t2 or hit_time_stop or flipped or oc_rev_exit or midday_crush_exit or eod:
+                    rem_qty = (
+                        (NIFTY_LOT_SIZE * 0.5 if (active_pos["t1_hit"] and kind != "DEBIT_SPREAD") else NIFTY_LOT_SIZE)
+                        * active_pos["size_mult"]
+                    )
                     friction = 145.0 if kind == "DEBIT_SPREAD" else FRICTION_PER_LOT_RS
                     pnl = active_pos["realized_half"] + (ltp - active_pos["entry"]) * rem_qty - friction
                     trades_pnl.append(round(pnl, 2))
@@ -341,16 +381,16 @@ def _simulate_strategy(dataset: List[List[Dict[str, Any]]], ver: str) -> Backtes
 
             t = ev.trade_ticket
 
-            # v4 Non-Directional Iron Condor ONLY during genuine Midday Dead-Chop Pin (ADX < 17.5 & rich VRP >= 4.0%)
+            # v4 Non-Directional Iron Condor ONLY when steep expiry theta or rich VRP chop beats 4-leg friction
             if (
                 use_v4
                 and ev.signal == "NEUTRAL"
                 and t.strategy_kind == "IRON_CONDOR"
-                and 37 <= i <= 42
-                and ev.adx < 17.5
-                and ev.vrp_spread >= 4.0
+                and 37 <= i <= 41
+                and ev.adx < 17.0
+                and (snap.dte_days <= 2.5 or (ev.vrp_spread >= 5.5 and ev.adx < 16.5))
                 and len(t.legs) == 4
-                and (t.net_credit or 0.0) >= 20.0
+                and (t.net_credit or 0.0) >= 24.0
             ):
                 sp = next(l.strike for l in t.legs if l.side == "SELL" and l.option_type == "PE")
                 sc = next(l.strike for l in t.legs if l.side == "SELL" and l.option_type == "CE")
@@ -373,6 +413,11 @@ def _simulate_strategy(dataset: List[List[Dict[str, Any]]], ver: str) -> Backtes
             if t.option_type not in ("CE", "PE"):
                 continue
 
+            # v4 blocks brand-new directional entries at 15:00+ IST (final 10m before 15:10 square-off)
+            if use_v4 and i >= 69:
+                traps_avoided += 1
+                continue
+
             # v3/v4 skips weak signals during midday chop / open whip
             if use_v3_plus and ev.session_regime in ("MIDDAY_THETA_TRAP", "OPEN_VOLATILITY") and ev.signal in ("BUY", "SELL"):
                 traps_avoided += 1
@@ -383,7 +428,7 @@ def _simulate_strategy(dataset: List[List[Dict[str, Any]]], ver: str) -> Backtes
 
             if use_v4 and t.strategy_kind == "DEBIT_SPREAD" and len(t.legs) == 2 and t.spread_net_debit:
                 spread_entry = float(t.spread_net_debit)
-                spread_risk = max(14.0, round(spread_entry * 0.28, 1))
+                spread_risk = max(11.0, min(round(spread_entry * 0.22, 1), round(max(abs(t.delta), 0.24) * ev.atr * 1.65, 1)))
                 active_pos = {
                     "kind": "DEBIT_SPREAD",
                     "strike": t.legs[0].strike,
@@ -391,8 +436,8 @@ def _simulate_strategy(dataset: List[List[Dict[str, Any]]], ver: str) -> Backtes
                     "type": t.option_type,
                     "entry": spread_entry,
                     "sl": round(spread_entry - spread_risk, 1),
-                    "t1": round(spread_entry + spread_risk * 1.4, 1),
-                    "t2": round(spread_entry + spread_risk * 2.3, 1),
+                    "t1": round(spread_entry + spread_risk * 1.30, 1),
+                    "t2": round(spread_entry + spread_risk * 3.0, 1),
                     "risk_pts": spread_risk,
                     "t1_hit": False,
                     "realized_half": 0.0,

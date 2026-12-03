@@ -1073,3 +1073,13 @@ tr.atm-row { background: var(--surface-hover); font-weight: 700; }
 .tf-sync-btn { display: inline-flex; align-items: center; gap: 3px; padding: 3px 8px; border-radius: 6px; font-size: 11px; font-weight: 700; cursor: pointer; border: 1px solid var(--border); background: var(--surface-2); color: var(--fg-muted); }
 .tf-sync-btn.on { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 15%, transparent); color: var(--accent); }
 .stream-date-pill { display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px; border-radius: 6px; border: 1px solid var(--border); background: var(--surface-2); font-size: 11px; font-weight: 600; }
+.atm-alert-btn.armed { border-color: var(--bull); color: var(--bull); background: var(--bull-soft); }
+.atm-alert-btn.needs-perm { border-color: var(--warn); color: var(--warn); background: var(--warn-soft); }
+.atm-alert-stack { position: fixed; top: 14px; right: 14px; z-index: 1250; display: flex; flex-direction: column; gap: 8px; max-width: 370px; width: calc(100vw - 28px); pointer-events: none; }
+.atm-alert-card { pointer-events: auto; border-radius: var(--radius-md); border: 1px solid var(--border); background: var(--surface); color: var(--fg); padding: 9px 11px; box-shadow: var(--shadow-md); cursor: pointer; transition: transform 140ms ease; }
+.atm-alert-card:hover { transform: translateY(-1px); }
+.atm-alert-card.ce { border-left: 4px solid var(--bull); }
+.atm-alert-card.pe { border-left: 4px solid var(--bear); }
+.atm-alert-card.exit { border-left: 4px solid var(--warn); }
+@keyframes atmWebCardFlash { 0%, 100% { box-shadow: none; } 35% { box-shadow: 0 0 0 3px var(--accent), 0 0 22px color-mix(in srgb, var(--accent) 45%, transparent); } }
+.atm-alert-flash { animation: atmWebCardFlash 1.2s ease-in-out 2; }

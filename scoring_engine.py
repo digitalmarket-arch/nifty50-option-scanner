@@ -1681,26 +1681,46 @@ def evaluate_scanner(
     htf_aligned = htf_bull_ok if composite >= 0 else htf_bear_ok
     session_ok = not session_cutoff
     # Option-Chain Directional Confirmation (Mandatory on v4 for BOTH Strong and Moderate signals!)
-    # v4.3: also requires a trustworthy chain read (confidence) and no FRESH 15-min flow running against the trade.
+    # v4.4: blocks buying right into an actively defended OI wall, enforces Gamma/Theta convexity edge,
+    # requires multi-pillar + technical alignment on moderate signals, and adapts to 15m OI velocity.
+    wall_headwind_bull = (
+        use_v4
+        and (0.0 <= max_ce_row.strike - spot <= 35.0)
+        and (max_ce_row.ce_chg_oi >= max(1_00_000, int(max_ce_row.ce_oi * 0.04)))
+    )
+    wall_headwind_bear = (
+        use_v4
+        and (0.0 <= spot - max_pe_row.strike <= 35.0)
+        and (max_pe_row.pe_chg_oi >= max(1_00_000, int(max_pe_row.pe_oi * 0.04)))
+    )
     oc_conf_ok = (oc_confidence >= 45.0) if use_v4 else True
     oc_bull_ok = (
         (oi_sc >= 12.0) and (oc_pillar_sc >= 14.0) and ce_above_vwap and oc_conf_ok
+        and not wall_headwind_bull
         and not (use_v4 and oc_recent_avail and oc_recent <= -OC_REVERSAL_THRESHOLD)
     )
     oc_bear_ok = (
         (oi_sc <= -12.0) and (oc_pillar_sc <= -14.0) and pe_above_vwap and oc_conf_ok
+        and not wall_headwind_bear
         and not (use_v4 and oc_recent_avail and oc_recent >= OC_REVERSAL_THRESHOLD)
     )
     oc_aligned = oc_bull_ok if composite >= 0 else oc_bear_ok
     alpha_ok = (not iv_crush_trap) and (ce_above_vwap if composite >= 0 else pe_above_vwap)
     range_not_exhausted = not chasing_exhausted
-    vol_edge_ok = (vrp_spread <= 7.0) and (convexity_ratio >= 1.15)
+    vol_edge_ok = (convexity_ratio >= 1.20) and not (vrp_spread > 10.5 and adx < 19.5 and straddle_chg_pct < 0.0)
     min_strong_factors = 18 if use_v4 else (16 if ver == "v3" else 13)
 
-    # Session-adaptive & exhaustion-adaptive entry thresholds
+    # Session-adaptive, exhaustion-adaptive & fresh 15m OI velocity-adaptive entry thresholds
     exhaust_pen = 6.0 if (use_v4 and chasing_exhausted) else 0.0
-    strong_thresh = 45.0 + (session_penalty if use_v3_plus else 0.0) + exhaust_pen
-    mod_thresh = 21.0 + (session_penalty * 0.7 if use_v3_plus else 0.0) + (exhaust_pen * 0.6)
+    if use_v4 and oc_recent_avail and oc_dir != 0:
+        vel_adj = (
+            -2.5 if (oc_recent * oc_dir >= 0.30 and oc_confidence >= 70.0)
+            else (3.5 if oc_recent * oc_dir <= -0.15 else 0.0)
+        )
+    else:
+        vel_adj = 0.0
+    strong_thresh = 45.0 + (session_penalty if use_v3_plus else 0.0) + exhaust_pen + vel_adj
+    mod_thresh = 21.0 + (session_penalty * 0.7 if use_v3_plus else 0.0) + (exhaust_pen * 0.6) + (vel_adj * 0.8)
 
     gates = {
         "Option Chain Priority Confirmation (OI + CE/PE)": oc_aligned,
@@ -1708,7 +1728,7 @@ def evaluate_scanner(
         "Trend Strength (ADX >= 18 or Squeeze)": trend_ok,
         "HTF (15m) Trend Alignment": htf_aligned,
         f"NSE Session Window ({session_regime.replace('_', ' ')})": session_ok,
-        "Straddle Expansion (No Dead Chop)": straddle_not_dead,
+        "Straddle Expansion (No Dead Chop)": straddle_not_dead and (vol_edge_ok if use_v4 else True),
         "Option VWAP & No IV-Crush Trap": alpha_ok,
         f"3+ Pillars & {min_strong_factors}+ Factors Confluence": (
             (bull_pillars >= 3 and bullish_count >= min_strong_factors)
@@ -1719,6 +1739,26 @@ def evaluate_scanner(
     }
 
     extreme_exhaustion_block = use_v4 and chasing_exhausted and range_exhaustion_pct >= 115.0
+    mod_bull_v4_ok = (
+        not use_v4
+        or (
+            (tech_sc >= 5.0 or (tech_sc >= -2.0 and oi_sc >= 45.0 and oc_confidence >= 75.0))
+            and bull_pillars >= 2
+            and near_conv >= 0.40
+            and vol_edge_ok
+            and (htf_bull_ok or (oi_sc >= 38.0 and oc_confidence >= 75.0))
+        )
+    )
+    mod_bear_v4_ok = (
+        not use_v4
+        or (
+            (tech_sc <= -5.0 or (tech_sc <= 2.0 and oi_sc <= -45.0 and oc_confidence >= 75.0))
+            and bear_pillars >= 2
+            and near_conv >= 0.40
+            and vol_edge_ok
+            and (htf_bear_ok or (oi_sc <= -38.0 and oc_confidence >= 75.0))
+        )
+    )
 
     if use_v3_plus and session_cutoff:
         signal: SignalType = "NEUTRAL"
@@ -1728,6 +1768,7 @@ def evaluate_scanner(
         and oi_sc >= (22.0 if use_v4 else 15.0)
         and (oc_bull_ok or not use_v4)
         and (near_conv >= 0.60 or not use_v4)
+        and (vol_edge_ok or not use_v4)
         and bull_pillars >= 3
         and trend_ok
         and bullish_count >= min_strong_factors
@@ -1742,6 +1783,7 @@ def evaluate_scanner(
         and straddle_not_dead
         and (trend_ok or not use_v4)
         and (oc_bull_ok or not use_v4)
+        and mod_bull_v4_ok
         and (not iv_crush_trap or not use_v3_plus)
         and not extreme_exhaustion_block
     ):
@@ -1752,6 +1794,7 @@ def evaluate_scanner(
         and oi_sc <= (-22.0 if use_v4 else -15.0)
         and (oc_bear_ok or not use_v4)
         and (near_conv >= 0.60 or not use_v4)
+        and (vol_edge_ok or not use_v4)
         and bear_pillars >= 3
         and trend_ok
         and bearish_count >= min_strong_factors
@@ -1766,6 +1809,7 @@ def evaluate_scanner(
         and straddle_not_dead
         and (trend_ok or not use_v4)
         and (oc_bear_ok or not use_v4)
+        and mod_bear_v4_ok
         and (not iv_crush_trap or not use_v3_plus)
         and not extreme_exhaustion_block
     ):
@@ -1778,11 +1822,11 @@ def evaluate_scanner(
     # =========================================================================
 
     # Asymmetric Indian F&O Vega Logic:
-    # - Upside rallies in elevated IV crush Vega -> hedge Calls into a 200pt Bull Call Spread (VIX >= 18.5 / IVP >= 65)
+    # - Upside rallies in elevated IV crush Vega -> hedge Calls into a 200pt Bull Call Spread (VIX >= 18.5 / IVP >= 68)
     # - Low-VIX squeeze breakouts keep full Naked ITM Gamma convexity
     # - Downside selloffs EXPAND VIX -> keep Naked ITM Put convexity while VIX < 21.5; switch to 250pt Bear Put Spread in panic IV!
-    bull_high_iv = (snapshot.iv_percentile >= 65.0 or vix >= 18.5) or (
-        use_v4 and vix >= 17.2 and vrp_spread >= 8.0 and straddle_chg_pct <= 1.0
+    bull_high_iv = (snapshot.iv_percentile >= 68.0 or vix >= 18.5) or (
+        use_v4 and vix >= 17.8 and vrp_spread >= 9.0 and straddle_chg_pct <= 0.5
     )
     bear_panic_iv = snapshot.iv_percentile >= 78.0 or vix >= 21.5
     zero_dte_guard = snapshot.dte_days <= 1.0
@@ -1790,7 +1834,20 @@ def evaluate_scanner(
     exp_upper = snapshot.expiry_label.upper()
 
     if signal in ("STRONG BUY", "BUY"):
-        target_strike = atm_strike - NIFTY_STRIKE_STEP if (signal == "STRONG BUY" or zero_dte_guard) else atm_strike
+        itm_eff_ce = score_strike_efficiency(
+            itm_ce_row.ce_ltp, itm_ce_row.ce_delta, itm_ce_row.ce_gamma, itm_ce_row.ce_theta,
+            itm_ce_row.ce_bid_qty, itm_ce_row.ce_ask_qty, atr_now, snapshot.dte_days, "ITM",
+        )["efficiency_score"]
+        atm_eff_ce = conv_stats["efficiency_score"] if conv_side_bull else score_strike_efficiency(
+            atm_row.ce_ltp, atm_row.ce_delta, atm_row.ce_gamma, atm_row.ce_theta,
+            atm_row.ce_bid_qty, atm_row.ce_ask_qty, atr_now, snapshot.dte_days, "ATM",
+        )["efficiency_score"]
+        pick_itm_ce = zero_dte_guard or (
+            (itm_eff_ce >= atm_eff_ce - 2.0 if use_v4 else True)
+            if signal == "STRONG BUY"
+            else (use_v4 and itm_eff_ce >= atm_eff_ce + 4.0)
+        )
+        target_strike = atm_strike - NIFTY_STRIKE_STEP if pick_itm_ce else atm_strike
         opt_row = min(chain, key=lambda r: abs(r.strike - target_strike))
         ltp = opt_row.ce_ltp
         long_vega = black_scholes_vega(spot, opt_row.strike, t_years, opt_row.ce_iv / 100.0)
@@ -1894,7 +1951,20 @@ def evaluate_scanner(
             legs=legs,
         )
     elif signal in ("STRONG SELL", "SELL"):
-        target_strike = atm_strike + NIFTY_STRIKE_STEP if (signal == "STRONG SELL" or zero_dte_guard) else atm_strike
+        itm_eff_pe = score_strike_efficiency(
+            itm_pe_row.pe_ltp, itm_pe_row.pe_delta, itm_pe_row.pe_gamma, itm_pe_row.pe_theta,
+            itm_pe_row.pe_bid_qty, itm_pe_row.pe_ask_qty, atr_now, snapshot.dte_days, "ITM",
+        )["efficiency_score"]
+        atm_eff_pe = conv_stats["efficiency_score"] if not conv_side_bull else score_strike_efficiency(
+            atm_row.pe_ltp, atm_row.pe_delta, atm_row.pe_gamma, atm_row.pe_theta,
+            atm_row.pe_bid_qty, atm_row.pe_ask_qty, atr_now, snapshot.dte_days, "ATM",
+        )["efficiency_score"]
+        pick_itm_pe = zero_dte_guard or (
+            (itm_eff_pe >= atm_eff_pe - 2.0 if use_v4 else True)
+            if signal == "STRONG SELL"
+            else (use_v4 and itm_eff_pe >= atm_eff_pe + 4.0)
+        )
+        target_strike = atm_strike + NIFTY_STRIKE_STEP if pick_itm_pe else atm_strike
         opt_row = min(chain, key=lambda r: abs(r.strike - target_strike))
         ltp = opt_row.pe_ltp
         long_vega = black_scholes_vega(spot, opt_row.strike, t_years, opt_row.pe_iv / 100.0)
