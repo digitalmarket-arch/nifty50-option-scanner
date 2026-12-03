@@ -333,12 +333,28 @@ def parse_nse_public_snapshot(raw_nse: dict, expiry_iso: str) -> Optional[Market
     dte = compute_dte_days(expiry_iso)
     t_years = dte / 365.0
 
-    # Pick near expiry rows from filtered or records
-    data_rows = raw_nse.get("filtered", {}).get("data") or records.get("data", [])
-    chain: List[OptionStrikeRow] = []
+    # Pick near expiry rows from filtered or records (filtering out multi-expiry duplicates)
+    filtered_rows = raw_nse.get("filtered", {}).get("data")
+    if filtered_rows:
+        data_rows = filtered_rows
+    else:
+        all_rows = records.get("data", [])
+        exp_dates = records.get("expiryDates") or []
+        target_exp = None
+        try:
+            iso_fmt = datetime.strptime(expiry_iso, "%Y-%m-%d").strftime("%d-%b-%Y")
+            if iso_fmt in exp_dates:
+                target_exp = iso_fmt
+        except Exception:
+            pass
+        if not target_exp and exp_dates:
+            target_exp = exp_dates[0]
+        data_rows = [r for r in all_rows if not target_exp or not r.get("expiryDate") or r.get("expiryDate") == target_exp] or all_rows
+
+    chain_by_strike: Dict[int, OptionStrikeRow] = {}
     for item in data_rows:
         k = int(round(float(item.get("strikePrice", 0))))
-        if abs(k - atm) > 6 * NIFTY_STRIKE_STEP:
+        if abs(k - atm) > 6 * NIFTY_STRIKE_STEP or k in chain_by_strike:
             continue
         ce = item.get("CE", {}) or {}
         pe = item.get("PE", {}) or {}
@@ -348,7 +364,7 @@ def parse_nse_public_snapshot(raw_nse: dict, expiry_iso: str) -> Optional[Market
         pe_iv = float(pe.get("impliedVolatility", 0.0) or 0.0) or solve_implied_volatility(pe_ltp, spot, k, t_years, "PE")
         _, ce_d, ce_g, ce_th = black_scholes_greeks(spot, k, t_years, ce_iv / 100.0, option_type="CE")
         _, pe_d, pe_g, pe_th = black_scholes_greeks(spot, k, t_years, pe_iv / 100.0, option_type="PE")
-        chain.append(OptionStrikeRow(
+        chain_by_strike[k] = OptionStrikeRow(
             strike=k,
             ce_oi=int((ce.get("openInterest", 0) or 0) * 65),
             ce_chg_oi=int((ce.get("changeinOpenInterest", 0) or 0) * 65),
@@ -366,12 +382,15 @@ def parse_nse_public_snapshot(raw_nse: dict, expiry_iso: str) -> Optional[Market
             pe_bid_qty=int(pe.get("bidQty", 1) or 1),
             pe_ask_qty=int(pe.get("askQty", 1) or 1),
             pe_delta=round(pe_d, 3), pe_gamma=round(pe_g, 6), pe_theta=round(pe_th, 2),
-        ))
+        )
+    chain: List[OptionStrikeRow] = sorted(chain_by_strike.values(), key=lambda r: r.strike)
     if not chain:
         return None
 
-    # Anchor synthetic fallback candles to live NSE spot so VWAP/EMA/SuperTrend stay aligned
-    sim_base = build_synthetic_snapshot("adaptive", bars=40)
+    # Anchor synthetic fallback candles to live NSE spot with a deterministic daily seed so history never teleports
+    now_ist = datetime.now(IST)
+    daily_seed = int(now_ist.strftime("%Y%m%d"))
+    sim_base = build_synthetic_snapshot("adaptive", seed=daily_seed, bars=40)
     delta_px = spot - sim_base.candles[-1].close
     anchored_candles = [
         Candle(
@@ -381,7 +400,7 @@ def parse_nse_public_snapshot(raw_nse: dict, expiry_iso: str) -> Optional[Market
             round(c.low + delta_px, 2),
             round(c.close + delta_px, 2),
             c.volume,
-            date=datetime.now(IST).strftime("%Y-%m-%d"),
+            date=now_ist.strftime("%Y-%m-%d"),
         )
         for c in sim_base.candles
     ]
@@ -404,7 +423,7 @@ def parse_nse_public_snapshot(raw_nse: dict, expiry_iso: str) -> Optional[Market
         expiry_label=format_expiry_label(expiry_iso),
         straddle_vwap=round(atm_r.ce_ltp + atm_r.pe_ltp, 2),
         oi_shift_score=0.0,
-        option_chain=sorted(chain, key=lambda r: r.strike),
+        option_chain=chain,
         fundamentals=sim_base.fundamentals,
     )
 

@@ -324,17 +324,22 @@ def _hhmm_to_mins(ts: str) -> int:
 def session_start_index(candles: List[Candle]) -> int:
     """Index of the first candle of the latest NSE session.
 
-    A new session is detected whenever the HH:MM timestamp jumps backwards
-    (e.g. 15:25 -> 09:15) so multi-day rolling buffers never mix sessions.
+    A new session is detected whenever the calendar date changes or the HH:MM
+    timestamp jumps backwards (e.g. 15:25 -> 09:15) so multi-day rolling buffers
+    never mix sessions.
     """
     start = 0
     prev = -1
+    prev_date = ""
     for i, c in enumerate(candles):
         cur = _hhmm_to_mins(c.timestamp)
-        if prev >= 0 and cur >= 0 and cur < prev:
+        c_date = str(getattr(c, "date", "") or "")
+        if (prev_date and c_date and c_date != prev_date) or (prev >= 0 and cur >= 0 and cur < prev):
             start = i
         if cur >= 0:
             prev = cur
+        if c_date:
+            prev_date = c_date
     return start
 
 
@@ -347,13 +352,17 @@ def compute_vwap_bands(candles: List[Candle]) -> Tuple[List[float], float, float
     vwaps: List[float] = []
     std = 1.0
     prev_mins = -1
+    prev_date = ""
     for c in candles:
         cur_mins = _hhmm_to_mins(c.timestamp)
-        if prev_mins >= 0 and 0 <= cur_mins < prev_mins:
+        c_date = str(getattr(c, "date", "") or "")
+        if (prev_date and c_date and c_date != prev_date) or (prev_mins >= 0 and 0 <= cur_mins < prev_mins):
             # New trading session -> anchored intraday VWAP resets at 09:15 IST
             cum_pv = cum_v = cum_pv2 = 0.0
         if cur_mins >= 0:
             prev_mins = cur_mins
+        if c_date:
+            prev_date = c_date
         tp = (c.high + c.low + c.close) / 3.0
         vol = max(c.volume, 1.0)
         cum_pv += tp * vol
