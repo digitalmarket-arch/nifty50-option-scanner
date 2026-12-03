@@ -1270,6 +1270,37 @@ class TestFullStackAppServerV4(unittest.TestCase):
         for token in ("renderAtmTwinHeaders(data)", "drawAtmTwins();", "openPaperTrade(lots, optType, 'atm')", "'arrowleft'"):
             self.assertIn(token, web_app)
 
+    def test_display_customizer_fullscreen_and_panels_wired_in_all_frontends(self) -> None:
+        from pathlib import Path
+
+        root = Path(__file__).resolve().parent
+        docs = (root / "docs" / "index.html").read_text(encoding="utf-8")
+        self.assertEqual(docs, (root / "nifty50_option_scanner.html").read_text(encoding="utf-8"))
+        module = (root / "web" / "src" / "customize.js").read_text(encoding="utf-8")
+        web_html = (root / "web" / "index.html").read_text(encoding="utf-8")
+        web_app = (root / "web" / "src" / "app.js").read_text(encoding="utf-8")
+        build = (root / "build.mjs").read_text(encoding="utf-8")
+        # Shared module: one source of truth, embedded verbatim in the Pages build
+        self.assertIn("export function initCustomizer(cfg)", module)
+        self.assertIn(module.replace("export function initCustomizer", "function initCustomizer", 1).rstrip("\n"), docs)
+        for token in ("nifty_ui_prefs_v1", "__czChartFont", "__czChartLine", "requestFullscreen", "cz-max", "cz-resize",
+                      "data-cz-card", "LAYOUT_PRESETS", "'KeyF'", "'Escape'", "themechange"):
+            self.assertIn(token, module)
+        # Both frontends expose the hooks the module drives
+        for html in (docs, web_html):
+            for token in ('id="appRoot"', 'id="rightRail"', 'id="btnCustomize"', 'id="btnPageFull"', 'data-cz-max="twins"',
+                          'data-panel="chart"', 'data-panel="strip"', 'data-panel="subchart"', 'data-panel="twins"',
+                          'data-panel="confluence"', 'data-panel="playbook"', 'data-panel="tape"', 'data-panel="tabs"',
+                          'data-panel-group="rail"', 'data-panel-max="#btnFullscreen"'):
+                self.assertIn(token, html)
+        self.assertIn("initCustomizer({", docs)
+        self.assertIn("import { initCustomizer } from './customize.js';", web_app)
+        self.assertIn("uiScaleMode: 'zoom'", web_app)
+        self.assertIn("'customize.js', 'app.js'", build)
+        # Canvas stroke baseline reset so the line-width setting scales every chart
+        self.assertIn("ctx.lineWidth = 1;", docs)
+        self.assertIn("ctx.lineWidth = 1;", (root / "web" / "src" / "chart.js").read_text(encoding="utf-8"))
+
 
 if __name__ == "__main__":
     unittest.main()

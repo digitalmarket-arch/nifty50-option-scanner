@@ -53,6 +53,7 @@ function prepCanvas(canvas) {
   }
   const ctx = canvas.getContext('2d');
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.lineWidth = 1; // baseline stroke (scaled by the Customize › Chart line width setting)
   return { ctx, w, h };
 }
 

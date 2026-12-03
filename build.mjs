@@ -19,7 +19,7 @@ fs.rmSync(DIST_DIR, { recursive: true, force: true });
 fs.mkdirSync(ASSETS_DIR, { recursive: true });
 
 // 1. Validate individual ES modules first
-const modules = ['api.js', 'chart.js', 'app.js'];
+const modules = ['api.js', 'chart.js', 'customize.js', 'app.js'];
 for (const mod of modules) {
   const full = path.join(WEB_DIR, 'src', mod);
   execFileSync(process.execPath, ['--check', full], { stdio: 'inherit' });
