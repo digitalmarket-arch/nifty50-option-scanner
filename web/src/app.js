@@ -456,14 +456,20 @@ function renderRightRail(data) {
 
   // Multi-leg Playbook 1-Click Deploy Button (Debit Spread or Iron Condor)
   const breakerLocked = Boolean(data.paper_book && data.paper_book.risk_guard && data.paper_book.risk_guard.breaker_state === 'LOCKED');
+  const lastTs = data.candles && data.candles.length ? data.candles[data.candles.length - 1].timestamp : '10:00';
+  const [lHh, lMm] = String(lastTs || '10:00').split(':').map(Number);
+  const isEodCut = Number.isFinite(lHh) && Number.isFinite(lMm) && (lHh * 60 + lMm >= 15 * 60 + 20);
+  const blockTrade = breakerLocked || isEodCut;
   if (t.strategy_kind === 'DEBIT_SPREAD' || t.strategy_kind === 'IRON_CONDOR') {
     stratBtn.classList.remove('hidden');
-    stratBtn.disabled = breakerLocked;
+    stratBtn.disabled = blockTrade;
     stratBtn.textContent = breakerLocked
       ? 'Circuit Breaker Locked (Reset in Paper Desk)'
-      : t.strategy_kind === 'IRON_CONDOR'
-        ? `Paper Deploy 4-Leg Iron Condor (Cr ₹${Number(t.net_credit || t.ltp).toFixed(1)})`
-        : `Paper Deploy ${t.option_type} Debit Spread (Net ₹${Number(t.spread_net_debit || t.ltp).toFixed(1)})`;
+      : isEodCut
+        ? 'EOD Square-Off Active (15:20 IST)'
+        : t.strategy_kind === 'IRON_CONDOR'
+          ? `Paper Deploy 4-Leg Iron Condor (Cr ₹${Number(t.net_credit || t.ltp).toFixed(1)})`
+          : `Paper Deploy ${t.option_type} Debit Spread (Net ₹${Number(t.spread_net_debit || t.ltp).toFixed(1)})`;
   } else {
     stratBtn.classList.add('hidden');
   }
@@ -482,9 +488,9 @@ function renderRightRail(data) {
     $('ticketGreeks').textContent = `${Number(leg.delta).toFixed(2)} / ${Number(leg.theta).toFixed(0)} / ${Number(leg.iv).toFixed(1)}%`;
     $('ticketNote').textContent = t.note || `${leg.moneyness} ${leg.option_type} selected. T1 books 50% & trails SL to Breakeven; 35m dead-trade Time-Stop.`;
 
-    execBtn.disabled = breakerLocked;
-    execBtn.className = breakerLocked ? 'btn' : `btn ${isCe ? 'btn-bull' : 'btn-bear'}`;
-    execBtn.textContent = breakerLocked ? 'Circuit Breaker Locked' : `Paper Buy ${leg.strike} ${leg.option_type} (${leg.moneyness})`;
+    execBtn.disabled = blockTrade;
+    execBtn.className = blockTrade ? 'btn' : `btn ${isCe ? 'btn-bull' : 'btn-bear'}`;
+    execBtn.textContent = breakerLocked ? 'Circuit Breaker Locked' : isEodCut ? 'EOD Square-Off (15:20 IST)' : `Paper Buy ${leg.strike} ${leg.option_type} (${leg.moneyness})`;
   } else {
     tag.textContent = t.action;
     tag.className = 'status-pill warn-bg';
@@ -499,7 +505,7 @@ function renderRightRail(data) {
     $('ticketNote').textContent = t.note;
     execBtn.disabled = true;
     execBtn.className = 'btn';
-    execBtn.textContent = t.strategy_kind === 'IRON_CONDOR' ? 'No Naked Buy (Use Condor ↓)' : 'Wait for Signal (Chop)';
+    execBtn.textContent = isEodCut ? 'EOD Square-Off (15:20 IST)' : (t.strategy_kind === 'IRON_CONDOR' ? 'No Naked Buy (Use Condor ↓)' : 'Wait for Signal (Chop)');
   }
 
   // Signal Tape with ITM / ATM / OTM option prices at trigger
@@ -1804,7 +1810,11 @@ document.addEventListener('click', (e) => {
 $('selTimeframe').addEventListener('change', (e) => setWebChartTimeframe('global', Number(e.target.value)));
 $('selExpiry').addEventListener('change', (e) => {
   const [iso, dte] = e.target.value.split('|');
-  postControl({ expiry_iso: iso, dte_days: Number(dte), step_bar: true }).then(renderAll);
+  if (ui.chartInstrument !== 'spot') {
+    ui.yScaleMult = 1;
+    ui.yPanPrice = 0;
+  }
+  postControl({ expiry_iso: iso, dte_days: Number(dte) }).then(renderAll);
 });
 $('btnExportCsv').addEventListener('click', () => { window.location.href = '/api/export/csv'; });
 
@@ -2019,8 +2029,9 @@ $('btnExecPaper').addEventListener('click', async () => {
 
 $('btnExecStrategy').addEventListener('click', async () => {
   const lots = Math.max(1, Number($('inExecLots').value) || 1);
+  const ticketSnap = ui.latestData?.evaluation?.trade_ticket || null;
   try {
-    const res = await openStrategyTrade(lots);
+    const res = await openStrategyTrade(lots, ticketSnap);
     showToast(`Deployed ${res.position.signal}: ${res.position.contract} (${res.position.lots}L)`, 'ok');
     const snap = await fetchSnapshot();
     renderAll(snap);

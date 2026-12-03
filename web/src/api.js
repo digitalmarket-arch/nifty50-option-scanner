@@ -47,11 +47,11 @@ export async function openPaperTrade(lots, optionType = null, moneyness = null) 
   return data;
 }
 
-export async function openStrategyTrade(lots) {
+export async function openStrategyTrade(lots, ticket = null) {
   const resp = await fetch('/api/paper-trade', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ action: 'open_strategy', lots }),
+    body: JSON.stringify({ action: 'open_strategy', lots, ticket }),
   });
   const data = await resp.json();
   if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);

@@ -4,12 +4,14 @@ import gzip
 import json
 import os
 import sys
+import tempfile
 import threading
 import types
 import unittest
 import urllib.request
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
+from pathlib import Path
 
 from backtest_engine import run_ab_backtest
 from broker_adapters import (
@@ -1565,7 +1567,154 @@ class TestFullStackAppServerV4(unittest.TestCase):
             self.assertEqual(matched[0]["tag"], "A+ Setup")
             self.assertEqual(matched[0]["note"], "Strong OI buildup")
 
+    def test_candle_ohlc_continuity_option_calibration_and_tf_indicators(self) -> None:
+        from app_server import LiveScannerEngine
+
+        with tempfile.TemporaryDirectory() as td:
+            eng = LiveScannerEngine(broker="sim", regime="adaptive", journal_path=Path(td) / "j.json")
+            # Run 18 live intra-bar/1m micro-ticks and verify 1m-to-5m synchronization
+            t0_1m = eng._base_1m[-1].timestamp
+            for _ in range(18):
+                eng.step(force_new_bar=False)
+            self.assertNotEqual(eng._base_1m[-1].timestamp, t0_1m)
+
+            for tf in (1, 3, 5, 15, 30, 60):
+                payload = eng.apply_control({"timeframe_min": tf})
+                cs = payload["candles"]
+                self.assertGreaterEqual(len(cs), 5)
+                for i, c in enumerate(cs):
+                    self.assertGreaterEqual(c["high"], max(c["open"], c["close"]))
+                    self.assertLessEqual(c["low"], min(c["open"], c["close"]))
+                    if i > 0 and c["date"] == cs[i - 1]["date"] and c["timestamp"] > cs[i - 1]["timestamp"]:
+                        self.assertAlmostEqual(c["open"], cs[i - 1]["close"], places=2)
+
+                # Bar meta must contain real indicator series (not flattened dummy RSI=50 / VWAP=close)
+                meta = payload["bar_meta"]
+                self.assertEqual(len(meta), len(cs))
+                if len(meta) >= 18:
+                    distinct_rsi = {round(m["rsi"], 1) for m in meta[:-1]}
+                    self.assertGreater(len(distinct_rsi), 2)
+
+                # Every option chart must be continuous within each session and end smoothly at live leg LTP
+                for key, spec in payload["option_charts"].items():
+                    ocs = spec["candles"]
+                    self.assertEqual(len(ocs), len(cs), msg=f"{key} at {tf}m")
+                    self.assertAlmostEqual(ocs[-1]["close"], spec["ltp"], places=2)
+                    for i, oc in enumerate(ocs):
+                        self.assertGreaterEqual(oc["high"], max(oc["open"], oc["close"]))
+                        self.assertLessEqual(oc["low"], min(oc["open"], oc["close"]))
+                        self.assertGreaterEqual(oc["low"], 0.05)
+                        if i > 0 and oc["date"] == ocs[i - 1]["date"] and oc["timestamp"] > ocs[i - 1]["timestamp"]:
+                            self.assertAlmostEqual(oc["open"], ocs[i - 1]["close"], places=2)
+
+            # Changing expiry or macro must re-price cleanly without falsely advancing open journal bars_tracked
+            open_before = {r["id"]: r["bars_tracked"] for r in eng.signal_journal if r.get("status") == "OPEN"}
+            p_exp = eng.apply_control({"expiry_iso": "2026-12-29", "dte_days": 12.0})
+            self.assertAlmostEqual(p_exp["dte_days"], 12.0, places=2)
+            for rid, bt in open_before.items():
+                self.assertEqual(eng._journal_by_id[rid]["bars_tracked"], bt)
+
+    def test_paper_debit_spread_close_iron_condor_eod_live_bar_counter_and_nse_dedup(self) -> None:
+        from app_server import LiveScannerEngine
+        from scoring_engine import Candle, compute_vwap_bands, session_start_index
+        from nse_live_server import build_synthetic_snapshot, parse_nse_public_snapshot
+
+        # 1. session_start_index & compute_vwap_bands reset when calendar date changes even if HH:MM increases
+        cs_dates = [
+            Candle("10:00", 25800, 25820, 25790, 25810, 100000, date="2026-12-01"),
+            Candle("11:00", 25950, 25980, 25940, 25970, 100000, date="2026-12-02"),
+        ]
+        self.assertEqual(session_start_index(cs_dates), 1)
+        vwaps, last_vwap, _ = compute_vwap_bands(cs_dates)
+        self.assertAlmostEqual(last_vwap, (25980 + 25940 + 25970) / 3.0, places=2)
+
+        # 2. parse_nse_public_snapshot deduplicates multi-expiry rows in records.data
+        raw_multi = {
+            "records": {
+                "underlyingValue": 25900.0,
+                "expiryDates": ["08-Dec-2026", "15-Dec-2026"],
+                "data": [
+                    {"strikePrice": 25900, "expiryDate": "08-Dec-2026", "CE": {"lastPrice": 185.0, "openInterest": 1000, "changeinOpenInterest": 100}, "PE": {"lastPrice": 175.0, "openInterest": 1200, "changeinOpenInterest": 150}},
+                    {"strikePrice": 25900, "expiryDate": "15-Dec-2026", "CE": {"lastPrice": 265.0, "openInterest": 5000, "changeinOpenInterest": 500}, "PE": {"lastPrice": 255.0, "openInterest": 6000, "changeinOpenInterest": 600}},
+                ],
+            }
+        }
+        snap_nse = parse_nse_public_snapshot(raw_multi, "2026-12-08")
+        self.assertIsNotNone(snap_nse)
+        assert snap_nse is not None
+        self.assertEqual(len(snap_nse.option_chain), 1)
+        self.assertAlmostEqual(snap_nse.option_chain[0].ce_ltp, 185.0, places=2)
+
+        # 3. DEBIT_SPREAD retains 100% size on manual close & portfolio Greeks after T1 hit; Iron Condor squares off at EOD
+        with tempfile.TemporaryDirectory() as td:
+            eng = LiveScannerEngine(broker="sim", regime="bull_breakout", journal_path=Path(td) / "j2.json")
+            for _ in range(6):
+                eng.step(force_new_bar=True)
+            eng.latest_eval["trade_ticket"] = {
+                "strategy_kind": "DEBIT_SPREAD",
+                "option_type": "CE",
+                "spread_net_debit": 100.0,
+                "ltp": 100.0,
+                "delta": 0.25,
+                "theta": -4.0,
+                "vega": 3.0,
+                "legs": [
+                    {"side": "BUY", "strike": 25900, "option_type": "CE", "ltp": 180.0},
+                    {"side": "SELL", "strike": 26050, "option_type": "CE", "ltp": 80.0},
+                ],
+            }
+            pos_sp = eng.open_strategy_trade(lots=1)
+            pos_sp.t1_hit = True
+            pos_sp.current_ltp = 140.0
+            pg = eng.get_payload()["paper_book"]["portfolio_greeks"]
+            self.assertAlmostEqual(pg["capital_deployed"], 100.0 * 65, places=1)
+            # Mock lookup_ltp via current_ltp close check
+            closed_sp = eng.close_paper_trade(pos_sp.id)
+            self.assertAlmostEqual(closed_sp.pnl, (closed_sp.exit_ltp - 100.0) * 65, places=2)
+
+            # Iron Condor EOD square-off at 15:20 IST
+            atm_k = int(round(eng.candles[-1].close / 50.0) * 50)
+            sc_p = eng._lookup_ltp(atm_k + 250, "CE", 25.0)
+            lc_p = eng._lookup_ltp(atm_k + 300, "CE", 12.0)
+            sp_p = eng._lookup_ltp(atm_k - 250, "PE", 25.0)
+            lp_p = eng._lookup_ltp(atm_k - 300, "PE", 12.0)
+            cr_now = round(max(10.0, (sc_p - lc_p) + (sp_p - lp_p)), 2)
+            eng.latest_eval["trade_ticket"] = {
+                "strategy_kind": "IRON_CONDOR",
+                "contract": "NIFTY IRON CONDOR",
+                "strike": atm_k,
+                "net_credit": cr_now,
+                "ltp": cr_now,
+                "delta": 0.0,
+                "theta": 8.0,
+                "vega": -5.0,
+                "legs": [
+                    {"side": "SELL", "strike": atm_k + 250, "option_type": "CE", "ltp": sc_p},
+                    {"side": "BUY", "strike": atm_k + 300, "option_type": "CE", "ltp": lc_p},
+                    {"side": "SELL", "strike": atm_k - 250, "option_type": "PE", "ltp": sp_p},
+                    {"side": "BUY", "strike": atm_k - 300, "option_type": "PE", "ltp": lp_p},
+                ],
+            }
+            pos_ic = eng.open_strategy_trade(lots=1)
+            self.assertEqual(pos_ic.status, "OPEN")
+            eng.candles[-1].timestamp = "15:20"
+            eng._mark_paper_positions()
+            self.assertEqual(pos_ic.status, "EOD_SQUARE_OFF")
+            with self.assertRaises(ValueError):
+                eng.open_strategy_trade(lots=1)
+
+            # Live broker ingestion increments _bar_counter & isolates cross-session OI velocity
+            bc_before = eng._bar_counter
+            snap_live = build_synthetic_snapshot("adaptive", seed=42, bars=30)
+            for idx_c, sc in enumerate(snap_live.candles):
+                sc.date = "2026-12-03" if idx_c < 29 else "2026-12-04"
+            snap_live.candles[-1].timestamp = "09:15"
+            eng._ingest_live_snapshot(snap_live)
+            self.assertGreater(eng._bar_counter, bc_before)
+            self.assertIsNone(eng._prev_chain_for_velocity(lookback_bars=3))
+
 
 if __name__ == "__main__":
     unittest.main()
+
 
