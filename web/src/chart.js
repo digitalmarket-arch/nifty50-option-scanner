@@ -65,9 +65,218 @@ function emaSeries(closes, p) {
   return out;
 }
 
-function hhmmToMins(ts) {
+export const TF_OPTIONS = [1, 3, 5, 15, 30, 60];
+const MONTHS_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const DOW_SHORT = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+
+export function fmtTf(tf) {
+  const n = Number(tf) || 5;
+  return n === 60 ? '1h' : `${n}m`;
+}
+
+export function fmtDateShort(iso) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(iso || '').trim());
+  if (!m) return String(iso || '');
+  return `${m[3]} ${MONTHS_SHORT[Number(m[2]) - 1] || 'Dec'}`;
+}
+
+export function fmtDateFull(iso) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(iso || '').trim());
+  if (!m) return String(iso || '');
+  return `${m[3]} ${MONTHS_SHORT[Number(m[2]) - 1] || 'Dec'} ${m[1]}`;
+}
+
+export function fmtDateDow(iso) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(iso || '').trim());
+  if (!m) return String(iso || '');
+  const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
+  return `${DOW_SHORT[d.getUTCDay()]}, ${fmtDateFull(iso)}`;
+}
+
+export function hhmmToMins(ts) {
   const m = /^(\d{1,2}):(\d{2})/.exec(String(ts || ''));
   return m ? Number(m[1]) * 60 + Number(m[2]) : -1;
+}
+
+export function nseBucketHHMM(mins, tfMin) {
+  const tf = Math.max(1, Number(tfMin) || 5);
+  const openM = 9 * 60 + 15;
+  const b = mins >= openM ? openM + Math.floor((mins - openM) / tf) * tf : Math.floor(Math.max(0, mins) / tf) * tf;
+  return `${String(Math.floor(b / 60) % 24).padStart(2, '0')}:${String(b % 60).padStart(2, '0')}`;
+}
+
+export function getChartTf(data, ui, target) {
+  const baseTf = Number((data && data.timeframe_min) || 5);
+  if (!ui || ui.syncTf !== false) return baseTf;
+  return Number(ui.chartTfs && ui.chartTfs[target]) || baseTf;
+}
+
+export function countdownForTf(data, tfMin) {
+  if (data && data.playing === false) return 'PAUSED';
+  const tfSec = Math.max(1, Number(tfMin) || 5) * 60;
+  const istSec = Math.floor(Date.now() / 1000) + 330 * 60;
+  const sinceOpen = istSec - (9 * 3600 + 15 * 60);
+  const rem = tfSec - (((sinceOpen % tfSec) + tfSec) % tfSec);
+  return `${String(Math.floor(rem / 60)).padStart(2, '0')}:${String(rem % 60).padStart(2, '0')}`;
+}
+
+function normCdf(x) {
+  const a1 = 0.254829592, a2 = -0.284496736, a3 = 1.421413741, a4 = -1.453152027, a5 = 1.061405429, p = 0.3275911;
+  const sgn = x < 0 ? -1 : 1;
+  const ax = Math.abs(x) / Math.sqrt(2);
+  const t = 1 / (1 + p * ax);
+  const y = 1 - (((((a5 * t + a4) * t + a3) * t + a2) * t + a1) * t) * Math.exp(-ax * ax);
+  return 0.5 * (1 + sgn * y);
+}
+
+function bsPriceJs(S, K, T, sigma, optType) {
+  if (T <= 1e-5 || sigma <= 1e-4) return Math.max(0.05, optType === 'CE' ? S - K : K - S);
+  const r = 0.066, sqT = Math.sqrt(T);
+  const d1 = (Math.log(S / K) + (r + 0.5 * sigma * sigma) * T) / (sigma * sqT);
+  const d2 = d1 - sigma * sqT;
+  const px = optType === 'CE'
+    ? S * normCdf(d1) - K * Math.exp(-r * T) * normCdf(d2)
+    : K * Math.exp(-r * T) * normCdf(-d2) - S * normCdf(-d1);
+  return Math.max(0.05, px);
+}
+
+function calcRsiSimple(closes, period = 14) {
+  if (!closes.length) return [];
+  const out = [50];
+  let ag = 0, al = 0;
+  for (let i = 1; i < closes.length; i++) {
+    const d = closes[i] - closes[i - 1];
+    const g = Math.max(0, d), l = Math.max(0, -d);
+    ag = i <= period ? (ag * (i - 1) + g) / i : (ag * (period - 1) + g) / period;
+    al = i <= period ? (al * (i - 1) + l) / i : (al * (period - 1) + l) / period;
+    out.push(al < 1e-6 ? 85 : 100 - 100 / (1 + ag / al));
+  }
+  return out;
+}
+
+function calcSupertrendSimple(candles, mult = 3.0) {
+  const st = [], dirs = [];
+  let prevUpper = 0, prevLower = 0, dir = 1, atr = 25;
+  for (let i = 0; i < candles.length; i++) {
+    const c = candles[i], pc = i > 0 ? candles[i - 1].close : c.open;
+    const tr = Math.max(c.high - c.low, Math.abs(c.high - pc), Math.abs(c.low - pc));
+    atr = i === 0 ? Math.max(tr, 8) : (atr * 9 + tr) / 10;
+    const hl2 = (c.high + c.low) / 2;
+    let up = hl2 + mult * atr, dn = hl2 - mult * atr;
+    if (i > 0) {
+      if (dn < prevLower && pc > prevLower) dn = prevLower;
+      if (up > prevUpper && pc < prevUpper) up = prevUpper;
+      if (dir === 1 && c.close < prevLower) dir = -1;
+      else if (dir === -1 && c.close > prevUpper) dir = 1;
+    }
+    prevUpper = up; prevLower = dn;
+    dirs.push(dir); st.push(dir === 1 ? dn : up);
+  }
+  return { st, dirs };
+}
+
+export function getSpotSeriesForTf(data, tfMin) {
+  if (!data || !data.candles || !data.candles.length) return { candles: [], meta: [] };
+  const tf = Math.max(1, Number(tfMin) || 5);
+  const sDate = data.stream_date || '';
+  if (tf === Number(data.timeframe_min || 5)) {
+    return {
+      candles: data.candles.map(c => ({ ...c, date: c.date || sDate })),
+      meta: data.bar_meta || [],
+    };
+  }
+  const src1m = Array.isArray(data.base_candles_1m) && data.base_candles_1m.length
+    ? data.base_candles_1m.map(r => ({ date: r[0] || sDate, timestamp: r[1], open: Number(r[2]), high: Number(r[3]), low: Number(r[4]), close: Number(r[5]), volume: Number(r[6] || 0) }))
+    : data.candles.map(c => ({ ...c, date: c.date || sDate }));
+  const out = [];
+  let curKey = '';
+  for (const c of src1m) {
+    const bts = nseBucketHHMM(hhmmToMins(c.timestamp), tf);
+    const bk = `${c.date || sDate}|${bts}`;
+    if (out.length && curKey === bk) {
+      const last = out[out.length - 1];
+      last.high = Number(Math.max(last.high, c.high).toFixed(2));
+      last.low = Number(Math.min(last.low, c.low).toFixed(2));
+      last.close = c.close;
+      last.volume += c.volume;
+    } else {
+      curKey = bk;
+      out.push({ date: c.date || sDate, timestamp: bts, open: c.open, high: c.high, low: c.low, close: c.close, volume: c.volume });
+    }
+  }
+  const candles = out.slice(-130);
+  const closes = candles.map(c => c.close);
+  const { vwap } = vwapStdSeries(candles, 10);
+  const stObj = calcSupertrendSimple(candles, 3.0);
+  const rsiArr = calcRsiSimple(closes, 14);
+  const sigByBucket = {};
+  for (const s of (data.signals_log || [])) {
+    const bts = nseBucketHHMM(hhmmToMins(s.time), tf);
+    const k = `${s.date || sDate}|${bts}`;
+    if (!sigByBucket[k]) sigByBucket[k] = s;
+  }
+  const ev = data.evaluation || {};
+  const meta = candles.map((c, i) => {
+    const sg = sigByBucket[`${c.date || sDate}|${c.timestamp}`];
+    const r = rsiArr[i] || 50, sdir = stObj.dirs[i] || 1, vw = vwap[i] || c.close;
+    const sc = sg ? sg.score : (i === candles.length - 1 && Number.isFinite(ev.composite_score) ? ev.composite_score : Math.max(-95, Math.min(95, (r - 50) * 1.4 + (c.close >= vw ? 14 : -14) + (sdir === 1 ? 15 : -15))));
+    return {
+      vwap: vw, supertrend: stObj.st[i] || c.close, supertrend_dir: sdir,
+      score: Number(sc.toFixed(1)), rsi: r, adx: 20 + Math.min(35, Math.abs(r - 50) * 0.9),
+      net_oi_l: Number((sc * 0.4).toFixed(1)), signal: sg ? sg.signal : null, option_prices: sg ? sg.option_prices : null,
+    };
+  });
+  return { candles, meta };
+}
+
+export function getOptionSpecForTf(data, key, tfMin) {
+  if (!data || !data.option_charts || !data.option_charts[key]) return null;
+  const baseSpec = data.option_charts[key];
+  const tf = Math.max(1, Number(tfMin) || 5);
+  const sDate = data.stream_date || '';
+  if (tf === Number(data.timeframe_min || 5)) {
+    return { ...baseSpec, candles: (baseSpec.candles || []).map(c => ({ ...c, date: c.date || sDate })) };
+  }
+  const [side, mon] = String(key).split('_');
+  const leg = data.live_moneyness?.[side]?.[mon] || baseSpec;
+  const vol = Math.max(Number(leg.iv || 15) / 100, 0.08);
+  const tY = Math.max(Number(data.dte_days || 5), 0.15) / 365;
+  const { candles: spotCs } = getSpotSeriesForTf(data, tf);
+  const cs = spotCs.map(c => {
+    const po = bsPriceJs(c.open, baseSpec.strike, tY, vol, baseSpec.option_type);
+    const pc = bsPriceJs(c.close, baseSpec.strike, tY, vol, baseSpec.option_type);
+    const ph = bsPriceJs(baseSpec.option_type === 'CE' ? c.high : c.low, baseSpec.strike, tY, vol, baseSpec.option_type);
+    const pl = bsPriceJs(baseSpec.option_type === 'CE' ? c.low : c.high, baseSpec.strike, tY, vol, baseSpec.option_type);
+    return {
+      date: c.date || sDate, timestamp: c.timestamp,
+      open: Number(po.toFixed(2)), high: Number(Math.max(po, pc, ph).toFixed(2)),
+      low: Number(Math.max(0.5, Math.min(po, pc, pl)).toFixed(2)), close: Number(pc.toFixed(2)),
+      volume: Math.round(c.volume * 0.4),
+    };
+  });
+  if (cs.length) {
+    cs[cs.length - 1].close = baseSpec.ltp;
+    cs[cs.length - 1].high = Number(Math.max(cs[cs.length - 1].high, baseSpec.ltp).toFixed(2));
+    cs[cs.length - 1].low = Number(Math.min(cs[cs.length - 1].low, baseSpec.ltp).toFixed(2));
+  }
+  return { ...baseSpec, candles: cs };
+}
+
+export function findBarIdxForHover(candles, ui, tfMin) {
+  if (!candles || !candles.length || !ui) return -1;
+  if (ui.hoverKey) {
+    const [hDate, hTime] = String(ui.hoverKey).split('|');
+    const bts = nseBucketHHMM(hhmmToMins(hTime || '09:15'), tfMin);
+    for (let i = candles.length - 1; i >= 0; i--) {
+      if ((candles[i].date || '') === hDate && candles[i].timestamp === bts) return i;
+    }
+    const targetCmp = `${hDate}|${hTime}`;
+    for (let i = candles.length - 1; i >= 0; i--) {
+      if (`${candles[i].date || ''}|${candles[i].timestamp}` <= targetCmp) return i;
+    }
+  }
+  if (ui.hoverIdx >= 0 && ui.hoverIdx < candles.length) return ui.hoverIdx;
+  return -1;
 }
 
 function vwapStdSeries(candles, minStd) {
@@ -133,15 +342,17 @@ export function getChartViewport(canvas, data, ui) {
   const w = Math.max(200, Math.floor(rect.width));
   const h = Math.max(100, Math.floor(rect.height));
 
+  const mainTf = getChartTf(data, ui, 'main');
   const isOptionChart = Boolean(
     ui.chartInstrument && ui.chartInstrument !== 'spot' && data.option_charts && data.option_charts[ui.chartInstrument]
   );
-  const optSpec = isOptionChart ? data.option_charts[ui.chartInstrument] : null;
-  const rawCandles = isOptionChart ? optSpec.candles : data.candles;
+  const spotSeries = getSpotSeriesForTf(data, mainTf);
+  const optSpec = isOptionChart ? getOptionSpecForTf(data, ui.chartInstrument, mainTf) : null;
+  const rawCandles = isOptionChart ? (optSpec && optSpec.candles) : spotSeries.candles;
   if (!rawCandles || !rawCandles.length) return null;
 
   const displayCandles = ui.chartStyle === 'heikin' ? toHeikinAshi(rawCandles) : rawCandles;
-  const meta = data.bar_meta || [];
+  const meta = spotSeries.meta || data.bar_meta || [];
 
   const padL = 10;
   const padR = 78;
@@ -214,7 +425,7 @@ export function getChartViewport(canvas, data, ui) {
   return {
     w, h, padL, padR, padT, padB, plotW, plotH,
     total, count, panOffset, startIdx, endIdx, visibleCount, rightPadBars, totalSlots,
-    minP, maxP, baseMin, baseMax,
+    minP, maxP, baseMin, baseMax, tfMin: mainTf, barMeta: meta,
     isOptionChart, optSpec, rawCandles, displayCandles, meta,
     xOfBar, yOf, barFromX, priceFromY, snapToOhlc,
   };
@@ -545,19 +756,39 @@ export function drawMainChart(canvas, data, ui) {
     ctx.fillText(formatGridPrice(p, isOptionChart), w - padR + 6, y + 4);
   }
 
-  // Vertical Time Grid + Bottom Time Axis
+  // Session Date Break Lines + Bottom Date & Time Axis
   const visibleCount = endIdx - startIdx;
-  const stepT = Math.max(1, Math.floor(visibleCount / 7));
+  const stepT = Math.max(1, Math.floor(visibleCount / 6));
+  const dateBreaks = new Set();
+  for (let i = startIdx + 1; i < endIdx; i++) {
+    const curD = rawCandles[i].date, prevD = rawCandles[i - 1].date;
+    if ((curD && prevD && curD !== prevD) || hhmmToMins(rawCandles[i].timestamp) < hhmmToMins(rawCandles[i - 1].timestamp)) {
+      dateBreaks.add(i);
+      const bx = Math.round(xOfBar(i)) + 0.5;
+      ctx.save(); ctx.strokeStyle = col.accent; ctx.globalAlpha = 0.42; ctx.setLineDash([4, 4]);
+      ctx.beginPath(); ctx.moveTo(bx, padT); ctx.lineTo(bx, h - padB); ctx.stroke(); ctx.restore();
+    }
+  }
   ctx.textAlign = 'center';
-  for (let j = 0; j < visibleCount; j += stepT) {
-    const absIdx = startIdx + j;
-    const x = Math.round(xOfBar(absIdx)) + 0.5;
-    ctx.strokeStyle = col.border;
-    ctx.globalAlpha = 0.35;
-    ctx.beginPath(); ctx.moveTo(x, padT); ctx.lineTo(x, h - padB); ctx.stroke();
-    ctx.globalAlpha = 1;
-    ctx.fillStyle = col.muted;
-    ctx.fillText(rawCandles[absIdx].timestamp, x, h - 10);
+  let lastLblX = -999;
+  for (let i = startIdx; i < endIdx; i++) {
+    const isBrk = dateBreaks.has(i);
+    const isTick = ((i - startIdx) % stepT === 0);
+    if (!isBrk && !isTick) continue;
+    const x = Math.round(xOfBar(i)) + 0.5;
+    if (!isBrk && x - lastLblX < 58) continue;
+    if (!isBrk) {
+      ctx.strokeStyle = col.border; ctx.globalAlpha = 0.35;
+      ctx.beginPath(); ctx.moveTo(x, padT); ctx.lineTo(x, h - padB); ctx.stroke(); ctx.globalAlpha = 1;
+    }
+    const showDate = (i === startIdx || isBrk) && rawCandles[i].date;
+    const lbl = showDate ? `${fmtDateShort(rawCandles[i].date)} ${rawCandles[i].timestamp}` : rawCandles[i].timestamp;
+    ctx.font = showDate ? '700 11px ui-monospace, SFMono-Regular, Menlo, monospace' : '11px ui-monospace, SFMono-Regular, Menlo, monospace';
+    ctx.fillStyle = showDate ? col.accent : col.muted;
+    const hw = Math.ceil(ctx.measureText(lbl).width / 2) + 3;
+    const cxClamp = Math.max(padL + hw, Math.min(w - padR - hw, x));
+    ctx.fillText(lbl, cxClamp, h - 10);
+    lastLblX = cxClamp;
   }
 
   // Indicators computed on real rawCandles so VWAP/EMA stay accurate even in Heikin-Ashi mode
@@ -945,8 +1176,8 @@ export function drawMainChart(canvas, data, ui) {
     ctx.textAlign = 'left';
     ctx.fillText(formatAxisPrice(lastC.close, isOptionChart), w - padR + 6, yNow + 3);
 
-    // Compact live candle countdown badge right underneath LTP tag
-    if (ui.barCountdownText) {
+    const mainCd = countdownForTf(data, vp.tfMin);
+    if (mainCd) {
       ctx.fillStyle = col.surface;
       ctx.strokeStyle = liveClr;
       ctx.lineWidth = 1;
@@ -957,19 +1188,21 @@ export function drawMainChart(canvas, data, ui) {
       ctx.fillStyle = col.fg;
       ctx.font = '600 10px ui-monospace, SFMono-Regular, Menlo, monospace';
       ctx.textAlign = 'center';
-      ctx.fillText(ui.barCountdownText, w - padR + 2 + pillW / 2, yNow + 21);
+      ctx.fillText(mainCd, w - padR + 2 + pillW / 2, yNow + 21);
     }
     ctx.restore();
   }
 
-  // True TradingView Interactive Crosshair (Cursor-Tracked Y + Price Pill + IST Time Pill + Magnet Ring)
-  if (ui.hoverIdx >= startIdx && ui.hoverIdx < endIdx && ui.hoverX >= padL && ui.hoverX <= w - padR) {
-    let crossX = xOfBar(ui.hoverIdx);
-    let crossY = (ui.hoverY >= padT && ui.hoverY <= h - padB) ? ui.hoverY : yOf(displayCandles[ui.hoverIdx].close);
-    let crossPrice = (ui.hoverY >= padT && ui.hoverY <= h - padB) ? vp.priceFromY(ui.hoverY) : displayCandles[ui.hoverIdx].close;
+  // True TradingView Interactive Crosshair (Timestamp-Synced + Date & IST Time Pill)
+  const mHoverIdx = findBarIdxForHover(rawCandles, ui, vp.tfMin);
+  if (mHoverIdx >= startIdx && mHoverIdx < endIdx) {
+    let crossX = xOfBar(mHoverIdx);
+    const ownMain = ui.hoverX >= padL && ui.hoverX <= w - padR && !ui.twinHoverKey;
+    let crossY = (ownMain && ui.hoverY >= padT && ui.hoverY <= h - padB) ? ui.hoverY : yOf(displayCandles[mHoverIdx].close);
+    let crossPrice = (ownMain && ui.hoverY >= padT && ui.hoverY <= h - padB) ? vp.priceFromY(ui.hoverY) : displayCandles[mHoverIdx].close;
     let snapped = false;
 
-    if (ui.magnet) {
+    if (ui.magnet && ownMain) {
       const snap = vp.snapToOhlc(ui.hoverX, crossY);
       crossX = snap.x;
       crossY = snap.y;
@@ -1001,7 +1234,8 @@ export function drawMainChart(canvas, data, ui) {
     drawRightAxisPill(ctx, vp, crossY, formatAxisPrice(crossPrice, isOptionChart), '#2a3140', '#ffffff');
 
     // Cursor IST Time Pill on Bottom Time Axis
-    const ts = rawCandles[ui.hoverIdx] ? `${rawCandles[ui.hoverIdx].timestamp} IST` : '';
+    const hc = rawCandles[mHoverIdx];
+    const ts = hc ? `${hc.date ? fmtDateFull(hc.date) + ' · ' : ''}${hc.timestamp} IST` : '';
     if (ts) {
       ctx.font = '700 11px ui-monospace, SFMono-Regular, Menlo, monospace';
       const tw = ctx.measureText(ts).width + 14;
@@ -1019,10 +1253,13 @@ export function drawMainChart(canvas, data, ui) {
 }
 
 export function drawSubChart(canvas, data, ui) {
-  if (!data || !data.bar_meta || !data.bar_meta.length) return;
+  if (!data || !data.candles || !data.candles.length) return;
+  const subTf = getChartTf(data, ui, 'sub');
+  const mainTf = getChartTf(data, ui, 'main');
+  const { candles: subCandles, meta } = getSpotSeriesForTf(data, subTf);
+  if (!meta.length) return;
   const { ctx, w, h } = prepCanvas(canvas);
   const col = readColors();
-  const meta = data.bar_meta;
 
   ctx.clearRect(0, 0, w, h);
   ctx.fillStyle = col.bg;
@@ -1033,7 +1270,7 @@ export function drawSubChart(canvas, data, ui) {
   const plotH = h - padT - padB;
   const total = meta.length;
   const count = Math.min(Math.max(14, Math.round(ui.visibleBars || 68)), total);
-  const panOffset = Math.max(0, Math.min(Math.max(0, total - count), Math.round(ui.panOffset || 0)));
+  const panOffset = subTf === mainTf ? Math.max(0, Math.min(Math.max(0, total - count), Math.round(ui.panOffset || 0))) : 0;
   const endIdx = Math.max(count, total - panOffset);
   const startIdx = Math.max(0, endIdx - count);
   const len = Math.max(1, endIdx - startIdx);
@@ -1118,9 +1355,9 @@ export function drawSubChart(canvas, data, ui) {
     ctx.globalAlpha = 1;
   }
 
-  // Synchronized Vertical Crosshair with Main Chart
-  if (ui.hoverIdx >= startIdx && ui.hoverIdx < endIdx) {
-    const hx = Math.round(xOf(ui.hoverIdx - startIdx)) + 0.5;
+  const shi = findBarIdxForHover(subCandles, ui, subTf);
+  if (shi >= startIdx && shi < endIdx) {
+    const hx = Math.round(xOf(shi - startIdx)) + 0.5;
     ctx.save();
     ctx.setLineDash([4, 3]);
     ctx.strokeStyle = col.muted;
@@ -1256,7 +1493,8 @@ export const TWIN_BARS_MAX = 150;
 export const TWIN_BARS_DEFAULT = 42;
 
 export function getTwinViewport(canvas, data, ui, key) {
-  const spec = data && data.option_charts && data.option_charts[key];
+  const legTf = getChartTf(data, ui, key);
+  const spec = data && getOptionSpecForTf(data, key, legTf);
   if (!canvas || !canvas.parentElement || !spec || !spec.candles || !spec.candles.length) return null;
   const rect = canvas.parentElement.getBoundingClientRect();
   if (rect.width < 10 || rect.height < 10) return null;
@@ -1281,7 +1519,7 @@ export function getTwinViewport(canvas, data, ui, key) {
   const yOf = (p) => padT + ((maxP - p) / Math.max(maxP - minP, 1e-6)) * plotH;
   const barFromX = (px) => startIdx + ((px - padL) / Math.max(plotW, 1)) * totalSlots - 0.5;
   const priceFromY = (py) => maxP - ((py - padT) / Math.max(plotH, 1)) * (maxP - minP);
-  return { key, spec, cs, w, h, padL, padR, padT, padB, plotW, plotH, total, count, startIdx, endIdx, totalSlots, minP, maxP, xOfBar, yOf, barFromX, priceFromY };
+  return { key, tfMin: legTf, spec, cs, w, h, padL, padR, padT, padB, plotW, plotH, total, count, startIdx, endIdx, totalSlots, minP, maxP, xOfBar, yOf, barFromX, priceFromY };
 }
 
 export function drawAtmTwinChart(canvas, data, ui, key) {
@@ -1293,7 +1531,7 @@ export function drawAtmTwinChart(canvas, data, ui, key) {
   const isCe = spec.option_type === 'CE';
   const sideClr = isCe ? col.bull : col.bear;
   const plotBottom = h - padB;
-  const meta = data.bar_meta || [];
+  const meta = vp.tfMin === Number(data.timeframe_min || 5) ? (data.bar_meta || []) : getSpotSeriesForTf(data, vp.tfMin).meta;
   ctx.clearRect(0, 0, w, h);
   ctx.fillStyle = col.bg; ctx.fillRect(0, 0, w, h);
 
@@ -1305,9 +1543,32 @@ export function drawAtmTwinChart(canvas, data, ui, key) {
     ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(w - padR, y); ctx.stroke();
     ctx.globalAlpha = 1; ctx.fillStyle = col.muted; ctx.fillText(`₹${p.toFixed(1)}`, w - padR + 5, y + 3);
   }
-  ctx.textAlign = 'center'; ctx.fillStyle = col.muted;
+  const twinBreaks = new Set();
+  for (let i = startIdx + 1; i < endIdx; i++) {
+    if ((cs[i].date && cs[i - 1].date && cs[i].date !== cs[i - 1].date) || hhmmToMins(cs[i].timestamp) < hhmmToMins(cs[i - 1].timestamp)) {
+      twinBreaks.add(i);
+      const bx = Math.round(xOfBar(i)) + 0.5;
+      ctx.save(); ctx.strokeStyle = col.accent; ctx.globalAlpha = 0.4; ctx.setLineDash([3, 3]);
+      ctx.beginPath(); ctx.moveTo(bx, padT); ctx.lineTo(bx, plotBottom); ctx.stroke(); ctx.restore();
+    }
+  }
+  ctx.textAlign = 'center';
   const tStep = Math.max(1, Math.round(vp.count / 4));
-  for (let i = endIdx - 1; i >= startIdx; i -= tStep) ctx.fillText(cs[i].timestamp, Math.max(padL + 16, Math.min(w - padR - 16, xOfBar(i))), h - 6);
+  let prevX = -999;
+  for (let i = startIdx; i < endIdx; i++) {
+    const isBrk = twinBreaks.has(i);
+    const isTick = ((i - startIdx) % tStep === 0) || i === endIdx - 1;
+    if (!isBrk && !isTick) continue;
+    const showD = (i === startIdx || isBrk) && cs[i].date;
+    const lbl = showD ? `${fmtDateShort(cs[i].date)} ${cs[i].timestamp}` : cs[i].timestamp;
+    ctx.font = showD ? '700 10px ui-monospace, monospace' : '600 10px ui-monospace, monospace';
+    const hw = Math.ceil(ctx.measureText(lbl).width / 2) + 3;
+    const cx = Math.max(padL + hw, Math.min(w - padR - hw, xOfBar(i)));
+    if (!isBrk && cx - prevX < 54) continue;
+    ctx.fillStyle = showD ? col.accent : col.muted;
+    ctx.fillText(lbl, cx, h - 6);
+    prevX = cx;
+  }
 
   ctx.save();
   ctx.beginPath(); ctx.rect(padL, padT, plotW, vp.plotH); ctx.clip();
@@ -1371,15 +1632,16 @@ export function drawAtmTwinChart(canvas, data, ui, key) {
   ctx.beginPath(); ctx.roundRect(w - padR + 2, pillY, padR - 4, 19, 3); ctx.fill();
   ctx.fillStyle = '#ffffff'; ctx.font = '700 11px ui-monospace, monospace'; ctx.textAlign = 'left';
   ctx.fillText(`₹${last.close.toFixed(1)}`, w - padR + 6, pillY + 13);
-  if (ui.barCountdownText && pillY + 34 <= h) {
+  const legCd = countdownForTf(data, vp.tfMin);
+  if (legCd && pillY + 34 <= h) {
     ctx.fillStyle = col.surface; ctx.strokeStyle = sideClr;
     ctx.beginPath(); ctx.roundRect(w - padR + 2, pillY + 20, padR - 4, 15, 3); ctx.fill(); ctx.stroke();
     ctx.fillStyle = col.fg; ctx.font = '600 10px ui-monospace, monospace'; ctx.textAlign = 'center';
-    ctx.fillText(ui.barCountdownText, w - padR / 2, pillY + 31);
+    ctx.fillText(legCd, w - padR / 2, pillY + 31);
   }
   ctx.restore();
 
-  const hi = ui.hoverIdx;
+  const hi = findBarIdxForHover(cs, ui, vp.tfMin);
   const hovering = hi >= startIdx && hi < endIdx;
   if (hovering) {
     const x = Math.round(xOfBar(hi)) + 0.5;
@@ -1393,7 +1655,8 @@ export function drawAtmTwinChart(canvas, data, ui, key) {
     ctx.fillStyle = col.fg; ctx.beginPath(); ctx.roundRect(w - padR + 2, cy - 9, padR - 4, 18, 3); ctx.fill();
     ctx.fillStyle = col.bg; ctx.font = '700 10px ui-monospace, monospace'; ctx.textAlign = 'left';
     ctx.fillText(`₹${cp.toFixed(1)}`, w - padR + 6, cy + 4);
-    const tl = cs[hi].timestamp, tw = ctx.measureText(tl).width + 10;
+    const tl = `${cs[hi].date ? fmtDateShort(cs[hi].date) + ' ' : ''}${cs[hi].timestamp}`;
+    const tw = ctx.measureText(tl).width + 10;
     ctx.fillStyle = col.fg; ctx.beginPath(); ctx.roundRect(Math.max(padL, Math.min(w - padR - tw, x - tw / 2)), h - padB + 2, tw, 16, 3); ctx.fill();
     ctx.fillStyle = col.bg; ctx.textAlign = 'center'; ctx.fillText(tl, Math.max(padL + tw / 2, Math.min(w - padR - tw / 2, x)), h - padB + 13);
     ctx.restore();
@@ -1407,7 +1670,7 @@ export function drawAtmTwinChart(canvas, data, ui, key) {
   ctx.font = '600 10px ui-monospace, monospace'; ctx.textAlign = 'left';
   let lx = padL + 4;
   const seg = (t, clr) => { ctx.fillStyle = clr; ctx.fillText(t, lx, 14); lx += ctx.measureText(t).width + 6; };
-  seg(`${c.timestamp}${hovering ? '' : ' LIVE'}`, hovering ? col.fg : sideClr);
+  seg(`${c.date ? fmtDateShort(c.date) + ' ' : ''}${c.timestamp} (${fmtTf(vp.tfMin)})${hovering ? '' : ' LIVE'}`, hovering ? col.fg : sideClr);
   seg(`O ${c.open.toFixed(1)}`, col.muted); seg(`H ${c.high.toFixed(1)}`, col.muted); seg(`L ${c.low.toFixed(1)}`, col.muted);
   seg(`C ${c.close.toFixed(1)}`, col.fg); seg(`${chg >= 0 ? '+' : ''}${chg.toFixed(1)}%`, chg >= 0 ? col.bull : col.bear);
   ctx.restore();

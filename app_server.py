@@ -27,6 +27,7 @@ import threading
 import time
 import traceback
 from dataclasses import asdict, dataclass, field
+from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set
@@ -35,6 +36,8 @@ from urllib.parse import parse_qs, urlparse
 from backtest_engine import run_ab_backtest
 from broker_adapters import (
     BROKER_REGISTRY,
+    IST,
+    nse_bucket_hhmm,
     BaseBrokerAdapter,
     broker_status_summary,
     compute_dte_days,
@@ -130,6 +133,9 @@ class LiveScannerEngine:
         self.warning: Optional[str] = None
 
         self._rng = random.Random(20261201)
+        self._sub_rng = random.Random(20261202)
+        self._session_date = self._latest_trading_day_iso()
+        self._base_1m: List[Candle] = []
         self._tick_in_bar = 0
         self._bar_counter = 0
         self._last_signal_bar = -20
@@ -201,6 +207,86 @@ class LiveScannerEngine:
     # Regime & Market Synthesis
     # ------------------------------------------------------------------
 
+    @staticmethod
+    def _latest_trading_day_iso(ref: Optional[datetime] = None) -> str:
+        d = (ref or datetime.now(IST)).date()
+        while d.weekday() >= 5:
+            d -= timedelta(days=1)
+        return d.strftime("%Y-%m-%d")
+
+    @staticmethod
+    def _next_trading_day_iso(iso_str: str) -> str:
+        try:
+            d = datetime.strptime(iso_str, "%Y-%m-%d").date() + timedelta(days=1)
+        except Exception:
+            d = datetime.now(IST).date()
+        while d.weekday() >= 5:
+            d += timedelta(days=1)
+        return d.strftime("%Y-%m-%d")
+
+    @staticmethod
+    def _subdivide_to_1m(bar: Candle, tf_min: int, rng: random.Random) -> List[Candle]:
+        n = max(1, int(tf_min))
+        if n == 1:
+            return [Candle(bar.timestamp, bar.open, bar.high, bar.low, bar.close, bar.volume, date=bar.date)]
+        try:
+            hh, mm = (int(x) for x in bar.timestamp.split(":")[:2])
+            start_m = hh * 60 + mm
+        except Exception:
+            start_m = 9 * 60 + 15
+        hi_slot = rng.randrange(n)
+        lo_slot = (hi_slot + 1 + rng.randrange(max(1, n - 1))) % n
+        out: List[Candle] = []
+        prev_c = bar.open
+        vol_each = round(bar.volume / n, 0)
+        for k in range(n):
+            m_now = start_m + k
+            ts = f"{(m_now // 60) % 24:02d}:{m_now % 60:02d}"
+            o = prev_c
+            if k == n - 1:
+                c = bar.close
+            else:
+                frac = (k + 1) / n
+                mid = bar.open + (bar.close - bar.open) * frac
+                jitter = (bar.high - bar.low) * 0.14 * rng.uniform(-1.0, 1.0)
+                c = round(min(bar.high, max(bar.low, mid + jitter)), 2)
+            h = bar.high if k == hi_slot else round(min(bar.high, max(o, c) + (bar.high - max(o, c)) * rng.uniform(0.05, 0.35)), 2)
+            l = bar.low if k == lo_slot else round(max(bar.low, min(o, c) - (min(o, c) - bar.low) * rng.uniform(0.05, 0.35)), 2)
+            out.append(Candle(ts, round(o, 2), max(h, o, c), min(l, o, c), round(c, 2), vol_each, date=bar.date))
+            prev_c = c
+        out[-1].close = bar.close
+        out[hi_slot].high = max(out[hi_slot].high, bar.high)
+        out[lo_slot].low = min(out[lo_slot].low, bar.low)
+        return out
+
+    @staticmethod
+    def _resample_candles(src_1m: List[Candle], tf_min: int) -> List[Candle]:
+        tf = max(1, int(tf_min))
+        if tf == 1 or not src_1m:
+            return [Candle(c.timestamp, c.open, c.high, c.low, c.close, c.volume, date=c.date) for c in src_1m]
+        out: List[Candle] = []
+        cur_key: Optional[str] = None
+        for c in src_1m:
+            try:
+                hh, mm = (int(x) for x in c.timestamp.split(":")[:2])
+                mins = hh * 60 + mm
+            except Exception:
+                mins = 9 * 60 + 15
+            open_m = 9 * 60 + 15
+            b_m = open_m + ((mins - open_m) // tf) * tf if mins >= open_m else (mins // tf) * tf
+            bts = f"{(b_m // 60) % 24:02d}:{b_m % 60:02d}"
+            bkey = f"{c.date or ''}|{bts}"
+            if out and cur_key == bkey:
+                last = out[-1]
+                last.high = round(max(last.high, c.high), 2)
+                last.low = round(min(last.low, c.low), 2)
+                last.close = c.close
+                last.volume = round(last.volume + c.volume, 0)
+            else:
+                cur_key = bkey
+                out.append(Candle(bts, c.open, c.high, c.low, c.close, c.volume, date=c.date))
+        return out
+
     def _bars_per_session(self) -> int:
         return max(1, SESSION_MINUTES // max(1, self.timeframe_min))
 
@@ -239,6 +325,7 @@ class LiveScannerEngine:
         self._session_anchor = self.prev_close
         self._day_high = new_open
         self._day_low = new_open
+        self._session_date = self._next_trading_day_iso(self._session_date)
         return new_open
 
     def _regime_targets(self, regime: str, step: int) -> Dict[str, float]:
@@ -434,6 +521,7 @@ class LiveScannerEngine:
                     p_h = black_scholes_greeks(c.low, k, t_years, vol, option_type="PE")[0]
                     p_l = black_scholes_greeks(c.high, k, t_years, vol, option_type="PE")[0]
                 opt_candles.append({
+                    "date": c.date or self._session_date,
                     "timestamp": c.timestamp,
                     "open": round(p_o, 2),
                     "high": round(max(p_o, p_c, p_h), 2),
@@ -546,6 +634,7 @@ class LiveScannerEngine:
                 }
                 self.signals_log.insert(0, {
                     "bar_idx": bar_idx,
+                    "date": self.candles[bar_idx].date or self._session_date,
                     "time": self.candles[bar_idx].timestamp,
                     "signal": ev.signal,
                     "spot": spot,
@@ -598,6 +687,8 @@ class LiveScannerEngine:
     def _seed_session(self) -> None:
         with self.lock:
             self.candles = []
+            self._base_1m = []
+            self._session_date = self._latest_trading_day_iso()
             self.bar_meta = []
             self.signals_log = []
             self._chain_hist = {}
@@ -624,7 +715,9 @@ class LiveScannerEngine:
                 h = round(max(o, c) + self._rng.uniform(2.0, rt["vol"] * 0.55), 2)
                 l = round(min(o, c) - self._rng.uniform(2.0, rt["vol"] * 0.55), 2)
                 v = round(135_000 + self._rng.uniform(0, 145_000) * (1 + abs(rt["bias"]) * 0.6), 0)
-                self.candles.append(Candle(self._format_time(i), o, h, l, c, v))
+                bar = Candle(self._format_time(i), o, h, l, c, v, date=self._session_date)
+                self.candles.append(bar)
+                self._base_1m.extend(self._subdivide_to_1m(bar, self.timeframe_min, self._sub_rng))
                 self._day_high = max(self._day_high, h)
                 self._day_low = min(self._day_low, l)
                 price = c
@@ -676,7 +769,11 @@ class LiveScannerEngine:
                 h = round(max(o, c) + self._rng.uniform(2.0, rt["vol"] * 0.55), 2)
                 l = round(min(o, c) - self._rng.uniform(2.0, rt["vol"] * 0.55), 2)
                 v = round(125_000 + self._rng.uniform(0, 165_000) * (1 + abs(rt["bias"]) * 0.65), 0)
-                self.candles.append(Candle(self._format_time(self._bar_counter), o, h, l, c, v))
+                bar = Candle(self._format_time(self._bar_counter), o, h, l, c, v, date=self._session_date)
+                self.candles.append(bar)
+                self._base_1m.extend(self._subdivide_to_1m(bar, self.timeframe_min, self._sub_rng))
+                if len(self._base_1m) > 900:
+                    self._base_1m = self._base_1m[-900:]
                 self._day_high = max(self._day_high, h)
                 self._day_low = min(self._day_low, l)
                 self._bar_counter += 1
@@ -702,7 +799,14 @@ class LiveScannerEngine:
                 cur.low = round(min(cur.low, cur.close), 2)
                 self._day_high = max(self._day_high, cur.high)
                 self._day_low = min(self._day_low, cur.low)
-                cur.volume = round(cur.volume + self._rng.uniform(14_000, 28_000), 0)
+                vol_add = self._rng.uniform(14_000, 28_000)
+                cur.volume = round(cur.volume + vol_add, 0)
+                if self._base_1m:
+                    b1 = self._base_1m[-1]
+                    b1.close = cur.close
+                    b1.high = round(max(b1.high, cur.close), 2)
+                    b1.low = round(min(b1.low, cur.close), 2)
+                    b1.volume = round(b1.volume + vol_add, 0)
                 self.option_chain = self._build_chain(cur.close, rt["bias"], rt["chop"])
                 self._evaluate_and_stamp(len(self.candles) - 1)
 
@@ -711,7 +815,37 @@ class LiveScannerEngine:
         return payload
 
     def _ingest_live_snapshot(self, snap: MarketSnapshot) -> None:
-        new_candles = list(snap.candles[-MAX_BUFFER_BARS:])
+        now_ist = datetime.now(IST)
+        today_iso = now_ist.strftime("%Y-%m-%d")
+        new_candles = [
+            Candle(c.timestamp, c.open, c.high, c.low, c.close, c.volume, date=c.date or today_iso)
+            for c in snap.candles[-MAX_BUFFER_BARS:]
+        ]
+        # Merge real-time spot tick into the forming NSE intraday bar so live broker charts stream intra-bar
+        is_mkt_open = now_ist.weekday() < 5 and (9 * 60 + 15) <= (now_ist.hour * 60 + now_ist.minute) < (15 * 60 + 30)
+        if is_mkt_open and snap.spot > 0 and new_candles:
+            cur_bucket = nse_bucket_hhmm(now_ist, self.timeframe_min)
+            last_c = new_candles[-1]
+            prev_live = self.candles[-1] if self.candles else None
+            if last_c.date == today_iso and last_c.timestamp == cur_bucket:
+                hi = max(last_c.high, snap.spot, prev_live.high if (prev_live and prev_live.date == today_iso and prev_live.timestamp == cur_bucket) else snap.spot)
+                lo = min(last_c.low, snap.spot, prev_live.low if (prev_live and prev_live.date == today_iso and prev_live.timestamp == cur_bucket) else snap.spot)
+                last_c.close = round(snap.spot, 2)
+                last_c.high = round(hi, 2)
+                last_c.low = round(lo, 2)
+            elif (last_c.date or "") < today_iso or (last_c.date == today_iso and last_c.timestamp < cur_bucket):
+                if prev_live and prev_live.date == today_iso and prev_live.timestamp == cur_bucket:
+                    new_candles.append(Candle(cur_bucket, prev_live.open, round(max(prev_live.high, snap.spot), 2), round(min(prev_live.low, snap.spot), 2), round(snap.spot, 2), prev_live.volume + 5000.0, date=today_iso))
+                else:
+                    o_px = last_c.close if last_c.date == today_iso else (snap.prev_close or snap.spot)
+                    new_candles.append(Candle(cur_bucket, round(o_px, 2), round(max(o_px, snap.spot), 2), round(min(o_px, snap.spot), 2), round(snap.spot, 2), 45_000.0, date=today_iso))
+                new_candles = new_candles[-MAX_BUFFER_BARS:]
+        if new_candles:
+            self._session_date = new_candles[-1].date or today_iso
+            self._base_1m = []
+            for c in new_candles:
+                self._base_1m.extend(self._subdivide_to_1m(c, self.timeframe_min, self._sub_rng))
+            self._base_1m = self._base_1m[-900:]
         # Keep bar_meta (signals/score history) aligned when the broker's rolling window slides forward
         dropped = 0
         if self.candles and new_candles:
@@ -1052,13 +1186,36 @@ class LiveScannerEngine:
                     self.adapter.config.expiry_iso = self.expiry_iso
             if "timeframe_min" in body:
                 self.timeframe_min = max(1, min(60, int(body["timeframe_min"])))
-                # Relabel using absolute bar counters (buffer may have trimmed old bars) so the live bar keeps
-                # its true session position instead of restarting from 09:15 at the oldest buffered candle.
-                first_abs = self._bar_counter - len(self.candles)
-                for idx, c in enumerate(self.candles):
-                    c.timestamp = self._format_time(first_abs + idx)
-                if self.candles:
-                    self._evaluate_and_stamp(len(self.candles) - 1)
+                if self.adapter is not None:
+                    self.adapter.config.timeframe_min = self.timeframe_min
+                    self.adapter.aggregator.timeframe_min = self.timeframe_min
+                    self.adapter.aggregator.seed([])
+                    body = dict(body, step_bar=True)
+                elif self._base_1m:
+                    resampled = self._resample_candles(self._base_1m, self.timeframe_min)[-MAX_BUFFER_BARS:]
+                    if resampled:
+                        old_sig_by_key = {
+                            f"{self.candles[i].date or ''}|{self.candles[i].timestamp}": self.bar_meta[i]
+                            for i in range(min(len(self.candles), len(self.bar_meta)))
+                            if self.bar_meta[i].get("signal")
+                        }
+                        self.candles = resampled
+                        try:
+                            lhh, lmm = (int(x) for x in self.candles[-1].timestamp.split(":")[:2])
+                            self._bar_counter = max(0, (lhh * 60 + lmm - (9 * 60 + 15)) // self.timeframe_min) + 1
+                        except Exception:
+                            self._bar_counter = len(self.candles)
+                        self.bar_meta = []
+                        for idx, c in enumerate(self.candles):
+                            prev_m = old_sig_by_key.get(f"{c.date or ''}|{c.timestamp}")
+                            self.bar_meta.append({
+                                "vwap": c.close, "supertrend": c.close, "supertrend_dir": 1,
+                                "score": prev_m["score"] if prev_m else 0.0, "rsi": 50.0, "adx": 20.0, "net_oi_l": 0.0,
+                                "signal": prev_m["signal"] if prev_m else None,
+                                "option_prices": prev_m.get("option_prices") if prev_m else None,
+                            })
+                        self._last_signal_bar = -20
+                        self._evaluate_and_stamp(len(self.candles) - 1)
             if "credentials" in body and isinstance(body["credentials"], dict):
                 for k, v in body["credentials"].items():
                     if k in ("KITE_API_KEY", "KITE_ACCESS_TOKEN", "DHAN_CLIENT_ID", "DHAN_ACCESS_TOKEN", "UPSTOX_ACCESS_TOKEN", "FYERS_APP_ID", "FYERS_ACCESS_TOKEN"):
@@ -1124,8 +1281,12 @@ class LiveScannerEngine:
             breaker_state = "LOCKED" if self.breaker_locked else ("THROTTLED_0.5X" if consec_losses >= 2 else "ACTIVE")
 
             option_charts = self._build_option_candle_series(self._latest_moneyness)
+            now_ist = datetime.now(IST)
+            stream_date = (self.candles[-1].date if self.candles and self.candles[-1].date else self._session_date)
             return {
-                "timestamp": time.strftime("%H:%M:%S"),
+                "timestamp": now_ist.strftime("%H:%M:%S"),
+                "ist_now": now_ist.strftime("%Y-%m-%d %H:%M:%S"),
+                "stream_date": stream_date,
                 "broker": self.broker,
                 "regime": self.regime,
                 "playing": self.playing,
@@ -1146,6 +1307,10 @@ class LiveScannerEngine:
                 "india_vix_chg_pct": round(vix_chg, 2),
                 "bar_seq_base": self._seq_base,
                 "candles": [asdict(c) for c in self.candles],
+                "base_candles_1m": [
+                    [c.date or stream_date, c.timestamp, c.open, c.high, c.low, c.close, c.volume]
+                    for c in self._base_1m[-750:]
+                ],
                 "bar_meta": list(self.bar_meta),
                 "live_moneyness": self._latest_moneyness,
                 "option_charts": option_charts,

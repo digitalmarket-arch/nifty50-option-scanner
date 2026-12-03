@@ -1301,6 +1301,72 @@ class TestFullStackAppServerV4(unittest.TestCase):
         self.assertIn("ctx.lineWidth = 1;", docs)
         self.assertIn("ctx.lineWidth = 1;", (root / "web" / "src" / "chart.js").read_text(encoding="utf-8"))
 
+    def test_streaming_dates_multi_timeframe_resampling_and_sync_controls(self) -> None:
+        from pathlib import Path
+        from app_server import LiveScannerEngine
+        from broker_adapters import nse_bucket_hhmm
+
+        # 1. NSE 09:15-aligned intraday candle bucketing across 1m, 3m, 5m, 15m, 30m, 60m (1h)
+        t_1037 = datetime(2026, 12, 3, 10, 37, tzinfo=IST)
+        self.assertEqual(nse_bucket_hhmm(t_1037, 1), "10:37")
+        self.assertEqual(nse_bucket_hhmm(t_1037, 3), "10:36")
+        self.assertEqual(nse_bucket_hhmm(t_1037, 5), "10:35")
+        self.assertEqual(nse_bucket_hhmm(t_1037, 15), "10:30")
+        self.assertEqual(nse_bucket_hhmm(t_1037, 30), "10:15")
+        self.assertEqual(nse_bucket_hhmm(t_1037, 60), "10:15")
+
+        # 2. LiveScannerEngine stamps dates, exposes 1m base stream, and resamples OHLCV accurately on TF change
+        engine = LiveScannerEngine(broker="sim", regime="adaptive")
+        p5 = engine.get_payload()
+        self.assertRegex(p5["stream_date"], r"^\d{4}-\d{2}-\d{2}$")
+        self.assertTrue(all(c.get("date") == p5["stream_date"] for c in p5["candles"]))
+        self.assertGreaterEqual(len(p5["base_candles_1m"]), 200)
+        len_5m = len(p5["candles"])
+        spot_5m = p5["spot"]
+
+        p15 = engine.apply_control({"timeframe_min": 15})
+        self.assertEqual(p15["timeframe_min"], 15)
+        self.assertLess(len(p15["candles"]), len_5m)
+        self.assertAlmostEqual(p15["candles"][-1]["close"], spot_5m, places=2)
+
+        p1 = engine.apply_control({"timeframe_min": 1})
+        self.assertEqual(p1["timeframe_min"], 1)
+        self.assertGreater(len(p1["candles"]), len_5m)
+        self.assertAlmostEqual(p1["candles"][-1]["close"], spot_5m, places=2)
+
+        p60 = engine.apply_control({"timeframe_min": 60})
+        self.assertEqual(p60["timeframe_min"], 60)
+        self.assertEqual(p60["candles"][0]["timestamp"], "09:15")
+
+        # 3. Both frontends expose streaming dates, per-chart TF bars (1m..1h), and Sync TF toggle
+        root = Path(__file__).resolve().parent
+        docs = (root / "docs" / "index.html").read_text(encoding="utf-8")
+        self.assertEqual(docs, (root / "nifty50_option_scanner.html").read_text(encoding="utf-8"))
+        web_html = (root / "web" / "index.html").read_text(encoding="utf-8")
+        web_chart = (root / "web" / "src" / "chart.js").read_text(encoding="utf-8")
+        web_app = (root / "web" / "src" / "app.js").read_text(encoding="utf-8")
+        for html in (docs, web_html):
+            for token in (
+                'id="hdrStreamClock"',
+                'id="hdrStreamBadge"',
+                'id="btnSyncTf"',
+                'id="mainTfGroup"',
+                'id="chartStreamDate"',
+                'id="subDateBadge"',
+                'id="subTfGroup"',
+                'id="atmTwinDate"',
+                'id="twinTfGroup"',
+                '<option value="30">30m</option>',
+                '<option value="60">1h</option>',
+            ):
+                self.assertIn(token, html)
+        for token in ("function setChartTimeframe(", "function toggleTfSync(", "function autoConnectSavedBroker(", "function resampleCandles(", "nifty_tf_prefs_v1"):
+            self.assertIn(token, docs)
+        for token in ("export function getSpotSeriesForTf(", "export function getOptionSpecForTf(", "export function findBarIdxForHover("):
+            self.assertIn(token, web_chart)
+        for token in ("function setWebChartTimeframe(", "function toggleWebTfSync("):
+            self.assertIn(token, web_app)
+
 
 if __name__ == "__main__":
     unittest.main()

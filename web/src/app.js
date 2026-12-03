@@ -10,15 +10,25 @@ import {
   resetCircuitBreaker,
 } from './api.js';
 import {
+  TF_OPTIONS,
   TWIN_BARS_DEFAULT,
   TWIN_BARS_MAX,
   TWIN_BARS_MIN,
+  countdownForTf,
   drawAtmTwinChart,
   drawBacktestEquityChart,
   drawMainChart,
   drawOiWallChart,
   drawSubChart,
+  findBarIdxForHover,
+  fmtDateDow,
+  fmtDateFull,
+  fmtDateShort,
+  fmtTf,
+  getChartTf,
   getChartViewport,
+  getOptionSpecForTf,
+  getSpotSeriesForTf,
   getTwinViewport,
 } from './chart.js';
 import { initCustomizer } from './customize.js';
@@ -95,6 +105,9 @@ const ui = {
   btData: null,
   btSeed: 2026,
   twinBars: 42,            // ATM CE/PE twin charts: bars shown (always pinned to live edge)
+  hoverKey: null,
+  syncTf: true,
+  chartTfs: { main: 5, sub: 5, ce_atm: 5, pe_atm: 5 },
   twinHoverKey: null,
   twinHoverY: -1,
   twinShowLevels: true,
@@ -102,6 +115,62 @@ const ui = {
   twinPinchDist: 0,
   twinPinchBars: 42,
 };
+
+const TF_PREFS_KEY = 'nifty_tf_prefs_v1';
+function loadTfPrefsWeb() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(TF_PREFS_KEY) || 'null');
+    if (raw && typeof raw === 'object') {
+      ui.syncTf = raw.syncTf !== false;
+      if (raw.chartTfs && typeof raw.chartTfs === 'object') {
+        for (const k of ['main', 'sub', 'ce_atm', 'pe_atm']) {
+          if (TF_OPTIONS.includes(Number(raw.chartTfs[k]))) ui.chartTfs[k] = Number(raw.chartTfs[k]);
+        }
+      }
+    }
+  } catch (_) { /* ignore */ }
+}
+function saveTfPrefsWeb(baseTf) {
+  try {
+    localStorage.setItem(TF_PREFS_KEY, JSON.stringify({ syncTf: ui.syncTf, timeframeMin: baseTf || 5, chartTfs: ui.chartTfs }));
+  } catch (_) { /* ignore */ }
+}
+loadTfPrefsWeb();
+
+function initDynamicExpiriesWeb() {
+  const sel = document.getElementById('selExpiry');
+  if (!sel) return;
+  const ist = new Date(Date.now() + 330 * 60000);
+  const todayIso = ist.toISOString().slice(0, 10);
+  const dow = ist.getUTCDay();
+  let addDays = (2 - dow + 7) % 7;
+  if (addDays === 0 && (ist.getUTCHours() > 15 || (ist.getUTCHours() === 15 && ist.getUTCMinutes() >= 30))) addDays = 7;
+  const d1 = new Date(ist.getTime() + addDays * 86400000);
+  const exp1 = d1.toISOString().slice(0, 10);
+  const d2 = new Date(d1.getTime() + 7 * 86400000);
+  const exp2 = d2.toISOString().slice(0, 10);
+  const lastTue = (yr, mo) => {
+    const dt = new Date(Date.UTC(yr, mo + 1, 0));
+    while (dt.getUTCDay() !== 2) dt.setUTCDate(dt.getUTCDate() - 1);
+    return dt.toISOString().slice(0, 10);
+  };
+  let exp3 = lastTue(d1.getUTCFullYear(), d1.getUTCMonth());
+  if (exp3 <= exp2) exp3 = lastTue(d1.getUTCFullYear(), d1.getUTCMonth() + 1);
+  const dteOf = (iso) => {
+    const [y, m, d] = iso.split('-').map(Number);
+    const expMs = Date.UTC(y, m - 1, d, 15, 30, 0);
+    return Number(Math.max(0.25, (expMs - ist.getTime()) / 86400000).toFixed(2));
+  };
+  const seen = new Set();
+  const list = [[exp1, exp1 === todayIso ? '0DTE Tue' : 'Weekly Tue'], [exp2, 'Next Wk Tue'], [exp3, 'Monthly Tue']]
+    .filter(([iso]) => { if (seen.has(iso)) return false; seen.add(iso); return true; });
+  const pickIdx = dteOf(list[0][0]) < 0.4 && list.length > 1 ? 1 : 0;
+  sel.innerHTML = list.map(([iso, tag], idx) => {
+    const dte = dteOf(iso);
+    return `<option value="${iso}|${dte}" ${idx === pickIdx ? 'selected' : ''}>${fmtDateFull(iso)} (${tag} · ${dte.toFixed(1)}d)</option>`;
+  }).join('');
+}
+initDynamicExpiriesWeb();
 
 const $ = (id) => document.getElementById(id);
 const fmt = (n, d = 2) => Number(n).toLocaleString('en-IN', { minimumFractionDigits: d, maximumFractionDigits: d });
@@ -123,10 +192,13 @@ function sigColor(sig) {
 }
 
 function getActiveChartCandles(data) {
+  const mainTf = getChartTf(data, ui, 'main');
+  const spotS = getSpotSeriesForTf(data, mainTf);
   if (ui.chartInstrument !== 'spot' && data.option_charts && data.option_charts[ui.chartInstrument]) {
-    return { isOpt: true, spec: data.option_charts[ui.chartInstrument], candles: data.option_charts[ui.chartInstrument].candles };
+    const spec = getOptionSpecForTf(data, ui.chartInstrument, mainTf);
+    return { isOpt: true, tfMin: mainTf, spec, candles: spec ? spec.candles : [], meta: spotS.meta };
   }
-  return { isOpt: false, spec: null, candles: data.candles || [] };
+  return { isOpt: false, tfMin: mainTf, spec: null, candles: spotS.candles, meta: spotS.meta };
 }
 
 function renderMoneynessStrip(data) {
@@ -208,9 +280,15 @@ function renderHeader(data) {
   sesEl.textContent = ses.replace('MORNING PRIME', 'PRIME AM').replace('AFTERNOON GAMMA PRIME', 'GAMMA PM').replace('MIDDAY THETA TRAP', 'MIDDAY CHOP').replace('CLOSING CUTOFF', 'CUTOFF').replace('OPEN VOLATILITY', 'OPEN WHIP');
   sesEl.className = `val ${ses.includes('PRIME') ? 'bull' : ses.includes('CUTOFF') ? 'bear' : 'warn'}`;
 
-  $('btnBrokerCfg').textContent = `Broker: ${String(data.broker || 'sim').toUpperCase()}`;
+  const bkUp = String(data.broker || 'sim').toUpperCase();
+  $('btnBrokerCfg').textContent = `Broker: ${bkUp}`;
   $('btnPlayPause').textContent = data.playing ? 'Pause Live' : 'Resume Live';
   $('liveDot').classList.toggle('paused', !data.playing);
+  if ($('hdrStreamBadge')) {
+    $('hdrStreamBadge').textContent = !data.playing ? '⏸ PAUSED' : data.broker === 'sim' ? '● LIVE SIM' : `● LIVE · ${bkUp}`;
+    $('hdrStreamBadge').style.color = !data.playing ? 'var(--warn)' : data.warning ? 'var(--warn)' : 'var(--bull)';
+    $('hdrStreamBadge').style.borderColor = $('hdrStreamBadge').style.color;
+  }
 
   const wb = $('warnBanner');
   if (data.warning) {
@@ -220,17 +298,31 @@ function renderHeader(data) {
     wb.classList.add('hidden');
   }
 
-  // OHLC legend synced to Spot or selected CE/PE ITM/ATM/OTM chart
+  // OHLC legend synced to Spot or selected CE/PE ITM/ATM/OTM chart + Streaming Date
   const active = getActiveChartCandles(data);
-  const idx = (ui.hoverIdx >= 0 && ui.hoverIdx < active.candles.length) ? ui.hoverIdx : active.candles.length - 1;
+  const hIdx = findBarIdxForHover(active.candles, ui, active.tfMin);
+  const isHov = hIdx >= 0 && hIdx < active.candles.length;
+  const idx = isHov ? hIdx : active.candles.length - 1;
   const c = active.candles[idx];
-  const m = data.bar_meta[idx] || {};
+  const m = (active.meta || data.bar_meta || [])[idx] || {};
   const modeTag = $('chartModeTag');
   const styleBadge = ui.chartStyle === 'heikin' ? ' · HA' : ui.chartStyle === 'hollow' ? ' · Hollow' : ui.chartStyle === 'area' ? ' · Area' : '';
+  const tfLbl = fmtTf(active.tfMin);
+  if ($('chartStreamDate') && c) {
+    const dStr = c.date || data.stream_date || '';
+    $('chartStreamDate').textContent = `📅 ${fmtDateFull(dStr)} · ${c.timestamp} IST${isHov ? '' : ' · LIVE'}`;
+  }
+  if ($('subDateBadge')) {
+    const subTf = getChartTf(data, ui, 'sub');
+    const subCs = getSpotSeriesForTf(data, subTf).candles;
+    const shi = findBarIdxForHover(subCs, ui, subTf);
+    const sc = (shi >= 0 && shi < subCs.length) ? subCs[shi] : subCs[subCs.length - 1];
+    if (sc) $('subDateBadge').textContent = `${fmtDateFull(sc.date || data.stream_date || '')} · ${sc.timestamp} · ${fmtTf(subTf)}`;
+  }
 
   if (active.isOpt) {
     const s = active.spec;
-    $('chartTitle').textContent = `${s.contract} (${s.moneyness}) · ${data.timeframe_min}m${styleBadge}`;
+    $('chartTitle').textContent = `${s.contract} (${s.moneyness}) · ${tfLbl}${styleBadge}`;
     modeTag.textContent = `${s.option_type} ${s.moneyness} LIVE PREMIUM CHART`;
     modeTag.className = `status-pill mono ${s.option_type === 'CE' ? 'bull-bg' : 'bear-bg'}`;
     if (c) {
@@ -247,7 +339,7 @@ function renderHeader(data) {
       stEl.className = 'bull';
     }
   } else {
-    $('chartTitle').textContent = `NIFTY 50 · ${data.timeframe_min}m${styleBadge}`;
+    $('chartTitle').textContent = `NIFTY 50 · ${tfLbl}${styleBadge}`;
     modeTag.textContent = 'SPOT + CE/PE ITM·ATM·OTM SIGNALS';
     modeTag.className = 'status-pill warn-bg mono';
     if (c) {
@@ -426,7 +518,7 @@ function renderRightRail(data) {
         return `
           <div class="tape-row">
             <div style="min-width:0">
-              <div><strong class="${isBuy ? 'bull' : 'bear'}">${s.signal}</strong> <span class="muted">${s.time} · Spot ${fmt(s.spot, 0)}</span></div>
+              <div><strong class="${isBuy ? 'bull' : 'bear'}">${s.signal}</strong> <span class="muted">${s.date ? fmtDateShort(s.date) + ' ' : ''}${s.time} · Spot ${fmt(s.spot, 0)}</span></div>
               <div class="muted" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${priceLine}</div>
             </div>
             <div style="text-align:right;flex-shrink:0">
@@ -724,11 +816,32 @@ function drawAtmTwins() {
   for (const [key, id] of Object.entries(TWIN_IDS)) drawAtmTwinChart($(id), ui.latestData, ui, key);
 }
 
+function renderTfControlsWeb(data) {
+  const baseTf = Number((data && data.timeframe_min) || 5);
+  if (ui.syncTf) ui.chartTfs = { main: baseTf, sub: baseTf, ce_atm: baseTf, pe_atm: baseTf };
+  const syncIcon = ui.syncTf ? '🔗' : '⛓';
+  if ($('btnSyncTf')) {
+    $('btnSyncTf').className = `tf-sync-btn mono ${ui.syncTf ? 'on' : ''}`;
+    $('btnSyncTf').textContent = ui.syncTf ? `🔗 Sync TF: ON (${fmtTf(baseTf)})` : '⛓ Sync TF: OFF (MTF)';
+  }
+  const mkBar = (target, curTf) => TF_OPTIONS.map(tf =>
+    `<button type="button" data-tf-target="${target}" data-tf-val="${tf}" class="tf-pill ${curTf === tf ? 'active' : ''}">${fmtTf(tf)}</button>`
+  ).join('') + `<button type="button" data-sync-tf-toggle="${target}" class="tf-pill" style="color:${ui.syncTf ? 'var(--accent)' : 'var(--warn)'}" title="Toggle timeframe sync">${syncIcon}</button>`;
+  if ($('mainTfGroup')) $('mainTfGroup').innerHTML = mkBar('main', getChartTf(data, ui, 'main'));
+  if ($('subTfGroup')) $('subTfGroup').innerHTML = mkBar('sub', getChartTf(data, ui, 'sub'));
+  const ceTf = getChartTf(data, ui, 'ce_atm'), peTf = getChartTf(data, ui, 'pe_atm');
+  if ($('twinTfGroup')) $('twinTfGroup').innerHTML = mkBar('twins', ceTf === peTf ? ceTf : -1);
+}
+
 function renderAtmTwinHeaders(data) {
   const lm = data.live_moneyness;
   if (!lm || !lm.ce || !lm.pe || !$('atmCeHdr')) return;
   const ce = lm.ce.atm, pe = lm.pe.atm;
-  $('atmTwinStrike').textContent = `ATM ${ce.strike} · ${data.expiry_label || ''} · ${data.timeframe_min || 5}m`;
+  if ($('atmTwinDate')) $('atmTwinDate').textContent = `📅 ${fmtDateFull(data.stream_date || '')}`;
+  const ceTf = getChartTf(data, ui, 'ce_atm'), peTf = getChartTf(data, ui, 'pe_atm');
+  const tfSummary = ceTf === peTf ? fmtTf(ceTf) : `CE ${fmtTf(ceTf)} / PE ${fmtTf(peTf)}`;
+  $('atmTwinStrike').textContent = `ATM ${ce.strike} · Exp ${data.expiry_label || ''} · ${tfSummary}`;
+  renderTfControlsWeb(data);
   $('atmTwinDot').classList.toggle('paused', data.playing === false);
   $('atmTwinDot').classList.toggle('pulse', data.playing !== false);
   $('atmStraddle').textContent = `₹${(ce.ltp + pe.ltp).toFixed(1)}`;
@@ -748,9 +861,12 @@ function renderAtmTwinHeaders(data) {
       <span><strong>₹${Number(leg.ltp).toFixed(1)}</strong> <span class="${leg.chg_pct >= 0 ? 'bull' : 'bear'}">${leg.chg_pct >= 0 ? '+' : ''}${Number(leg.chg_pct).toFixed(1)}%</span></span>
       <div class="row"><span class="muted">Δ${Number(leg.delta).toFixed(2)} · IV ${Number(leg.iv).toFixed(1)}% · θ${Number(leg.theta).toFixed(1)} · SL ₹${Math.round(leg.sl)} · T1 ₹${Math.round(leg.t1)}</span>
         <strong class="${leg.active ? side : 'muted'}">${leg.signal}</strong></div>
-      <div class="row" style="justify-content:flex-start">
-        <button type="button" data-twin-buy="${leg.key}" class="twin-btn ${isCe ? 'buy-ce' : 'buy-pe'}" title="Open a 1-click paper trade on this ATM ${leg.option_type}">Paper Buy ${leg.option_type} @ ₹${Number(leg.ltp).toFixed(1)}</button>
-        <button type="button" data-twin-open="${leg.key}" class="twin-btn" title="Load this ATM ${leg.option_type} into the main chart with drawing tools">⤢ Main Chart</button>
+      <div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:4px">
+        <span style="display:inline-flex;gap:4px;flex-wrap:wrap">
+          <button type="button" data-twin-buy="${leg.key}" class="twin-btn ${isCe ? 'buy-ce' : 'buy-pe'}" title="Open a 1-click paper trade on this ATM ${leg.option_type}">Paper Buy ${leg.option_type} @ ₹${Number(leg.ltp).toFixed(1)}</button>
+          <button type="button" data-twin-open="${leg.key}" class="twin-btn" title="Load this ATM ${leg.option_type} into the main chart with drawing tools">⤢ Main Chart</button>
+        </span>
+        <span class="tf-pill-bar" role="group" aria-label="ATM ${leg.option_type} timeframe">${TF_OPTIONS.map(tf => `<button type="button" data-tf-target="${leg.key}" data-tf-val="${tf}" class="tf-pill ${getChartTf(data, ui, leg.key) === tf ? 'active' : ''}">${fmtTf(tf)}</button>`).join('')}</span>
       </div>`;
   }
 }
@@ -1012,7 +1128,53 @@ $('btnPlayPause').addEventListener('click', () => {
 $('btnStepBar').addEventListener('click', () => postControl({ step_bar: true }).then(renderAll));
 $('selSpeed').addEventListener('change', (e) => postControl({ speed_ms: Number(e.target.value) }).then(renderAll));
 $('selRegime').addEventListener('change', (e) => postControl({ regime: e.target.value, step_bar: true }).then(renderAll));
-$('selTimeframe').addEventListener('change', (e) => postControl({ timeframe_min: Number(e.target.value) }).then(renderAll));
+function setWebChartTimeframe(target, tfVal) {
+  const tf = TF_OPTIONS.includes(Number(tfVal)) ? Number(tfVal) : 5;
+  if (ui.syncTf || target === 'global') {
+    ui.chartTfs = { main: tf, sub: tf, ce_atm: tf, pe_atm: tf };
+    ui.panOffset = 0;
+    saveTfPrefsWeb(tf);
+    postControl({ timeframe_min: tf }).then(renderAll);
+    return;
+  }
+  if (target === 'main') {
+    ui.chartTfs.main = tf;
+    ui.panOffset = 0;
+    saveTfPrefsWeb(tf);
+    postControl({ timeframe_min: tf }).then(renderAll);
+    return;
+  }
+  if (target === 'sub') ui.chartTfs.sub = tf;
+  else if (target === 'twins') { ui.chartTfs.ce_atm = tf; ui.chartTfs.pe_atm = tf; }
+  else if (target === 'ce_atm' || target === 'pe_atm') ui.chartTfs[target] = tf;
+  saveTfPrefsWeb(ui.latestData ? ui.latestData.timeframe_min : 5);
+  if (ui.latestData) renderAll(ui.latestData);
+}
+
+function toggleWebTfSync(anchor = 'main') {
+  ui.syncTf = !ui.syncTf;
+  if (ui.syncTf) {
+    const refTf = anchor === 'sub' ? ui.chartTfs.sub : anchor === 'ce_atm' ? ui.chartTfs.ce_atm : anchor === 'pe_atm' ? ui.chartTfs.pe_atm : (ui.chartTfs.main || (ui.latestData && ui.latestData.timeframe_min) || 5);
+    ui.chartTfs = { main: refTf, sub: refTf, ce_atm: refTf, pe_atm: refTf };
+    ui.panOffset = 0;
+    saveTfPrefsWeb(refTf);
+    showToast(`🔗 All charts synced to ${fmtTf(refTf)}`, 'ok');
+    postControl({ timeframe_min: refTf }).then(renderAll);
+  } else {
+    saveTfPrefsWeb(ui.latestData ? ui.latestData.timeframe_min : 5);
+    if (ui.latestData) renderAll(ui.latestData);
+    showToast('⛓ Independent chart timeframes enabled — pick any TF per chart', 'ok');
+  }
+}
+
+document.addEventListener('click', (e) => {
+  const tfBtn = e.target.closest('[data-tf-target]');
+  if (tfBtn) { e.stopPropagation(); setWebChartTimeframe(tfBtn.dataset.tfTarget, Number(tfBtn.dataset.tfVal)); return; }
+  const syncBtn = e.target.closest('[data-sync-tf-toggle]');
+  if (syncBtn) { e.stopPropagation(); toggleWebTfSync(syncBtn.dataset.syncTfToggle || 'main'); }
+});
+
+$('selTimeframe').addEventListener('change', (e) => setWebChartTimeframe('global', Number(e.target.value)));
 $('selExpiry').addEventListener('change', (e) => {
   const [iso, dte] = e.target.value.split('|');
   postControl({ expiry_iso: iso, dte_days: Number(dte), step_bar: true }).then(renderAll);
@@ -1340,7 +1502,7 @@ function updateHoverTooltip(vp, data, px, py) {
     return;
   }
   const c = vp.rawCandles[ui.hoverIdx];
-  const m = data.bar_meta[ui.hoverIdx] || {};
+  const m = (vp.barMeta || data.bar_meta || [])[ui.hoverIdx] || {};
   const ceS = m.ce_snapshot;
   const peS = m.pe_snapshot;
   const pfx = vp.isOptionChart ? '₹' : '';
@@ -1365,7 +1527,7 @@ function updateHoverTooltip(vp, data, px, py) {
   tooltip.classList.toggle('align-right', onLeftHalf);
   tooltip.classList.remove('hidden');
   tooltip.innerHTML = `
-    <div><strong>${c.timestamp} IST</strong> ${sigBadgeHtml} <span class="muted">@ ${pfx}${fmt(cursorPrice, 1)}</span></div>
+    <div><strong>${c.date ? fmtDateFull(c.date) + ' · ' : ''}${c.timestamp} IST (${fmtTf(vp.tfMin)})</strong> ${sigBadgeHtml} <span class="muted">@ ${pfx}${fmt(cursorPrice, 1)}</span></div>
     ${vp.isOptionChart && vp.optSpec ? `<div style="color:var(--accent);font-weight:700">${vp.optSpec.contract} (${vp.optSpec.moneyness})</div>` : ''}
     <div class="muted">O ${pfx}${fmt(c.open, 1)} · H ${pfx}${fmt(c.high, 1)} · L ${pfx}${fmt(c.low, 1)} · C <b style="color:var(--fg)">${pfx}${fmt(c.close, 1)}</b></div>
     <div class="muted">Score: <b style="color:var(--fg)">${m.score >= 0 ? '+' : ''}${Number(m.score || 0).toFixed(1)}</b> · RSI ${Number(m.rsi || 50).toFixed(1)} · ADX ${Number(m.adx || 20).toFixed(1)} · Vol ${fmtInt(c.volume || 0)}</div>
@@ -1427,6 +1589,7 @@ mainCanvas.addEventListener('mousemove', (e) => {
     setCanvasCursor('ns');
     tooltip.classList.add('hidden');
     ui.hoverIdx = -1;
+    ui.hoverKey = null;
     ui.hoverX = -1;
     ui.hoverY = -1;
     redrawCharts();
@@ -1438,7 +1601,10 @@ mainCanvas.addEventListener('mousemove', (e) => {
   const clampedX = Math.max(vp.padL, Math.min(vp.w - vp.padR, px));
   const clampedY = Math.max(vp.padT, Math.min(vp.h - vp.padB, py));
   const idx = Math.max(vp.startIdx, Math.min(vp.endIdx - 1, Math.round(vp.barFromX(clampedX))));
+  const hc = vp.rawCandles[idx];
   ui.hoverIdx = idx;
+  ui.hoverKey = hc ? `${hc.date || data.stream_date || ''}|${hc.timestamp}` : null;
+  ui.twinHoverKey = null;
   ui.hoverX = clampedX;
   ui.hoverY = clampedY;
   ui.hoverPrice = vp.priceFromY(clampedY);
@@ -1578,6 +1744,7 @@ mainCanvas.addEventListener('dblclick', (e) => {
 
 mainCanvas.addEventListener('mouseleave', () => {
   ui.hoverIdx = -1;
+  ui.hoverKey = null;
   ui.hoverX = -1;
   ui.hoverY = -1;
   tooltip.classList.add('hidden');
@@ -1623,23 +1790,37 @@ mainCanvas.addEventListener('wheel', (e) => {
 subCanvas.addEventListener('mousemove', (e) => {
   const data = ui.latestData;
   if (!data || !data.candles.length) return;
-  const vp = getChartViewport(mainCanvas, data, ui);
-  if (!vp) return;
+  const subTf = getChartTf(data, ui, 'sub'), mainTf = getChartTf(data, ui, 'main');
+  const subCs = getSpotSeriesForTf(data, subTf).candles;
+  if (!subCs.length) return;
   const rect = subCanvas.getBoundingClientRect();
+  const w = Math.max(200, Math.floor(rect.width)), padL = 10, padR = 78;
   const px = e.clientX - rect.left;
-  if (px < vp.padL || px > vp.w - vp.padR) return;
-  const idx = Math.max(vp.startIdx, Math.min(vp.endIdx - 1, Math.round(vp.barFromX(px))));
-  ui.hoverIdx = idx;
-  ui.hoverX = vp.xOfBar(idx);
-  ui.hoverY = vp.yOf(vp.displayCandles[idx].close);
+  if (px < padL || px > w - padR) return;
+  const total = subCs.length, count = Math.min(Math.max(14, Math.round(ui.visibleBars || 68)), total);
+  const panOffset = subTf === mainTf ? Math.max(0, Math.min(Math.max(0, total - count), Math.round(ui.panOffset || 0))) : 0;
+  const endIdx = Math.max(count, total - panOffset), startIdx = Math.max(0, endIdx - count);
+  const totalSlots = Math.max(1, endIdx - startIdx) + (panOffset === 0 ? 4 : 0);
+  const sIdx = Math.max(startIdx, Math.min(endIdx - 1, Math.round(startIdx + ((px - padL) / Math.max(w - padL - padR, 1)) * totalSlots - 0.5)));
+  const scBar = subCs[sIdx];
+  ui.hoverKey = `${scBar.date || data.stream_date || ''}|${scBar.timestamp}`;
+  ui.twinHoverKey = 'sub';
+  const mvp = getChartViewport(mainCanvas, data, ui);
+  const mIdx = mvp ? findBarIdxForHover(mvp.rawCandles, ui, mvp.tfMin) : -1;
+  ui.hoverIdx = mIdx;
+  ui.hoverX = (mvp && mIdx >= mvp.startIdx && mIdx < mvp.endIdx) ? mvp.xOfBar(mIdx) : -1;
+  ui.hoverY = -1;
   redrawCharts();
   renderHeader(data);
 });
 subCanvas.addEventListener('mouseleave', () => {
   ui.hoverIdx = -1;
+  ui.hoverKey = null;
+  ui.twinHoverKey = null;
   ui.hoverX = -1;
   ui.hoverY = -1;
   redrawCharts();
+  if (ui.latestData) renderHeader(ui.latestData);
 });
 
 // Touch Pan & Two-Finger Pinch-to-Zoom
@@ -1757,19 +1938,16 @@ window.addEventListener('keydown', (e) => {
 
 // Live 1-Second Bar Countdown Clock (TradingView style right-axis pill)
 function refreshBarCountdown() {
-  if (ui.latestData && ui.latestData.playing === false) {
-    if (ui.barCountdownText !== 'PAUSED') {
-      ui.barCountdownText = 'PAUSED';
-      if (!ui.isDragging && !ui.isDraggingY) drawMainChart($('mainChart'), ui.latestData, ui);
-    }
-    return;
+  const ist = new Date(Date.now() + 330 * 60000);
+  const isoToday = ist.toISOString().slice(0, 10);
+  const timeStr = ist.toISOString().slice(11, 19);
+  const sDate = (ui.latestData && ui.latestData.stream_date) || isoToday;
+  if ($('hdrStreamClock')) {
+    $('hdrStreamClock').textContent = sDate !== isoToday
+      ? `📅 Chart ${fmtDateFull(sDate)} · Clock ${fmtDateShort(isoToday)} ${timeStr} IST`
+      : `📅 ${fmtDateDow(sDate)} · ${timeStr} IST`;
   }
-  const tfSec = ((ui.latestData && ui.latestData.timeframe_min) || 5) * 60;
-  const nowSec = Math.floor(Date.now() / 1000);
-  const rem = tfSec - (nowSec % tfSec);
-  const mm = String(Math.floor(rem / 60)).padStart(2, '0');
-  const ss = String(rem % 60).padStart(2, '0');
-  ui.barCountdownText = `${mm}:${ss}`;
+  ui.barCountdownText = countdownForTf(ui.latestData, getChartTf(ui.latestData, ui, 'main'));
   if (ui.latestData && !ui.isDragging && !ui.isDraggingY) {
     drawMainChart($('mainChart'), ui.latestData, ui);
     drawAtmTwins();
@@ -1794,17 +1972,23 @@ ro.observe($('atmPeChart').parentElement);
 
 // ATM CE/PE Twin Charts: synced crosshair, live-edge zoom, click-to-open, 1-click paper buy, touch scrub/pinch
 function syncHoverToBar(idx, key, py) {
-  ui.hoverIdx = idx;
+  const tvp = ui.latestData ? getTwinViewport($(TWIN_IDS[key]), ui.latestData, ui, key) : null;
+  const tc = tvp && tvp.cs[idx];
+  ui.hoverKey = tc ? `${tc.date || (ui.latestData && ui.latestData.stream_date) || ''}|${tc.timestamp}` : null;
   ui.twinHoverKey = key;
   ui.twinHoverY = py;
   const mvp = ui.latestData ? getChartViewport($('mainChart'), ui.latestData, ui) : null;
-  if (mvp && idx >= mvp.startIdx && idx < mvp.endIdx) { ui.hoverX = mvp.xOfBar(idx); ui.hoverY = -1; } else { ui.hoverX = -1; ui.hoverY = -1; }
+  const mIdx = mvp ? findBarIdxForHover(mvp.rawCandles, ui, mvp.tfMin) : -1;
+  ui.hoverIdx = mIdx;
+  if (mvp && mIdx >= mvp.startIdx && mIdx < mvp.endIdx) { ui.hoverX = mvp.xOfBar(mIdx); ui.hoverY = -1; } else { ui.hoverX = -1; ui.hoverY = -1; }
   if ($('hoverTooltip')) $('hoverTooltip').classList.add('hidden');
   redrawCharts();
+  if (ui.latestData) renderHeader(ui.latestData);
 }
 function clearTwinHover() {
-  ui.hoverIdx = -1; ui.hoverX = -1; ui.hoverY = -1; ui.twinHoverKey = null; ui.twinHoverY = -1;
+  ui.hoverIdx = -1; ui.hoverKey = null; ui.hoverX = -1; ui.hoverY = -1; ui.twinHoverKey = null; ui.twinHoverY = -1;
   redrawCharts();
+  if (ui.latestData) renderHeader(ui.latestData);
 }
 function setTwinBars(n) {
   ui.twinBars = Math.max(TWIN_BARS_MIN, Math.min(TWIN_BARS_MAX, Math.round(n)));

@@ -59,6 +59,15 @@
     .tv-fullscreen { position: fixed !important; inset: 10px !important; z-index: 900 !important; overflow-y: auto !important; box-shadow: 0 20px 50px rgba(0,0,0,0.45); }
     .tv-fullscreen #mainChartWrap { height: calc(100vh - 295px) !important; min-height: 440px !important; }
     .toast-banner { position: fixed; right: 16px; bottom: 16px; z-index: 1200; max-width: 420px; padding: 9px 14px; border-radius: 10px; border: 1px solid var(--border); background: var(--card); color: var(--foreground); font-size: 12px; font-weight: 600; box-shadow: 0 10px 28px rgba(0,0,0,0.35); }
+    .tf-pill-bar { display: inline-flex; align-items: center; gap: 2px; padding: 2px; border-radius: 7px; border: 1px solid var(--border); background: var(--background); }
+    .tf-pill { padding: 1px 6px; border-radius: 5px; font-size: 0.6875rem; font-weight: 700; line-height: 1.35; border: 0; background: transparent; color: var(--muted-foreground); cursor: pointer; transition: background 110ms ease, color 110ms ease; }
+    .tf-pill:hover { color: var(--foreground); background: var(--secondary); }
+    .tf-pill.active { background: var(--primary); color: var(--primary-foreground); }
+    .tf-sync-btn { display: inline-flex; align-items: center; gap: 3px; padding: 2px 7px; border-radius: 6px; font-size: 0.6875rem; font-weight: 700; line-height: 1.35; cursor: pointer; border: 1px solid var(--border); background: var(--secondary); color: var(--muted-foreground); }
+    .tf-sync-btn.on { border-color: var(--primary); background: color-mix(in srgb, var(--primary) 16%, transparent); color: var(--primary); }
+    .tf-sync-btn:hover { border-color: var(--primary); color: var(--foreground); }
+    .stream-date-pill { display: inline-flex; align-items: center; gap: 4px; padding: 1px 7px; border-radius: 6px; border: 1px solid var(--border); background: var(--background); font-size: 0.6875rem; font-weight: 600; }
+    .live-feed-alert { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 10px; border-radius: 8px; border: 1px solid var(--warning); background: color-mix(in srgb, var(--warning) 13%, var(--background)); font-size: 0.75rem; }
   </style>
 </head>
 <body class="bg-[var(--background)] text-[var(--foreground)] antialiased m-0 p-2 sm:p-3 text-sm">
@@ -68,10 +77,11 @@
     <header class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-2.5 sm:p-3 space-y-2">
       <div class="flex flex-wrap items-center justify-between gap-2">
         <div class="flex flex-wrap items-center gap-2.5 min-w-0">
-          <div class="flex items-center gap-2">
-            <span id="liveDot" class="live-dot"></span>
+          <div class="flex flex-wrap items-center gap-2">
+            <span id="liveDot" class="live-dot pulse"></span>
             <h1 class="text-sm sm:text-base font-bold tracking-tight m-0">NIFTY 50 Option Scanner</h1>
-            <span class="mono text-xs px-2 py-0.5 rounded-full border border-[var(--border)] text-[var(--primary)] font-semibold">v4.2 · 32 Factors · TV Chart</span>
+            <span id="hdrStreamBadge" class="mono text-[11px] px-2 py-0.5 rounded-full border border-[var(--success)] text-[var(--success)] font-bold">● LIVE SIM</span>
+            <span id="hdrStreamClock" class="mono stream-date-pill text-[var(--foreground)]" title="Streaming chart date &amp; live IST market clock">--</span>
           </div>
           <div class="flex flex-wrap items-center gap-x-3.5 gap-y-1 mono text-xs">
             <div><span class="text-[var(--muted-foreground)] mr-1">SPOT</span><strong id="hdrSpot" class="text-sm">--</strong> <span id="hdrSpotChg">--</span></div>
@@ -87,7 +97,8 @@
           <button id="btnBrokerCfg" class="px-2.5 py-1 rounded-lg text-xs font-semibold bg-[var(--secondary)] text-[var(--secondary-foreground)] border border-[var(--border)] cursor-pointer hover:border-[var(--primary)]" title="Configure Upstox, Fyers, Zerodha, DhanHQ, or NSE Live Feed">Broker: SIM (API)</button>
           <button id="btnPlayPause" class="px-2.5 py-1 rounded-lg text-xs font-semibold bg-[var(--primary)] text-[var(--primary-foreground)] cursor-pointer border-0">Pause Live</button>
           <button id="btnStepBar" class="px-2.5 py-1 rounded-lg text-xs font-semibold bg-[var(--secondary)] text-[var(--secondary-foreground)] border border-[var(--border)] cursor-pointer">+1 Bar</button>
-          <select id="selSpeed" class="px-2 py-1 rounded-lg text-xs bg-[var(--background)] text-[var(--foreground)] border border-[var(--border)]">
+          <select id="selSpeed" class="px-2 py-1 rounded-lg text-xs bg-[var(--background)] text-[var(--foreground)] border border-[var(--border)]" title="Live tick cadence (Clock 1s = real-time IST wall-clock bars)">
+            <option value="clock">Clock 1s (IST)</option>
             <option value="1400">0.5x</option>
             <option value="850" selected>1x</option>
             <option value="350">3x</option>
@@ -115,8 +126,11 @@
               <option value="3">3m</option>
               <option value="5" selected>5m</option>
               <option value="15">15m</option>
+              <option value="30">30m</option>
+              <option value="60">1h</option>
             </select>
           </label>
+          <button id="btnSyncTf" type="button" data-sync-tf-toggle class="tf-sync-btn on mono" title="When ON, changing timeframe on any chart syncs Main, Sub, ATM Call &amp; ATM Put charts together">🔗 Sync TF: ON</button>
           <label class="flex items-center gap-1.5 text-[var(--muted-foreground)]">
             <span>Regime</span>
             <select id="selRegime" class="px-2 py-1 rounded-lg text-xs bg-[var(--background)] text-[var(--foreground)] border border-[var(--border)]">
@@ -144,6 +158,7 @@
     <main class="grid grid-cols-1 xl:grid-cols-12 gap-2.5">
       <!-- LEFT / CENTER: CE/PE ITM·ATM·OTM STRIP + TRADINGVIEW INTERACTIVE CANDLESTICK CHART -->
       <section id="chartPanel" data-panel="chart" data-panel-label="Main chart panel" data-panel-max="#btnFullscreen" class="xl:col-span-8 bg-[var(--card)] border border-[var(--border)] rounded-xl p-2.5 sm:p-3 flex flex-col gap-2 min-w-0">
+        <div id="liveFeedAlert" class="live-feed-alert hidden mono"></div>
         <div class="flex flex-wrap items-center justify-between gap-2">
           <div class="flex flex-wrap items-center gap-1.5">
             <button id="btnChartSpot" class="px-2.5 py-1 rounded-lg text-xs font-semibold bg-[var(--primary)] text-[var(--primary-foreground)] cursor-pointer border-0">NIFTY 50 Spot</button>
@@ -153,7 +168,8 @@
               <option value="hollow">Hollow Candles</option>
               <option value="area">Line / Area</option>
             </select>
-            <span class="text-xs text-[var(--muted-foreground)] hidden sm:inline">Click CE/PE card for ₹ Option Chart (★ = Optimal):</span>
+            <div id="mainTfGroup" class="tf-pill-bar mono" role="group" aria-label="Main chart timeframe"></div>
+            <span class="text-xs text-[var(--muted-foreground)] hidden 2xl:inline">Click CE/PE card for ₹ Option Chart (★ = Optimal):</span>
           </div>
           <div class="flex flex-wrap items-center gap-1">
             <button id="btnZoomIn" class="px-2 py-0.5 rounded-md text-xs bg-[var(--secondary)] border border-[var(--border)] cursor-pointer" title="Zoom In (Scroll Up)">+</button>
@@ -169,8 +185,9 @@
 
         <!-- OHLC LEGEND -->
         <div class="flex flex-wrap items-center justify-between gap-2 text-xs mono pt-1">
-          <div class="flex flex-wrap items-center gap-2.5">
+          <div class="flex flex-wrap items-center gap-2">
             <strong id="chartTitle">NIFTY 50 · 5m</strong>
+            <span id="chartStreamDate" class="stream-date-pill text-[var(--primary)]" title="Date &amp; IST time of active / hovered bar">--</span>
             <span class="text-[var(--muted-foreground)]">O <b id="legO" class="text-[var(--foreground)]">--</b></span>
             <span class="text-[var(--muted-foreground)]">H <b id="legH" class="text-[var(--foreground)]">--</b></span>
             <span class="text-[var(--muted-foreground)]">L <b id="legL" class="text-[var(--foreground)]">--</b></span>
@@ -233,7 +250,11 @@
             <button data-sub="rsiadx" class="sub-btn px-2 py-0.5 rounded-md font-semibold bg-[var(--secondary)] text-[var(--secondary-foreground)] border border-[var(--border)] cursor-pointer">RSI(14) &amp; ADX(14)</button>
             <button data-sub="oiflow" class="sub-btn px-2 py-0.5 rounded-md font-semibold bg-[var(--secondary)] text-[var(--secondary-foreground)] border border-[var(--border)] cursor-pointer">Intraday ΔOI Flow</button>
           </div>
-          <span id="subLegend" class="mono text-[var(--muted-foreground)]">Thresholds: ±45 Strong · ±21 Moderate (Regime &amp; Session Adaptive)</span>
+          <div class="flex flex-wrap items-center gap-2">
+            <span id="subDateBadge" class="stream-date-pill mono text-[var(--muted-foreground)]">--</span>
+            <div id="subTfGroup" class="tf-pill-bar mono" role="group" aria-label="Sub-chart timeframe"></div>
+            <span id="subLegend" class="mono text-[var(--muted-foreground)] hidden md:inline">±45 Strong · ±21 Mod</span>
+          </div>
         </div>
         <div id="subChartWrap" class="w-full h-[118px] rounded-lg border border-[var(--border)] overflow-hidden bg-[var(--background)]">
           <canvas id="subChart"></canvas>
@@ -246,9 +267,11 @@
             <div class="flex flex-wrap items-center gap-2">
               <span id="atmTwinDot" class="live-dot pulse"></span>
               <strong class="uppercase tracking-wider">ATM Call vs Put · Always Live</strong>
+              <span id="atmTwinDate" class="stream-date-pill text-[var(--primary)]" title="Streaming session date">--</span>
               <span id="atmTwinStrike" class="px-1.5 py-0.5 rounded border border-[var(--border)] text-[var(--muted-foreground)]">ATM --</span>
             </div>
             <div class="flex flex-wrap items-center gap-2">
+              <div id="twinTfGroup" class="tf-pill-bar mono" role="group" aria-label="ATM Call and Put timeframe"></div>
               <span class="text-[var(--muted-foreground)]" title="ATM Straddle = CE + PE premium">Straddle <b id="atmStraddle" class="text-[var(--foreground)]">--</b></span>
               <span class="text-[var(--muted-foreground)]" title="CE premium minus PE premium">CE−PE <b id="atmSkew">--</b></span>
               <span class="text-[var(--muted-foreground)]" title="Which side's premium is gaining faster">Momentum <b id="atmMomentum">--</b></span>
@@ -643,10 +666,12 @@
           <label class="block text-xs space-y-1">
             <span class="text-[var(--muted-foreground)] font-medium">Live Refresh Interval</span>
             <select id="selBrokerPoll" class="w-full px-2 py-1.5 rounded-lg text-xs bg-[var(--card)] text-[var(--foreground)] border border-[var(--border)]">
-              <option value="5000" selected>Every 5 seconds</option>
+              <option value="1000">Every 1 second (Fastest)</option>
+              <option value="2000" selected>Every 2 seconds (Recommended)</option>
+              <option value="3000">Every 3 seconds</option>
+              <option value="5000">Every 5 seconds</option>
               <option value="10000">Every 10 seconds</option>
               <option value="15000">Every 15 seconds</option>
-              <option value="30000">Every 30 seconds</option>
             </select>
           </label>
         </div>
@@ -675,7 +700,7 @@
       <!-- Credential Storage Preferences -->
       <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
         <label class="flex items-center gap-1.5 text-[var(--muted-foreground)] cursor-pointer">
-          <input type="checkbox" id="chkRememberCreds" />
+          <input type="checkbox" id="chkRememberCreds" checked />
           <span>Remember API credentials in this browser (localStorage)</span>
         </label>
         <button id="btnClearCreds" type="button" class="px-2 py-0.5 rounded-md text-xs bg-[var(--secondary)] text-[var(--muted-foreground)] hover:text-[var(--error)] border border-[var(--border)] cursor-pointer">Clear Saved Keys</button>
@@ -1552,21 +1577,30 @@
     };
   }
 
-  // Live Engine State (100% self-contained in-browser)
+  // Live Engine State (100% self-contained in-browser + Multi-Timeframe Resampler)
   const rng = makeRng(20261201);
+  const subRng = makeRng(20261202);
+  const TF_OPTIONS = [1, 3, 5, 15, 30, 60];
+  const TF_PREFS_KEY = 'nifty_tf_prefs_v1';
+  const MONTHS_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const DOW_SHORT = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+
   const state = {
-    playing: true, speedMs: 850, regime: 'adaptive', expiryLabel: '08 DEC 2026', dteDays: 5.0, timeframeMin: 5,
+    playing: true, speedMs: 850, speedMode: '850', regime: 'adaptive', expiryLabel: '08 DEC 2026', dteDays: 5.0, timeframeMin: 5,
+    sessionDate: '', lastClockBucket: '',
     prevClose: 25920, pdh: 26085, pdl: 25775, pdc: 25920, sessionAnchor: 25920, dayHigh: 25920, dayLow: 25920, dayPnlAnchor: 0,
     vix: 15.75, vixPrev: 16.16, futBasis: 16.3, futOiChg: 1.2, oiShift: 0.15,
     straddleVwap: 320, barCounter: 0, tickInBar: 0, lastSigBar: -20, lastSigType: 'NEUTRAL', macroLocked: false,
     macro: { fii_cash_cr: 6305, dii_cash_cr: -2306, fii_fut_long_pct: 54, bank_nifty_chg_pct: 0.35, advances: 28, declines: 21, usd_inr: 92.74, usd_inr_chg_pct: 0.12, brent_crude: 92.38, brent_chg_pct: 0.45, india_10y_yield: 7.31, gift_nifty_gap_pct: 0.18, nifty_pe: 21.30, nifty_pe_median: 20.86, nifty_pb: 3.21, rbi_repo_rate: 5.50, rbi_stance: 'Neutral' },
     constituents: TOP10.map(([symbol, weight]) => ({ symbol, weight, chg_pct: Number(rngUniform(rng, -0.5, 0.9).toFixed(2)) })),
+    base1m: [], liveBaseCandles: [], liveBaseTf: 5, optLiveBars: {},
     candles: [], barMeta: [], optionChain: [], signalsLog: [], positions: [], posSeq: 1,
     dailyLossLimit: -6250, breakerLocked: false, latestEval: null, liveMoneyness: null, optionCharts: null,
   };
 
   const ui = {
-    visibleBars: 66, panOffset: 0, hoverIdx: -1, hoverX: -1, hoverY: -1, twinBars: 42, twinHoverKey: null, twinHoverY: -1, twinShowLevels: true, chartFocus: false,
+    visibleBars: 66, panOffset: 0, hoverIdx: -1, hoverKey: null, hoverX: -1, hoverY: -1, twinBars: 42, twinHoverKey: null, twinHoverY: -1, twinShowLevels: true, chartFocus: false,
+    syncTf: true, chartTfs: { main: 5, sub: 5, ce_atm: 5, pe_atm: 5 },
     isDragging: false, isDraggingY: false, isShiftMeasure: false,
     dragStartX: 0, dragStartY: 0, dragStartPan: 0, dragStartYScale: 1.0, dragStartYPan: 0,
     yScaleMult: 1.0, yPanPrice: 0,
@@ -1578,11 +1612,258 @@
     activeSub: 'score', activeTab: 'factors', activePillar: 'ALL', sliderBusy: false, btSeed: 2026, btData: null,
   };
 
-  function barsPerSession() {
-    return Math.max(1, Math.floor(SESSION_MINUTES / Math.max(1, state.timeframeMin)));
+  function fmtTf(tf) {
+    const n = Number(tf) || 5;
+    return n === 60 ? '1h' : `${n}m`;
   }
-  function formatTime(idx) {
-    const offset = (idx % barsPerSession()) * state.timeframeMin;
+  function parseIsoUtc(iso) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(iso || '').trim());
+    return m ? new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]))) : null;
+  }
+  function fmtDateShort(iso) {
+    const d = parseIsoUtc(iso);
+    if (!d) return String(iso || '');
+    return `${String(d.getUTCDate()).padStart(2, '0')} ${MONTHS_SHORT[d.getUTCMonth()]}`;
+  }
+  function fmtDateFull(iso) {
+    const d = parseIsoUtc(iso);
+    if (!d) return String(iso || '');
+    return `${String(d.getUTCDate()).padStart(2, '0')} ${MONTHS_SHORT[d.getUTCMonth()]} ${d.getUTCFullYear()}`;
+  }
+  function fmtDateDow(iso) {
+    const d = parseIsoUtc(iso);
+    if (!d) return String(iso || '');
+    return `${DOW_SHORT[d.getUTCDay()]}, ${fmtDateFull(iso)}`;
+  }
+  function stepTradingDayIso(iso, dir) {
+    const d = parseIsoUtc(iso) || new Date(Date.now() + 330 * 60000);
+    const step = dir < 0 ? -1 : 1;
+    do { d.setUTCDate(d.getUTCDate() + step); } while (d.getUTCDay() === 0 || d.getUTCDay() === 6);
+    return d.toISOString().slice(0, 10);
+  }
+  function latestTradingDayIso() {
+    const d = new Date(Date.now() + 330 * 60000);
+    while (d.getUTCDay() === 0 || d.getUTCDay() === 6) d.setUTCDate(d.getUTCDate() - 1);
+    return d.toISOString().slice(0, 10);
+  }
+  function minsToHHMM(mins) {
+    const m = ((Math.floor(mins) % 1440) + 1440) % 1440;
+    return `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+  }
+  function nseBucketMins(mins, tfMin) {
+    const tf = Math.max(1, Number(tfMin) || 5);
+    const openM = 9 * 60 + 15;
+    return mins >= openM ? openM + Math.floor((mins - openM) / tf) * tf : Math.floor(mins / tf) * tf;
+  }
+  function nseBucketHHMM(mins, tfMin) {
+    return minsToHHMM(nseBucketMins(mins, tfMin));
+  }
+  function gcd2(a, b) { return b === 0 ? a : gcd2(b, a % b); }
+  function minRequestedTf() {
+    if (ui.syncTf) return Math.max(1, Number(state.timeframeMin) || 5);
+    const all = [state.timeframeMin, ui.chartTfs.main, ui.chartTfs.sub, ui.chartTfs.ce_atm, ui.chartTfs.pe_atm]
+      .map(x => Math.max(1, Number(x) || 5));
+    return all.reduce((g, v) => gcd2(g, v), all[0]);
+  }
+  function getChartTf(target) {
+    if (ui.syncTf) return state.timeframeMin || 5;
+    return Number(ui.chartTfs[target]) || state.timeframeMin || 5;
+  }
+  function countdownForTf(tfMin) {
+    if (!state.playing) return 'PAUSED';
+    if (brokerState.activeBroker !== 'sim') {
+      const d = new Date(Date.now() + 330 * 60000);
+      const dow = d.getUTCDay(), mins = d.getUTCHours() * 60 + d.getUTCMinutes();
+      if (dow === 0 || dow === 6 || mins < 9 * 60 + 15 || mins >= 15 * 60 + 30) return 'CLOSED';
+    }
+    const tfSec = Math.max(1, Number(tfMin) || 5) * 60;
+    const istSec = Math.floor(Date.now() / 1000) + 330 * 60;
+    const sinceOpen = istSec - (9 * 3600 + 15 * 60);
+    const rem = tfSec - (((sinceOpen % tfSec) + tfSec) % tfSec);
+    return `${String(Math.floor(rem / 60)).padStart(2, '0')}:${String(rem % 60).padStart(2, '0')}`;
+  }
+  function subdivideTo1m(bar, tfMin, r) {
+    const n = Math.max(1, Math.round(tfMin));
+    if (n === 1) return [{ ...bar }];
+    const startM = hhmmToMins(bar.timestamp);
+    const hiSlot = Math.floor(rngUniform(r, 0, n)) % n;
+    const loSlot = (hiSlot + 1 + (Math.floor(rngUniform(r, 0, Math.max(1, n - 1))) % Math.max(1, n - 1))) % n;
+    const out = [];
+    let prevC = bar.open;
+    const volEach = Math.max(1000, Math.round((bar.volume || 120000) / n));
+    for (let k = 0; k < n; k++) {
+      const o = prevC;
+      let c;
+      if (k === n - 1) c = bar.close;
+      else {
+        const mid = bar.open + (bar.close - bar.open) * ((k + 1) / n);
+        const jit = (bar.high - bar.low) * 0.14 * rngUniform(r, -1, 1);
+        c = Number(Math.min(bar.high, Math.max(bar.low, mid + jit)).toFixed(2));
+      }
+      const h = k === hiSlot ? bar.high : Number(Math.min(bar.high, Math.max(o, c) + (bar.high - Math.max(o, c)) * rngUniform(r, 0.05, 0.35)).toFixed(2));
+      const l = k === loSlot ? bar.low : Number(Math.max(bar.low, Math.min(o, c) - (Math.min(o, c) - bar.low) * rngUniform(r, 0.05, 0.35)).toFixed(2));
+      out.push({ date: bar.date, timestamp: minsToHHMM(startM + k), open: Number(o.toFixed(2)), high: Math.max(h, o, c), low: Math.min(l, o, c), close: Number(c.toFixed(2)), volume: volEach });
+      prevC = c;
+    }
+    out[out.length - 1].close = bar.close;
+    out[hiSlot].high = Math.max(out[hiSlot].high, bar.high);
+    out[loSlot].low = Math.min(out[loSlot].low, bar.low);
+    return out;
+  }
+  function resampleCandles(src, tfMin, srcTf = 1, maxBars = 140) {
+    if (!Array.isArray(src) || !src.length) return [];
+    const tf = Math.max(1, Number(tfMin) || 5);
+    if (tf <= srcTf) return src.slice(-maxBars).map(c => ({ ...c }));
+    const out = [];
+    let curKey = '';
+    for (const c of src) {
+      const bts = nseBucketHHMM(hhmmToMins(c.timestamp), tf);
+      const bkey = `${c.date || ''}|${bts}`;
+      if (out.length && curKey === bkey) {
+        const last = out[out.length - 1];
+        last.high = Number(Math.max(last.high, c.high).toFixed(2));
+        last.low = Number(Math.min(last.low, c.low).toFixed(2));
+        last.close = c.close;
+        last.volume = Math.round((last.volume || 0) + (c.volume || 0));
+      } else {
+        curKey = bkey;
+        out.push({ date: c.date || state.sessionDate, timestamp: bts, open: c.open, high: c.high, low: c.low, close: c.close, volume: Math.round(c.volume || 0) });
+      }
+    }
+    return out.slice(-maxBars);
+  }
+  function getActiveBaseStream() {
+    if (brokerState.activeBroker !== 'sim' && state.liveBaseCandles.length) {
+      return { src: state.liveBaseCandles, srcTf: state.liveBaseTf || 1 };
+    }
+    return { src: state.base1m, srcTf: 1 };
+  }
+  function getSpotCandlesForTf(tfMin) {
+    const tf = Math.max(1, Number(tfMin) || 5);
+    if (tf === state.timeframeMin && state.candles.length) return state.candles;
+    const { src, srcTf } = getActiveBaseStream();
+    if (src.length) return resampleCandles(src, tf, srcTf, 140);
+    return resampleCandles(state.candles, tf, state.timeframeMin || 5, 140);
+  }
+  function getBarMetaForCandles(candles, tfMin) {
+    if (candles === state.candles && state.barMeta.length === state.candles.length) return state.barMeta;
+    if (!candles.length) return [];
+    const closes = candles.map(c => c.close);
+    const { vwap } = calcVwap(candles);
+    const st = calcSupertrend(candles, 10, 3.0);
+    const rsiArr = calcRsi(closes, 14);
+    const adxArr = calcAdx(candles, 14);
+    const sigMap = {};
+    for (const s of state.signalsLog) {
+      const bts = nseBucketHHMM(hhmmToMins(s.time), tfMin);
+      const k = `${s.date || state.sessionDate}|${bts}`;
+      if (!sigMap[k]) sigMap[k] = s;
+    }
+    const evNow = state.latestEval;
+    return candles.map((c, i) => {
+      const sv = vwap[i] || c.close, sst = st.st[i] || c.close, sdir = st.dirs[i] || 1;
+      const r = rsiArr[i] || 50, a = adxArr[i] || 20;
+      const sg = sigMap[`${c.date || state.sessionDate}|${c.timestamp}`];
+      const approxScore = sg ? sg.score : (i === candles.length - 1 && evNow ? evNow.composite_score : clamp(((r - 50) * 1.35 + (c.close >= sv ? 14 : -14) + (sdir === 1 ? 16 : -16)) * (a >= 20 ? 1.15 : 0.75), -95, 95));
+      return {
+        vwap: sv, supertrend: sst, supertrend_dir: sdir, score: Number(approxScore.toFixed(1)),
+        rsi: r, adx: a, net_oi_l: i === candles.length - 1 && evNow ? evNow.net_near_oi_l : Number((approxScore * 0.42).toFixed(1)),
+        signal: sg ? sg.signal : null, option_prices: sg ? sg.option_prices : null,
+      };
+    });
+  }
+  function recordOptionLiveTick(mb, dateIso) {
+    if (!mb) return;
+    const dIso = dateIso || state.sessionDate || latestTradingDayIso();
+    const lastSpot = state.candles.at(-1);
+    const mins = hhmmToMins(lastSpot?.timestamp || '09:15');
+    for (const tf of TF_OPTIONS) {
+      const bts = nseBucketHHMM(mins, tf);
+      for (const leg of [mb.ce.itm, mb.ce.atm, mb.ce.otm, mb.pe.itm, mb.pe.atm, mb.pe.otm]) {
+        const k = `${tf}|${leg.strike}_${leg.option_type}|${dIso}|${bts}`;
+        const cur = state.optLiveBars[k];
+        if (!cur) state.optLiveBars[k] = { open: leg.ltp, high: leg.ltp, low: leg.ltp, close: leg.ltp };
+        else { cur.high = Math.max(cur.high, leg.ltp); cur.low = Math.min(cur.low, leg.ltp); cur.close = leg.ltp; }
+      }
+    }
+    const keys = Object.keys(state.optLiveBars);
+    if (keys.length > 900) { for (let i = 0; i < 300; i++) delete state.optLiveBars[keys[i]]; }
+  }
+  function buildOptionSeriesForLeg(leg, spotCandles, tfMin) {
+    const tY = Math.max(state.dteDays, 0.15) / 365;
+    const vol = Math.max(leg.iv / 100, 0.08);
+    const cs = spotCandles.map(c => {
+      const po = bsGreeks(c.open, leg.strike, tY, vol, leg.option_type).price;
+      const pc = bsGreeks(c.close, leg.strike, tY, vol, leg.option_type).price;
+      const ph = bsGreeks(leg.option_type === 'CE' ? c.high : c.low, leg.strike, tY, vol, leg.option_type).price;
+      const pl = bsGreeks(leg.option_type === 'CE' ? c.low : c.high, leg.strike, tY, vol, leg.option_type).price;
+      const rec = state.optLiveBars[`${tfMin}|${leg.strike}_${leg.option_type}|${c.date || state.sessionDate}|${c.timestamp}`];
+      const o = Number(po.toFixed(2)), cl = rec ? rec.close : Number(pc.toFixed(2));
+      const hi = Number(Math.max(po, pc, ph, rec ? rec.high : 0).toFixed(2));
+      const lo = Number(Math.max(0.5, Math.min(po, pc, pl, rec ? rec.low : Infinity)).toFixed(2));
+      return { date: c.date || state.sessionDate, timestamp: c.timestamp, open: o, high: hi, low: lo, close: cl, volume: c.volume };
+    });
+    if (cs.length) {
+      const lc = cs[cs.length - 1];
+      lc.close = leg.ltp;
+      lc.high = Number(Math.max(lc.high, leg.ltp).toFixed(2));
+      lc.low = Number(Math.min(lc.low, leg.ltp).toFixed(2));
+    }
+    return { ...leg, timeframeMin: tfMin, candles: cs };
+  }
+  function getOptionChartForTf(key, tfMin) {
+    const lm = state.liveMoneyness;
+    if (!lm) return null;
+    const [side, mon] = String(key || '').split('_');
+    const leg = lm[side]?.[mon];
+    if (!leg) return null;
+    const tf = Math.max(1, Number(tfMin) || 5);
+    if (tf === state.timeframeMin && state.optionCharts && state.optionCharts[key]) return state.optionCharts[key];
+    return buildOptionSeriesForLeg(leg, getSpotCandlesForTf(tf), tf);
+  }
+  function findBarIdxForHover(candles, tfMin) {
+    if (!candles || !candles.length) return -1;
+    if (ui.hoverKey) {
+      const [hDate, hTime] = ui.hoverKey.split('|');
+      const bts = nseBucketHHMM(hhmmToMins(hTime || '09:15'), tfMin);
+      for (let i = candles.length - 1; i >= 0; i--) {
+        if ((candles[i].date || '') === hDate && candles[i].timestamp === bts) return i;
+      }
+      const targetCmp = `${hDate}|${hTime}`;
+      for (let i = candles.length - 1; i >= 0; i--) {
+        const curCmp = `${candles[i].date || ''}|${candles[i].timestamp}`;
+        if (curCmp <= targetCmp) return i;
+      }
+    }
+    if (ui.hoverIdx >= 0 && ui.hoverIdx < candles.length && (tfMin === getChartTf('main'))) return ui.hoverIdx;
+    return -1;
+  }
+  function loadTfPrefs() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(TF_PREFS_KEY) || 'null');
+      if (raw && typeof raw === 'object') {
+        ui.syncTf = raw.syncTf !== false;
+        if (TF_OPTIONS.includes(Number(raw.timeframeMin))) state.timeframeMin = Number(raw.timeframeMin);
+        if (raw.chartTfs && typeof raw.chartTfs === 'object') {
+          for (const k of ['main', 'sub', 'ce_atm', 'pe_atm']) {
+            if (TF_OPTIONS.includes(Number(raw.chartTfs[k]))) ui.chartTfs[k] = Number(raw.chartTfs[k]);
+          }
+        }
+        if (ui.syncTf) ui.chartTfs = { main: state.timeframeMin, sub: state.timeframeMin, ce_atm: state.timeframeMin, pe_atm: state.timeframeMin };
+      }
+    } catch (_) { /* ignore */ }
+  }
+  function saveTfPrefs() {
+    try {
+      localStorage.setItem(TF_PREFS_KEY, JSON.stringify({ syncTf: ui.syncTf, timeframeMin: state.timeframeMin, chartTfs: ui.chartTfs }));
+    } catch (_) { /* ignore */ }
+  }
+
+  function barsPerSession(tf = state.timeframeMin) {
+    return Math.max(1, Math.floor(SESSION_MINUTES / Math.max(1, tf)));
+  }
+  function formatTime(idx, tf = state.timeframeMin) {
+    const offset = (idx % barsPerSession(tf)) * tf;
     const mins = 9 * 60 + 15 + offset;
     return `${String(Math.floor(mins / 60)).padStart(2, '0')}:${String(mins % 60).padStart(2, '0')}`;
   }
@@ -1608,6 +1889,7 @@
     state.sessionAnchor = state.prevClose;
     state.dayHigh = newOpen;
     state.dayLow = newOpen;
+    state.sessionDate = stepTradingDayIso(state.sessionDate || latestTradingDayIso(), 1);
     return newOpen;
   }
   function shiftDrawingObj(d, delta) {
@@ -1713,24 +1995,10 @@
   }
 
   function buildOptionCharts(mb) {
-    const tY = Math.max(state.dteDays, 0.15) / 365;
+    recordOptionLiveTick(mb, state.candles.at(-1)?.date || state.sessionDate);
     const charts = {};
     for (const leg of [mb.ce.itm, mb.ce.atm, mb.ce.otm, mb.pe.itm, mb.pe.atm, mb.pe.otm]) {
-      const vol = Math.max(leg.iv / 100, 0.08);
-      const cs = state.candles.map(c => {
-        const po = bsGreeks(c.open, leg.strike, tY, vol, leg.option_type).price;
-        const pc = bsGreeks(c.close, leg.strike, tY, vol, leg.option_type).price;
-        const ph = bsGreeks(leg.option_type === 'CE' ? c.high : c.low, leg.strike, tY, vol, leg.option_type).price;
-        const pl = bsGreeks(leg.option_type === 'CE' ? c.low : c.high, leg.strike, tY, vol, leg.option_type).price;
-        return { timestamp: c.timestamp, open: Number(po.toFixed(2)), high: Number(Math.max(po, pc, ph).toFixed(2)), low: Number(Math.max(0.5, Math.min(po, pc, pl)).toFixed(2)), close: Number(pc.toFixed(2)), volume: c.volume };
-      });
-      if (cs.length) {
-        const lc = cs[cs.length - 1];
-        lc.close = leg.ltp;
-        lc.high = Number(Math.max(lc.high, leg.ltp).toFixed(2));
-        lc.low = Number(Math.min(lc.low, leg.ltp).toFixed(2));
-      }
-      charts[leg.key] = { ...leg, candles: cs };
+      charts[leg.key] = buildOptionSeriesForLeg(leg, state.candles, state.timeframeMin);
     }
     return charts;
   }
@@ -1831,7 +2099,7 @@
       state.lastSigBar = barIdx; state.lastSigType = ev.signal;
       const side = ev.signal.includes('BUY') ? 'ce' : 'pe';
       optPrices = { side: side.toUpperCase(), itm: { strike: mb[side].itm.strike, ltp: mb[side].itm.ltp }, atm: { strike: mb[side].atm.strike, ltp: mb[side].atm.ltp }, otm: { strike: mb[side].otm.strike, ltp: mb[side].otm.ltp } };
-      state.signalsLog.unshift({ time: c.timestamp, signal: ev.signal, spot: c.close, score: ev.composite_score, contract: ev.trade_ticket.contract, strike: ev.trade_ticket.strike, option_type: ev.trade_ticket.option_type, entry_ltp: ev.trade_ticket.ltp, option_prices: optPrices });
+      state.signalsLog.unshift({ date: c.date || state.sessionDate, time: c.timestamp, signal: ev.signal, spot: c.close, score: ev.composite_score, contract: ev.trade_ticket.contract, strike: ev.trade_ticket.strike, option_type: ev.trade_ticket.option_type, entry_ltp: ev.trade_ticket.ltp, option_prices: optPrices });
       if (state.signalsLog.length > 20) state.signalsLog.pop();
     }
     const prevM = barIdx < state.barMeta.length ? state.barMeta[barIdx] : null;
@@ -1865,43 +2133,85 @@
       c.chg_pct = Number((c.chg_pct + (tgt - c.chg_pct) * 0.22).toFixed(2));
     }
     let isNew = false;
-    if (forceNewBar || state.tickInBar >= 5) {
-      isNew = true; state.tickInBar = 0;
-      const prev = state.candles.at(-1);
-      const newSession = state.barCounter % barsPerSession() === 0;
-      const o = newSession ? rollSession() : prev.close;
-      const dft = boundedDrift(o, rt.drift);
-      const c = Number((o + dft + rngUniform(rng, -rt.vol * 0.45, rt.vol * 0.45)).toFixed(2));
-      const h = Number((Math.max(o, c) + rngUniform(rng, 4, rt.vol * 0.6)).toFixed(2));
-      const l = Number((Math.min(o, c) - rngUniform(rng, 4, rt.vol * 0.6)).toFixed(2));
-      const v = Math.round(135000 + rngUniform(rng, 0, 155000) * (1 + Math.abs(rt.bias) * 0.65));
-      state.candles.push({ timestamp: formatTime(state.barCounter), open: o, high: h, low: l, close: c, volume: v });
-      state.dayHigh = Math.max(state.dayHigh, h);
-      state.dayLow = Math.min(state.dayLow, l);
-      state.barCounter++;
-      if (state.candles.length > 130) {
-        state.candles.shift(); state.barMeta.shift();
+    const istNow = new Date(Date.now() + 330 * 60000);
+    const istMins = istNow.getUTCHours() * 60 + istNow.getUTCMinutes();
+    const isOpenClock = istNow.getUTCDay() >= 1 && istNow.getUTCDay() <= 5 && istMins >= 555 && istMins < 930;
+    const clockBucket = `${istNow.toISOString().slice(0, 10)}|${minsToHHMM(istMins)}`;
+    const advance1m = forceNewBar || (state.speedMode === 'clock'
+      ? (isOpenClock ? (state.lastClockBucket !== '' && state.lastClockBucket !== clockBucket) : state.tickInBar >= 6)
+      : state.tickInBar >= 5);
+    state.lastClockBucket = clockBucket;
+
+    if (advance1m) {
+      state.tickInBar = 0;
+      const steps1m = forceNewBar ? Math.max(1, state.timeframeMin) : 1;
+      const prevLen = state.candles.length;
+      const prevLastKey = state.candles.at(-1) ? `${state.candles.at(-1).date}|${state.candles.at(-1).timestamp}` : '';
+      let lastClose = state.base1m.at(-1)?.close || state.candles.at(-1)?.close || 25920;
+      for (let sIdx = 0; sIdx < steps1m; sIdx++) {
+        const prev1m = state.base1m.at(-1);
+        let nextMins = prev1m ? hhmmToMins(prev1m.timestamp) + 1 : 9 * 60 + 15;
+        let o = prev1m ? prev1m.close : lastClose;
+        if (state.speedMode === 'clock' && isOpenClock && !forceNewBar) {
+          state.sessionDate = istNow.toISOString().slice(0, 10);
+          nextMins = istMins;
+        } else if (nextMins >= 15 * 60 + 30) {
+          o = rollSession();
+          nextMins = 9 * 60 + 15;
+        }
+        const scale = 1 / Math.sqrt(5);
+        const dft = boundedDrift(o, rt.drift) / 5;
+        const c = Number((o + dft + rngUniform(rng, -rt.vol * 0.45 * scale, rt.vol * 0.45 * scale)).toFixed(2));
+        const h = Number((Math.max(o, c) + rngUniform(rng, 1.2, Math.max(2.0, rt.vol * 0.35 * scale))).toFixed(2));
+        const l = Number((Math.min(o, c) - rngUniform(rng, 1.2, Math.max(2.0, rt.vol * 0.35 * scale))).toFixed(2));
+        const v = Math.round((135000 + rngUniform(rng, 0, 155000) * (1 + Math.abs(rt.bias) * 0.65)) / 5);
+        state.base1m.push({ date: state.sessionDate, timestamp: minsToHHMM(nextMins), open: o, high: h, low: l, close: c, volume: v });
+        state.dayHigh = Math.max(state.dayHigh, h);
+        state.dayLow = Math.min(state.dayLow, l);
+        lastClose = c;
+      }
+      if (state.base1m.length > 1500) state.base1m = state.base1m.slice(-1500);
+      const resampled = resampleCandles(state.base1m, state.timeframeMin, 1, 130);
+      const newLastKey = resampled.at(-1) ? `${resampled.at(-1).date}|${resampled.at(-1).timestamp}` : '';
+      isNew = newLastKey !== prevLastKey;
+      if (isNew) state.barCounter++;
+      const dropped = isNew && prevLen >= 130 ? 1 : 0;
+      state.candles = resampled;
+      if (dropped) {
+        state.barMeta.shift();
         state.lastSigBar = Math.max(-20, state.lastSigBar - 1);
         shiftAllDrawings(1);
       }
-      if (ui.panOffset > 0) {
+      if (isNew && ui.panOffset > 0) {
         const cnt = Math.min(Math.max(14, Math.round(ui.visibleBars || 66)), state.candles.length);
         ui.panOffset = Math.min(Math.max(0, state.candles.length - cnt), ui.panOffset + 1);
       }
-      state.optionChain = buildChain(c, rt.bias, rt.chop, state.vix, state.dteDays);
+      if (state.barMeta.length !== state.candles.length - (isNew ? 1 : 0)) rebuildBarMetaForLiveCandles();
+      state.optionChain = buildChain(lastClose, rt.bias, rt.chop, state.vix, state.dteDays);
       const ar = state.optionChain[6];
       state.straddleVwap = state.straddleVwap * 0.95 + (ar.ce_ltp + ar.pe_ltp) * 0.05;
     } else {
       state.tickInBar++;
+      const cur1 = state.base1m.at(-1);
       const cur = state.candles.at(-1);
-      const dft = boundedDrift(cur.close, rt.drift);
-      cur.close = Number((cur.close + dft * 0.24 + rngUniform(rng, -rt.vol * 0.22, rt.vol * 0.22)).toFixed(2));
-      cur.high = Number(Math.max(cur.high, cur.close).toFixed(2));
-      cur.low = Number(Math.min(cur.low, cur.close).toFixed(2));
-      state.dayHigh = Math.max(state.dayHigh, cur.high);
-      state.dayLow = Math.min(state.dayLow, cur.low);
-      cur.volume += Math.round(rngUniform(rng, 14000, 26000));
-      state.optionChain = buildChain(cur.close, rt.bias, rt.chop, state.vix, state.dteDays);
+      if (cur) {
+        const dft = boundedDrift(cur.close, rt.drift);
+        const nextC = Number((cur.close + dft * 0.16 + rngUniform(rng, -rt.vol * 0.16, rt.vol * 0.16)).toFixed(2));
+        const addV = Math.round(rngUniform(rng, 3500, 7500));
+        cur.close = nextC;
+        cur.high = Number(Math.max(cur.high, nextC).toFixed(2));
+        cur.low = Number(Math.min(cur.low, nextC).toFixed(2));
+        cur.volume += addV;
+        if (cur1) {
+          cur1.close = nextC;
+          cur1.high = Number(Math.max(cur1.high, nextC).toFixed(2));
+          cur1.low = Number(Math.min(cur1.low, nextC).toFixed(2));
+          cur1.volume += addV;
+        }
+        state.dayHigh = Math.max(state.dayHigh, cur.high);
+        state.dayLow = Math.min(state.dayLow, cur.low);
+        state.optionChain = buildChain(nextC, rt.bias, rt.chop, state.vix, state.dteDays);
+      }
     }
     evaluateAndStamp(state.candles.length - 1, isNew);
     renderAll();
@@ -1910,10 +2220,40 @@
   function seedSession() {
     let px = 25885;
     state.chainHist = new Map();
+    state.base1m = [];
+    state.candles = [];
+    state.barMeta = [];
+    state.optLiveBars = {};
     state.sessionAnchor = state.prevClose;
     state.dayHigh = px;
     state.dayLow = px;
-    // Seed 62 bars (09:15 -> 14:20 IST AFTERNOON_GAMMA_PRIME) with bounded drift & synced macro flows so active BUY CE fires immediately on load
+
+    // Align SIM session date & clock to real IST trading day (live market minute when NSE is open!)
+    const istNow = new Date(Date.now() + 330 * 60000);
+    const dow = istNow.getUTCDay(), nowMins = istNow.getUTCHours() * 60 + istNow.getUTCMinutes();
+    const todayTrade = latestTradingDayIso();
+    const prevTrade = stepTradingDayIso(todayTrade, -1);
+    const prevTrade2 = stepTradingDayIso(prevTrade, -1);
+    const isLiveSession = dow >= 1 && dow <= 5 && nowMins >= 9 * 60 + 20 && nowMins <= 15 * 60 + 25;
+    state.sessionDate = todayTrade;
+
+    // Pre-warm 1.5 prior trading sessions in base1m (using subRng so main 62-bar rng trajectory stays calibrated)
+    let warmPx = 25840;
+    for (const [dIso, startSlot, endSlot] of [[prevTrade2, 35, 75], [prevTrade, 0, isLiveSession ? Math.max(13, 75 - (62 - Math.min(62, Math.floor((nowMins - 555) / 5) + 1))) : 75]]) {
+      for (let sIdx = startSlot; sIdx < endSlot; sIdx++) {
+        const o = warmPx;
+        const c = Number((o + Math.sin(sIdx * 0.22) * 4.2 + rngUniform(subRng, -9, 9)).toFixed(2));
+        const h = Number((Math.max(o, c) + rngUniform(subRng, 3, 11)).toFixed(2));
+        const l = Number((Math.min(o, c) - rngUniform(subRng, 3, 11)).toFixed(2));
+        const bar5 = { date: dIso, timestamp: formatTime(sIdx, 5), open: o, high: h, low: l, close: c, volume: Math.round(125000 + rngUniform(subRng, 0, 95000)) };
+        state.base1m.push(...subdivideTo1m(bar5, 5, subRng));
+        warmPx = c;
+      }
+    }
+
+    const todayBars = isLiveSession ? Math.min(62, Math.max(1, Math.floor((nowMins - 555) / 5) + 1)) : 62;
+    const yestTail = 62 - todayBars;
+    const raw5m = [];
     for (let i = 0; i < 62; i++) {
       const rt = regimeTargets('adaptive', i);
       state.vix = Number((state.vix + (rt.vix - state.vix) * 0.14).toFixed(2));
@@ -1930,22 +2270,49 @@
         const tgt = rt.bnf * rngUniform(rng, 0.7, 1.25) + rngUniform(rng, -0.2, 0.2);
         ct.chg_pct = Number((ct.chg_pct + (tgt - ct.chg_pct) * 0.22).toFixed(2));
       }
-      const o = px;
+      const isPrevDay = i < yestTail;
+      const barDate = isPrevDay ? prevTrade : todayTrade;
+      const slot5 = isPrevDay ? (75 - yestTail + i) : (i - yestTail);
+      const o = i === 0 ? px : (i === yestTail && yestTail > 0 ? Number((px + rngUniform(subRng, -12, 14)).toFixed(2)) : px);
+      if (i === yestTail && yestTail > 0) {
+        state.prevClose = px; state.pdc = px; state.sessionAnchor = px; state.dayHigh = o; state.dayLow = o;
+      }
       const dft = boundedDrift(o, rt.drift);
       const c = Number((o + dft + rngUniform(rng, -rt.vol * 0.45, rt.vol * 0.45)).toFixed(2));
       const h = Number((Math.max(o, c) + rngUniform(rng, 4, rt.vol * 0.6)).toFixed(2));
       const l = Number((Math.min(o, c) - rngUniform(rng, 4, rt.vol * 0.6)).toFixed(2));
       const v = Math.round(135000 + rngUniform(rng, 0, 140000));
-      state.candles.push({ timestamp: formatTime(state.barCounter), open: o, high: h, low: l, close: c, volume: v });
+      const bar5 = { date: barDate, timestamp: formatTime(slot5, 5), open: o, high: h, low: l, close: c, volume: v };
+      raw5m.push(bar5);
+      const sub1m = subdivideTo1m(bar5, 5, subRng);
+      if (isLiveSession && i === 61) {
+        const subCount = Math.max(1, Math.min(5, (nowMins - (9 * 60 + 15 + slot5 * 5)) + 1));
+        const trimmed = sub1m.slice(0, subCount);
+        trimmed[trimmed.length - 1].close = c;
+        trimmed[trimmed.length - 1].high = Math.max(trimmed[trimmed.length - 1].high, c);
+        trimmed[trimmed.length - 1].low = Math.min(trimmed[trimmed.length - 1].low, c);
+        state.base1m.push(...trimmed);
+      } else {
+        state.base1m.push(...sub1m);
+      }
       state.dayHigh = Math.max(state.dayHigh, h);
       state.dayLow = Math.min(state.dayLow, l);
       state.barCounter++;
       px = c;
-      state.optionChain = buildChain(c, rt.bias, rt.chop, state.vix, state.dteDays);
+    }
+
+    // Evaluate along active timeframe candles so signalsLog & barMeta populate cleanly for any saved TF
+    const fullCandles = resampleCandles(state.base1m, state.timeframeMin, 1, 130);
+    state.candles = [];
+    for (let i = 0; i < fullCandles.length; i++) {
+      state.candles.push(fullCandles[i]);
+      const rt = regimeTargets('adaptive', Math.max(0, i - (fullCandles.length - 62)));
+      state.optionChain = buildChain(fullCandles[i].close, rt.bias, rt.chop, state.vix, state.dteDays);
       const ar = state.optionChain[6];
       state.straddleVwap = i === 0 ? (ar.ce_ltp + ar.pe_ltp) : (state.straddleVwap * 0.95 + (ar.ce_ltp + ar.pe_ltp) * 0.05);
       evaluateAndStamp(i, false);
     }
+    state.lastClockBucket = `${istNow.toISOString().slice(0, 10)}|${minsToHHMM(nowMins)}`;
   }
 
   // 3-Way Walk-Forward Backtester (v2 vs v3 vs v4) in-browser
@@ -2082,10 +2449,15 @@
   }
 
   function getActiveChart() {
-    if (ui.chartInstrument !== 'spot' && state.optionCharts && state.optionCharts[ui.chartInstrument]) {
-      return { isOpt: true, spec: state.optionCharts[ui.chartInstrument], candles: state.optionCharts[ui.chartInstrument].candles };
+    const mainTf = getChartTf('main');
+    if (ui.chartInstrument !== 'spot') {
+      const optSpec = getOptionChartForTf(ui.chartInstrument, mainTf);
+      if (optSpec && optSpec.candles.length) {
+        return { isOpt: true, tfMin: mainTf, spec: optSpec, candles: optSpec.candles, meta: getBarMetaForCandles(getSpotCandlesForTf(mainTf), mainTf) };
+      }
     }
-    return { isOpt: false, spec: null, candles: state.candles };
+    const cs = getSpotCandlesForTf(mainTf);
+    return { isOpt: false, tfMin: mainTf, spec: null, candles: cs, meta: getBarMetaForCandles(cs, mainTf) };
   }
 
   function toHeikinAshi(candles) {
@@ -2160,7 +2532,7 @@
 
     return {
       w, h, padL, padR, padT, padB, plotW, plotH, total, count, panOffset, startIdx, endIdx, visibleCount, rightPadBars, totalSlots,
-      minP, maxP, isOpt: active.isOpt, spec: active.spec, rawCandles, displayCandles,
+      minP, maxP, isOpt: active.isOpt, tfMin: active.tfMin || state.timeframeMin, spec: active.spec, rawCandles, displayCandles, barMeta: active.meta || state.barMeta,
       xOfBar, yOf, barFromX, priceFromY, snapToOhlc,
     };
   }
@@ -2178,7 +2550,7 @@
     const x1 = vp.xOfBar(d.p1.idx), y1 = vp.yOf(d.p1.price), x2 = vp.xOfBar(d.p2.idx), y2 = vp.yOf(d.p2.price);
     const rx = Math.min(x1, x2), ry = Math.min(y1, y2), rw = Math.max(2, Math.abs(x2 - x1)), rh = Math.max(2, Math.abs(y2 - y1));
     const diff = d.p2.price - d.p1.price, pct = (diff / Math.max(Math.abs(d.p1.price), 0.1)) * 100;
-    const bars = Math.abs(Math.round(d.p2.idx) - Math.round(d.p1.idx)), mins = bars * (state.timeframeMin || 5);
+    const bars = Math.abs(Math.round(d.p2.idx) - Math.round(d.p1.idx)), mins = bars * (vp.tfMin || state.timeframeMin || 5);
     const lotPnl = Math.round(diff * LOT_SIZE), isUp = diff >= 0, clr = isUp ? col.accent : col.bear;
     ctx.save();
     ctx.fillStyle = clr; ctx.globalAlpha = 0.17; ctx.fillRect(rx, ry, rw, rh);
@@ -2302,14 +2674,38 @@
       ctx.fillText(isOpt ? `₹${p.toFixed(1)}` : Math.round(p).toLocaleString('en-IN'), w - padR + 6, y + 4);
     }
 
-    // Vertical Time Grid + Labels
-    const visN = endIdx - startIdx, stepT = Math.max(1, Math.floor(visN / 7));
+    // Session Date Break Lines + Vertical Time/Date Grid Labels
+    const visN = endIdx - startIdx, stepT = Math.max(1, Math.floor(visN / 6));
+    const dateBreaks = new Set();
+    for (let i = startIdx + 1; i < endIdx; i++) {
+      const curD = rawCandles[i].date, prevD = rawCandles[i - 1].date;
+      if ((curD && prevD && curD !== prevD) || hhmmToMins(rawCandles[i].timestamp) < hhmmToMins(rawCandles[i - 1].timestamp)) {
+        dateBreaks.add(i);
+        const bx = Math.round(xOfBar(i)) + 0.5;
+        ctx.save(); ctx.strokeStyle = col.accent; ctx.globalAlpha = 0.42; ctx.setLineDash([4, 4]);
+        ctx.beginPath(); ctx.moveTo(bx, padT); ctx.lineTo(bx, h - padB); ctx.stroke(); ctx.restore();
+      }
+    }
     ctx.textAlign = 'center';
-    for (let j = 0; j < visN; j += stepT) {
-      const i = startIdx + j, x = Math.round(xOfBar(i)) + 0.5;
-      ctx.strokeStyle = col.border; ctx.globalAlpha = 0.28;
-      ctx.beginPath(); ctx.moveTo(x, padT); ctx.lineTo(x, h - padB); ctx.stroke(); ctx.globalAlpha = 1;
-      ctx.fillStyle = col.muted; ctx.fillText(rawCandles[i].timestamp, x, h - 9);
+    let lastLblX = -999;
+    for (let i = startIdx; i < endIdx; i++) {
+      const isBrk = dateBreaks.has(i);
+      const isTick = ((i - startIdx) % stepT === 0);
+      if (!isBrk && !isTick) continue;
+      const x = Math.round(xOfBar(i)) + 0.5;
+      if (!isBrk && x - lastLblX < 58) continue;
+      if (!isBrk) {
+        ctx.strokeStyle = col.border; ctx.globalAlpha = 0.28;
+        ctx.beginPath(); ctx.moveTo(x, padT); ctx.lineTo(x, h - padB); ctx.stroke(); ctx.globalAlpha = 1;
+      }
+      const showDate = (i === startIdx || isBrk) && rawCandles[i].date;
+      const lbl = showDate ? `${fmtDateShort(rawCandles[i].date)} ${rawCandles[i].timestamp}` : rawCandles[i].timestamp;
+      ctx.font = showDate ? '700 11px ui-monospace, monospace' : '11px ui-monospace, monospace';
+      ctx.fillStyle = showDate ? col.accent : col.muted;
+      const hw = Math.ceil(ctx.measureText(lbl).width / 2) + 3;
+      const cxClamp = Math.max(padL + hw, Math.min(w - padR - hw, x));
+      ctx.fillText(lbl, cxClamp, h - 9);
+      lastLblX = cxClamp;
     }
 
     const closes = rawCandles.map(c => c.close);
@@ -2432,7 +2828,7 @@
     const plotTop = padT + 2, plotBottom = h - padB - 4;
     const sigStart = ui.showSignals === false ? endIdx : startIdx;
     for (let i = endIdx - 1; i >= sigStart; i--) {
-      const m = state.barMeta[i];
+      const m = vp.barMeta[i];
       if (!m || !m.signal) continue;
       const c = displayCandles[i];
       if (!c) continue;
@@ -2510,22 +2906,25 @@
       ctx.fillStyle = liveClr; ctx.beginPath(); ctx.roundRect(w - padR + 2, ly - 10, padR - 4, 19, 3); ctx.fill();
       ctx.fillStyle = '#ffffff'; ctx.font = '700 11px ui-monospace, monospace'; ctx.textAlign = 'left';
       ctx.fillText(fmtAxisP(lastC.close, isOpt), w - padR + 6, ly + 3);
-      if (ui.barCountdownText) {
+      const mainCd = countdownForTf(vp.tfMin);
+      if (mainCd) {
         ctx.fillStyle = col.card; ctx.strokeStyle = liveClr; ctx.lineWidth = 1;
         ctx.beginPath(); ctx.roundRect(w - padR + 2, ly + 10, padR - 4, 15, 3); ctx.fill(); ctx.stroke();
         ctx.fillStyle = col.fg; ctx.font = '600 10px ui-monospace, monospace'; ctx.textAlign = 'center';
-        ctx.fillText(ui.barCountdownText, w - padR + (padR) / 2, ly + 21);
+        ctx.fillText(mainCd, w - padR + (padR) / 2, ly + 21);
       }
       ctx.restore();
     }
 
-    // TradingView Cursor-Tracked Crosshair + High-Contrast Price & IST Time Pills + Magnet Ring
-    if (ui.hoverIdx >= startIdx && ui.hoverIdx < endIdx && ui.hoverX >= padL && ui.hoverX <= w - padR) {
-      let cx = xOfBar(ui.hoverIdx);
-      let cy = (ui.hoverY >= padT && ui.hoverY <= h - padB) ? ui.hoverY : yOf(displayCandles[ui.hoverIdx].close);
-      let cp = (ui.hoverY >= padT && ui.hoverY <= h - padB) ? vp.priceFromY(ui.hoverY) : displayCandles[ui.hoverIdx].close;
+    // TradingView Cursor-Tracked Crosshair + High-Contrast Price & Date+IST Time Pills + Magnet Ring
+    const mHoverIdx = findBarIdxForHover(rawCandles, vp.tfMin);
+    if (mHoverIdx >= startIdx && mHoverIdx < endIdx) {
+      let cx = xOfBar(mHoverIdx);
+      const ownMain = ui.hoverX >= padL && ui.hoverX <= w - padR && ui.twinHoverKey === null;
+      let cy = (ownMain && ui.hoverY >= padT && ui.hoverY <= h - padB) ? ui.hoverY : yOf(displayCandles[mHoverIdx].close);
+      let cp = (ownMain && ui.hoverY >= padT && ui.hoverY <= h - padB) ? vp.priceFromY(ui.hoverY) : displayCandles[mHoverIdx].close;
       let snapped = false;
-      if (ui.magnet) {
+      if (ui.magnet && ownMain) {
         const sn = vp.snapToOhlc(ui.hoverX, cy);
         cx = sn.x; cy = sn.y; cp = sn.price; snapped = true;
       }
@@ -2536,7 +2935,8 @@
       ctx.stroke(); ctx.setLineDash([]);
       if (snapped) { ctx.strokeStyle = col.warn; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(cx, cy, 4.5, 0, Math.PI * 2); ctx.stroke(); }
       drawAxisPill(ctx, vp, cy, fmtAxisP(cp, isOpt), '#2a3140', '#ffffff');
-      const ts = `${rawCandles[ui.hoverIdx].timestamp} IST`;
+      const hc = rawCandles[mHoverIdx];
+      const ts = `${hc.date ? fmtDateFull(hc.date) + ' · ' : ''}${hc.timestamp} IST`;
       ctx.font = '700 11px ui-monospace, monospace'; const tw = ctx.measureText(ts).width + 14;
       const tx = Math.max(padL, Math.min(w - padR - tw, cx - tw / 2));
       ctx.fillStyle = '#2a3140'; ctx.beginPath(); ctx.roundRect(tx, h - padB + 4, tw, 19, 4); ctx.fill();
@@ -2545,16 +2945,28 @@
     }
   }
 
-  function drawSubChart() {
-    const canvas = $('subChart');
-    if (!state.candles.length) return;
-    const { ctx, w, h } = prepCanvas(canvas);
-    const col = themeColors();
-    const total = state.candles.length, count = Math.min(Math.max(14, Math.round(ui.visibleBars || 66)), total);
-    const panOffset = Math.max(0, Math.min(Math.max(0, total - count), Math.round(ui.panOffset || 0)));
+  function getSubViewport() {
+    const subTf = getChartTf('sub'), mainTf = getChartTf('main');
+    const subCandles = getSpotCandlesForTf(subTf);
+    if (!subCandles.length) return null;
+    const subMeta = getBarMetaForCandles(subCandles, subTf);
+    const total = subCandles.length;
+    const sameTf = subTf === mainTf;
+    const count = Math.min(Math.max(14, Math.round(ui.visibleBars || 66)), total);
+    const panOffset = sameTf ? Math.max(0, Math.min(Math.max(0, total - count), Math.round(ui.panOffset || 0))) : 0;
     const endIdx = Math.max(count, total - panOffset), startIdx = Math.max(0, endIdx - count);
     const len = Math.max(1, endIdx - startIdx), rightPadBars = panOffset === 0 ? 4 : 0, totalSlots = len + rightPadBars;
-    const padL = 10, padR = 78, padT = 10, padB = 12, plotW = w - padL - padR, plotH = h - padT - padB;
+    return { subTf, subCandles, subMeta, total, count, panOffset, startIdx, endIdx, len, totalSlots };
+  }
+
+  function drawSubChart() {
+    const canvas = $('subChart');
+    const svp = getSubViewport();
+    if (!svp) return;
+    const { subTf, subCandles, subMeta, startIdx, endIdx, len, totalSlots } = svp;
+    const { ctx, w, h } = prepCanvas(canvas);
+    const col = themeColors();
+    const padL = 10, padR = 78, padT = 10, padB = 14, plotW = w - padL - padR, plotH = h - padT - padB;
     const xOf = (j) => padL + ((j + 0.5) / totalSlots) * plotW;
 
     ctx.fillStyle = col.bg; ctx.fillRect(0, 0, w, h);
@@ -2562,13 +2974,22 @@
     ctx.beginPath(); ctx.moveTo(w - padR + 0.5, 0); ctx.lineTo(w - padR + 0.5, h); ctx.stroke();
     ctx.font = '11px ui-monospace, monospace'; ctx.textAlign = 'left';
 
+    for (let j = 1; j < len; j++) {
+      const c = subCandles[startIdx + j], p = subCandles[startIdx + j - 1];
+      if ((c.date && p.date && c.date !== p.date) || hhmmToMins(c.timestamp) < hhmmToMins(p.timestamp)) {
+        const bx = Math.round(xOf(j)) + 0.5;
+        ctx.save(); ctx.strokeStyle = col.accent; ctx.globalAlpha = 0.35; ctx.setLineDash([3, 3]);
+        ctx.beginPath(); ctx.moveTo(bx, 0); ctx.lineTo(bx, h); ctx.stroke(); ctx.restore();
+      }
+    }
+
     if (ui.activeSub === 'score') {
       const yOf = (v) => padT + ((100 - v) / 200) * plotH, y0 = yOf(0);
       ctx.strokeStyle = col.border; ctx.beginPath(); ctx.moveTo(padL, y0); ctx.lineTo(w - padR, y0); ctx.stroke();
       ctx.fillStyle = col.muted; ctx.fillText('+45', w - padR + 6, yOf(45) + 4); ctx.fillText('0', w - padR + 6, y0 + 4); ctx.fillText('-45', w - padR + 6, yOf(-45) + 4);
       const bw = Math.max(3, (plotW / totalSlots) * 0.62);
       for (let j = 0; j < len; j++) {
-        const sc = (state.barMeta[startIdx + j] || { score: 0 }).score, y = yOf(sc);
+        const sc = (subMeta[startIdx + j] || { score: 0 }).score, y = yOf(sc);
         ctx.fillStyle = sc >= 21 ? col.bull : sc <= -21 ? col.bear : col.warn;
         ctx.fillRect(xOf(j) - bw / 2, Math.min(y0, y), bw, Math.max(1.5, Math.abs(y - y0)));
       }
@@ -2578,28 +2999,32 @@
       [[col.accent, 'rsi'], [col.warn, 'adx']].forEach(([clr, key]) => {
         ctx.strokeStyle = clr; ctx.lineWidth = 1.6; ctx.beginPath();
         for (let j = 0; j < len; j++) {
-          const v = (state.barMeta[startIdx + j] || {})[key] || 50;
+          const v = (subMeta[startIdx + j] || {})[key] || 50;
           j === 0 ? ctx.moveTo(xOf(j), yOf(v)) : ctx.lineTo(xOf(j), yOf(v));
         }
         ctx.stroke();
       });
     } else {
       let maxA = 10;
-      for (let j = 0; j < len; j++) maxA = Math.max(maxA, Math.abs((state.barMeta[startIdx + j] || { net_oi_l: 0 }).net_oi_l));
+      for (let j = 0; j < len; j++) maxA = Math.max(maxA, Math.abs((subMeta[startIdx + j] || { net_oi_l: 0 }).net_oi_l));
       const yOf = (v) => padT + ((maxA - v) / (2 * maxA)) * plotH, y0 = yOf(0);
       ctx.strokeStyle = col.border; ctx.beginPath(); ctx.moveTo(padL, y0); ctx.lineTo(w - padR, y0); ctx.stroke();
       ctx.fillStyle = col.muted; ctx.fillText(`+${maxA.toFixed(0)}L`, w - padR + 6, padT + 8); ctx.fillText(`-${maxA.toFixed(0)}L`, w - padR + 6, h - padB);
       const bw = Math.max(3, (plotW / totalSlots) * 0.62);
       for (let j = 0; j < len; j++) {
-        const v = (state.barMeta[startIdx + j] || { net_oi_l: 0 }).net_oi_l, y = yOf(v);
+        const v = (subMeta[startIdx + j] || { net_oi_l: 0 }).net_oi_l, y = yOf(v);
         ctx.fillStyle = v >= 0 ? col.bull : col.bear;
         ctx.fillRect(xOf(j) - bw / 2, Math.min(y0, y), bw, Math.max(1.5, Math.abs(y - y0)));
       }
     }
 
-    // Synchronized Vertical Crosshair
-    if (ui.hoverIdx >= startIdx && ui.hoverIdx < endIdx) {
-      const hx = Math.round(xOf(ui.hoverIdx - startIdx)) + 0.5;
+    const shi = findBarIdxForHover(subCandles, subTf);
+    const dispBar = (shi >= startIdx && shi < endIdx) ? subCandles[shi] : subCandles[endIdx - 1];
+    if ($('subDateBadge') && dispBar) {
+      $('subDateBadge').textContent = `${dispBar.date ? fmtDateFull(dispBar.date) : state.sessionDate} · ${dispBar.timestamp} · ${fmtTf(subTf)}`;
+    }
+    if (shi >= startIdx && shi < endIdx) {
+      const hx = Math.round(xOf(shi - startIdx)) + 0.5;
       ctx.save(); ctx.strokeStyle = col.muted; ctx.setLineDash([4, 3]); ctx.lineWidth = 1;
       ctx.beginPath(); ctx.moveTo(hx, 0); ctx.lineTo(hx, h); ctx.stroke(); ctx.restore();
     }
@@ -2717,20 +3142,27 @@
       </button>`;
     }).join('');
 
-    // OHLC Legend
+    // OHLC Legend + Streaming Date Badge
     const active = getActiveChart();
-    const idx = (ui.hoverIdx >= 0 && ui.hoverIdx < active.candles.length) ? ui.hoverIdx : active.candles.length - 1;
-    const c = active.candles[idx], m = state.barMeta[idx] || {};
+    const hIdx = findBarIdxForHover(active.candles, active.tfMin);
+    const isHov = hIdx >= 0 && hIdx < active.candles.length;
+    const idx = isHov ? hIdx : active.candles.length - 1;
+    const c = active.candles[idx], m = (active.meta || state.barMeta)[idx] || {};
     const styleBadge = ui.chartStyle === 'heikin' ? ' · HA' : ui.chartStyle === 'hollow' ? ' · Hollow' : ui.chartStyle === 'area' ? ' · Area' : '';
+    const tfLbl = fmtTf(active.tfMin);
+    if ($('chartStreamDate') && c) {
+      const dTxt = c.date ? fmtDateFull(c.date) : fmtDateFull(state.sessionDate || latestTradingDayIso());
+      $('chartStreamDate').textContent = `📅 ${dTxt} · ${c.timestamp} IST${isHov ? '' : ' · LIVE'}`;
+    }
     if (active.isOpt) {
-      $('chartTitle').textContent = `${active.spec.contract} (${active.spec.moneyness}) · ${state.timeframeMin}m${styleBadge}`;
+      $('chartTitle').textContent = `${active.spec.contract} (${active.spec.moneyness}) · ${tfLbl}${styleBadge}`;
       $('chartModeTag').textContent = `${active.spec.option_type} ${active.spec.moneyness} LIVE PREMIUM`;
       $('chartModeTag').style.color = active.spec.option_type === 'CE' ? 'var(--success)' : 'var(--error)';
       $('legO').textContent = `₹${c.open.toFixed(1)}`; $('legH').textContent = `₹${c.high.toFixed(1)}`; $('legL').textContent = `₹${c.low.toFixed(1)}`; $('legC').textContent = `₹${c.close.toFixed(1)}`;
       $('legVwapLbl').textContent = 'SL'; $('legVwap').textContent = `₹${active.spec.sl}`; $('legVwap').style.color = 'var(--error)';
       $('legStLbl').textContent = 'T1'; $('legSt').textContent = `₹${active.spec.t1}`; $('legSt').style.color = 'var(--success)';
     } else {
-      $('chartTitle').textContent = `NIFTY 50 · ${state.timeframeMin}m${styleBadge}`;
+      $('chartTitle').textContent = `NIFTY 50 · ${tfLbl}${styleBadge}`;
       $('chartModeTag').textContent = 'SPOT + CE/PE ITM·ATM·OTM SIGNALS'; $('chartModeTag').style.color = 'var(--warning)';
       $('legO').textContent = fmt(c.open, 1); $('legH').textContent = fmt(c.high, 1); $('legL').textContent = fmt(c.low, 1); $('legC').textContent = fmt(c.close, 1);
       $('legVwapLbl').textContent = 'VWAP'; $('legVwap').textContent = m.vwap ? fmt(m.vwap, 1) : '--'; $('legVwap').style.color = '';
@@ -2820,8 +3252,8 @@
     $('signalTape').innerHTML = state.signalsLog.length ? state.signalsLog.slice(0, 8).map(s => {
       const curL = lookupLtp(s.strike, s.option_type, s.entry_ltp), pnl = Math.round((curL - s.entry_ltp) * LOT_SIZE);
       const op = s.option_prices;
-      return `<div data-sig-time="${s.time}" title="Click to jump the chart to this signal" class="sig-jump flex items-center justify-between gap-2 p-1.5 rounded border border-[var(--border)] bg-[var(--background)]">
-        <div class="min-w-0"><strong style="color:${sigCol(s.signal)}">${s.signal}</strong> <span class="text-[var(--muted-foreground)]">${s.time} · ${fmtInt(s.spot)}</span>
+      return `<div data-sig-time="${s.time}" data-sig-date="${s.date || ''}" title="Click to jump the chart to this signal" class="sig-jump flex items-center justify-between gap-2 p-1.5 rounded border border-[var(--border)] bg-[var(--background)]">
+        <div class="min-w-0"><strong style="color:${sigCol(s.signal)}">${s.signal}</strong> <span class="text-[var(--muted-foreground)]">${s.date ? fmtDateShort(s.date) + ' ' : ''}${s.time} · ${fmtInt(s.spot)}</span>
         <div class="text-[var(--muted-foreground)] truncate">${op ? `${op.side} ITM ${op.itm.strike} ₹${Math.round(op.itm.ltp)} · ATM ${op.atm.strike} ₹${Math.round(op.atm.ltp)} · OTM ${op.otm.strike} ₹${Math.round(op.otm.ltp)}` : s.contract}</div></div>
         <div class="text-right shrink-0"><strong style="color:${pnl >= 0 ? 'var(--success)' : 'var(--error)'}">${pnl >= 0 ? '+' : ''}₹${fmtInt(pnl)}</strong><div class="text-[var(--muted-foreground)]">Sc ${s.score >= 0 ? '+' : ''}${Math.round(s.score)}</div></div>
       </div>`;
@@ -3016,8 +3448,8 @@
     corsProxy: '',
     backendUrl: 'http://127.0.0.1:8850',
     enableWs: true,
-    pollMs: 5000,
-    rememberCreds: false,
+    pollMs: 2000,
+    rememberCreds: true,
     credentials: {},
     status: 'sim',             // 'sim' | 'connecting' | 'live' | 'error'
     lastSyncIst: '',
@@ -3071,12 +3503,18 @@
 
   async function brokerFetchJson(url, options = {}, proxyPrefix = '') {
     const finalUrl = buildProxiedUrl(url, proxyPrefix);
+    const ctrl = new AbortController();
+    const tId = setTimeout(() => ctrl.abort(), options.timeoutMs || 9000);
     let resp;
     try {
-      resp = await fetch(finalUrl, { cache: 'no-store', ...options });
+      const { timeoutMs, ...fetchOpts } = options;
+      resp = await fetch(finalUrl, { cache: 'no-store', signal: ctrl.signal, ...fetchOpts });
     } catch (err) {
+      clearTimeout(tId);
+      if (err && err.name === 'AbortError') throw new Error('Broker request timed out after 9s. Retrying on next live cycle.');
       throw new Error('Browser blocked direct request (CORS or network error). Add a CORS Proxy Prefix URL above or switch Connection Mode to "Scanner Backend Bridge" (run ./start.sh on http://127.0.0.1:8850).');
     }
+    clearTimeout(tId);
     const text = await resp.text();
     let parsed = null;
     try { parsed = JSON.parse(text); } catch (_) { parsed = null; }
@@ -3094,12 +3532,15 @@
       if (!raw) return;
       const saved = JSON.parse(raw);
       if (saved && typeof saved === 'object') {
+        if (saved.activeBroker && ['sim', 'upstox', 'fyers', 'zerodha', 'dhan', 'nse'].includes(saved.activeBroker)) {
+          brokerState.activeBroker = saved.activeBroker;
+        }
         brokerState.transport = saved.transport === 'backend' ? 'backend' : 'direct';
         brokerState.corsProxy = String(saved.corsProxy || '');
         brokerState.backendUrl = String(saved.backendUrl || 'http://127.0.0.1:8850');
         brokerState.enableWs = saved.enableWs !== false;
-        brokerState.pollMs = Number(saved.pollMs || 5000);
-        brokerState.rememberCreds = Boolean(saved.rememberCreds);
+        brokerState.pollMs = Number(saved.pollMs || 2000);
+        brokerState.rememberCreds = saved.rememberCreds !== false;
         if (saved.credentials && typeof saved.credentials === 'object') {
           brokerState.credentials = { ...saved.credentials };
         }
@@ -3115,6 +3556,7 @@
         return;
       }
       localStorage.setItem(BROKER_STORAGE_KEY, JSON.stringify({
+        activeBroker: brokerState.activeBroker,
         transport: brokerState.transport,
         corsProxy: brokerState.corsProxy,
         backendUrl: brokerState.backendUrl,
@@ -3174,6 +3616,38 @@
         const ok = isBrokerConfiguredLocally(k);
         return `<span style="color:${ok ? 'var(--success)' : 'var(--muted-foreground)'}">${k.toUpperCase()}: ${ok ? 'Key Set' : 'Needs Key'}</span>`;
       }).join(' · ');
+    }
+    const badge = $('hdrStreamBadge');
+    if (badge) {
+      if (!state.playing) {
+        badge.textContent = '⏸ PAUSED';
+        badge.style.borderColor = 'var(--warning)'; badge.style.color = 'var(--warning)';
+      } else if (brokerState.activeBroker === 'sim') {
+        badge.textContent = state.speedMode === 'clock' ? '● LIVE SIM (IST)' : '● LIVE SIM';
+        badge.style.borderColor = 'var(--success)'; badge.style.color = 'var(--success)';
+      } else if (brokerState.status === 'live') {
+        badge.textContent = `● LIVE · ${bk}`;
+        badge.style.borderColor = 'var(--success)'; badge.style.color = 'var(--success)';
+      } else if (brokerState.status === 'connecting') {
+        badge.textContent = `◌ SYNCING · ${bk}`;
+        badge.style.borderColor = 'var(--warning)'; badge.style.color = 'var(--warning)';
+      } else {
+        badge.textContent = `⚠ ${bk} FEED ERR`;
+        badge.style.borderColor = 'var(--error)'; badge.style.color = 'var(--error)';
+      }
+    }
+    const alertEl = $('liveFeedAlert');
+    if (alertEl) {
+      const showErr = brokerState.activeBroker !== 'sim' && brokerState.status === 'error' && Boolean(brokerState.lastError);
+      alertEl.classList.toggle('hidden', !showErr);
+      if (showErr) {
+        alertEl.innerHTML = `<span class="min-w-0 truncate"><strong style="color:var(--error)">⚠ ${escHtml(bk)} Live Stream Blocked:</strong> <span class="text-[var(--muted-foreground)]">${escHtml(brokerState.lastError)}</span></span>`
+          + `<span class="flex flex-wrap items-center gap-1.5 shrink-0">`
+          + `<button type="button" data-alert-act="retry" class="px-2 py-0.5 rounded bg-[var(--primary)] text-[var(--primary-foreground)] font-bold cursor-pointer border-0">Retry Live</button>`
+          + `<button type="button" data-alert-act="cfg" class="px-2 py-0.5 rounded bg-[var(--secondary)] border border-[var(--border)] cursor-pointer">Broker Settings</button>`
+          + `<button type="button" data-alert-act="sim" class="px-2 py-0.5 rounded bg-[var(--secondary)] border border-[var(--border)] cursor-pointer">Use Live Simulator</button>`
+          + `</span>`;
+      }
     }
     const diagEl = $('brokerLiveDiag');
     if (diagEl) {
@@ -3326,9 +3800,9 @@
       }
     } catch (_) { /* optional */ }
 
-    // V3 Intraday Candles -> fallback 5-day V3 Historical
+    // V3 Prior 7-Day Historical + Today Intraday Candles (merged chronologically with IST date)
     let candles = [];
-    const tf = Math.max(1, Math.min(60, Number(state.timeframeMin || 5)));
+    const fetchTf = Math.max(1, Math.min(60, minRequestedTf()));
     const encKey = encodeURIComponent(NIFTY_KEY);
     const tryCandles = async (u) => {
       try {
@@ -3336,19 +3810,31 @@
         return Array.isArray(r?.data?.candles) ? r.data.candles : [];
       } catch (_) { return []; }
     };
-    let rawC = await tryCandles(`${base}/v3/historical-candle/intraday/${encKey}/minutes/${tf}`);
-    if (!rawC.length) {
-      rawC = await tryCandles(`${base}/v3/historical-candle/${encKey}/minutes/${tf}/${istTodayIso(0)}/${istTodayIso(-5)}`);
+    const [intraRaw, histRaw] = await Promise.all([
+      tryCandles(`${base}/v3/historical-candle/intraday/${encKey}/minutes/${fetchTf}`),
+      tryCandles(`${base}/v3/historical-candle/${encKey}/minutes/${fetchTf}/${istTodayIso(0)}/${istTodayIso(-7)}`),
+    ]);
+    let combined = [...histRaw, ...intraRaw];
+    if (!combined.length) {
+      combined = await tryCandles(`${base}/v2/historical-candle/intraday/${encKey}/1minute`);
     }
-    if (rawC.length >= 2 && String(rawC[0][0]) > String(rawC[rawC.length - 1][0])) rawC = rawC.slice().reverse();
-    candles = rawC.slice(-120).map(r => ({
-      timestamp: String(r[0]).slice(11, 16) || '09:15',
-      open: Number(r[1]), high: Number(r[2]), low: Number(r[3]), close: Number(r[4]),
-      volume: Number(r[5] || 120000),
-    })).filter(c => Number.isFinite(c.close) && c.close > 0);
+    const byKey = new Map();
+    for (const r of combined) {
+      const iso = String(r?.[0] || '');
+      const dPart = iso.slice(0, 10) || istTodayIso(0);
+      const tPart = iso.slice(11, 16) || '09:15';
+      const cl = Number(r?.[4]);
+      if (!Number.isFinite(cl) || cl <= 0) continue;
+      byKey.set(`${dPart}|${tPart}`, {
+        date: dPart, timestamp: tPart,
+        open: Number(r[1]), high: Number(r[2]), low: Number(r[3]), close: cl,
+        volume: Number(r[5] || 120000),
+      });
+    }
+    candles = [...byKey.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(e => e[1]).slice(-900);
 
     return {
-      broker: 'upstox', spot, prevClose, vix, vixPrev, bnfChg, candles, chain,
+      broker: 'upstox', spot, prevClose, vix, vixPrev, bnfChg, candles, candleTf: fetchTf, chain,
       expiryIso: resolvedExpiry, expiryLabel: formatExpiryFromIso(resolvedExpiry), dteDays: dte,
     };
   }
@@ -3433,21 +3919,22 @@
       }
     } catch (_) { /* optional */ }
 
-    // 4-day intraday candles
+    // 7-day intraday candles (omit cont_flag on INDEX symbols so Fyers v3 returns full index history)
     let candles = [];
+    const fetchTf = Math.max(1, Math.min(60, minRequestedTf()));
     try {
       const hQs = new URLSearchParams({
         symbol: NIFTY_SYM,
-        resolution: String(state.timeframeMin || 5),
+        resolution: String(fetchTf),
         date_format: '1',
-        range_from: istTodayIso(-4),
+        range_from: istTodayIso(-7),
         range_to: istTodayIso(0),
-        cont_flag: '1',
       }).toString();
       const hist = await brokerFetchJson(`${base}/history?${hQs}`, { headers }, proxyPrefix);
-      candles = (Array.isArray(hist?.candles) ? hist.candles : []).slice(-120).map(r => {
+      candles = (Array.isArray(hist?.candles) ? hist.candles : []).slice(-900).map(r => {
         const dIst = new Date(Number(r[0]) * 1000 + 330 * 60000);
         return {
+          date: dIst.toISOString().slice(0, 10),
           timestamp: dIst.toISOString().slice(11, 16),
           open: Number(r[1]), high: Number(r[2]), low: Number(r[3]), close: Number(r[4]),
           volume: Number(r[5] || 120000),
@@ -3455,9 +3942,11 @@
       }).filter(c => Number.isFinite(c.close) && c.close > 0);
     } catch (_) { /* optional */ }
 
-    const prevClose = candles.length ? candles[0].open : spot;
+    const todayIso = istTodayIso(0);
+    const prevDayBars = candles.filter(c => c.date && c.date < todayIso);
+    const prevClose = prevDayBars.length ? prevDayBars[prevDayBars.length - 1].close : (candles.length ? candles[0].open : spot);
     return {
-      broker: 'fyers', spot, prevClose, vix, vixPrev, bnfChg, constituents, candles, chain,
+      broker: 'fyers', spot, prevClose, vix, vixPrev, bnfChg, constituents, candles, candleTf: fetchTf, chain,
       expiryIso, expiryLabel: formatExpiryFromIso(expiryIso), dteDays: dte,
     };
   }
@@ -3513,9 +4002,23 @@
     const atm = Math.round(spot / STEP) * STEP;
     const near = rows.filter(r => Math.abs(r.strike - atm) <= 6 * STEP);
     if (!rows.length) throw new Error(`DhanHQ option chain returned empty strikes for expiry ${expiryIso}.`);
+    const reqTf = minRequestedTf();
+    const dhanTf = [1, 5, 15, 60].includes(reqTf) ? reqTf : 1;
+    let candles = [];
+    try {
+      const chResp = await brokerFetchJson('https://api.dhan.co/v2/charts/intraday', {
+        method: 'POST', headers,
+        body: JSON.stringify({ securityId: '13', exchangeSegment: 'IDX_I', instrument: 'INDEX', interval: String(dhanTf), fromDate: `${istTodayIso(-5)} 09:15:00`, toDate: `${istTodayIso(0)} 15:30:00` }),
+      }, proxyPrefix);
+      const tsArr = chResp?.timestamp || [], oA = chResp?.open || [], hA = chResp?.high || [], lA = chResp?.low || [], cA = chResp?.close || [], vA = chResp?.volume || [];
+      candles = tsArr.map((t, i) => {
+        const dIst = new Date(Number(t) * 1000 + 330 * 60000);
+        return { date: dIst.toISOString().slice(0, 10), timestamp: dIst.toISOString().slice(11, 16), open: Number(oA[i]), high: Number(hA[i]), low: Number(lA[i]), close: Number(cA[i]), volume: Number(vA[i] || 120000) };
+      }).filter(c => Number.isFinite(c.close) && c.close > 0).slice(-900);
+    } catch (_) { /* fallback to live tick stream */ }
     return {
-      broker: 'dhan', spot, prevClose: state.prevClose, vix: state.vix, vixPrev: state.vixPrev,
-      bnfChg: state.macro.bank_nifty_chg_pct, candles: [], chain: near.length >= 5 ? near : rows.slice(0, 15),
+      broker: 'dhan', spot, prevClose: candles.length ? candles[0].open : spot, vix: state.vix, vixPrev: state.vixPrev,
+      bnfChg: state.macro.bank_nifty_chg_pct, candles, candleTf: dhanTf, chain: near.length >= 5 ? near : rows.slice(0, 15),
       expiryIso, expiryLabel: formatExpiryFromIso(expiryIso), dteDays: dte,
     };
   }
@@ -3529,11 +4032,12 @@
     const adxArr = calcAdx(state.candles, 14);
     const oldByTs = {};
     state.barMeta.forEach((m, i) => {
-      const ts = state.candles[i]?.timestamp;
-      if (ts && m?.signal) oldByTs[ts] = m;
+      const cd = state.candles[i];
+      const k = cd ? `${cd.date || ''}|${cd.timestamp}` : '';
+      if (k && m?.signal) oldByTs[k] = m;
     });
     state.barMeta = state.candles.map((c, i) => {
-      const prev = oldByTs[c.timestamp];
+      const prev = oldByTs[`${c.date || ''}|${c.timestamp}`];
       return {
         vwap: vwap[i] || c.close,
         supertrend: st.st[i] || c.close,
@@ -3585,40 +4089,110 @@
       brokerState.liveSeeded = true;
     }
 
+    const wasLiveSeeded = brokerState.liveSeededForCandles;
+    if (!wasLiveSeeded) {
+      state.liveBaseCandles = [];
+      state.optLiveBars = {};
+      state.signalsLog = [];
+      state.lastSigBar = -20;
+      state.lastSigType = 'NEUTRAL';
+      brokerState.liveSeededForCandles = true;
+    }
+    const baseTf = Math.max(1, Number(live.candleTf || minRequestedTf() || state.timeframeMin || 5));
+    state.liveBaseTf = baseTf;
+    const istNow = istNowDate();
+    const todayIso = istNow.toISOString().slice(0, 10);
+    const nowMins = istNow.getUTCHours() * 60 + istNow.getUTCMinutes();
+    const isMktOpen = istNow.getUTCDay() >= 1 && istNow.getUTCDay() <= 5 && nowMins >= 9 * 60 + 15 && nowMins < 15 * 60 + 30;
+    const prevForming = state.liveBaseCandles.at(-1);
+
     if (Array.isArray(live.candles) && live.candles.length) {
-      const prevLen = state.candles.length;
-      const prevLastTs = state.candles.at(-1)?.timestamp;
-      state.candles = live.candles.slice(-130);
-      const newLast = state.candles.at(-1);
-      if (Number.isFinite(live.spot) && live.spot > 0 && newLast) {
-        newLast.close = Number(live.spot.toFixed(2));
-        newLast.high = Number(Math.max(newLast.high, newLast.close).toFixed(2));
-        newLast.low = Number(Math.min(newLast.low, newLast.close).toFixed(2));
+      state.liveBaseCandles = live.candles.map(c => ({ ...c, date: c.date || todayIso })).slice(-900);
+    } else if (!state.liveBaseCandles.length && Number.isFinite(live.spot) && live.spot > 0) {
+      // Broker returned live quote + option chain without historical bars -> synthesize clean anchor around real spot
+      const anchor = Number((live.prevClose || live.spot).toFixed(2));
+      const dPrev = stepTradingDayIso(latestTradingDayIso(), -1);
+      const synth = [];
+      let pWalk = anchor;
+      for (let i = 0; i < 45; i++) {
+        const nextP = i === 44 ? Number(live.spot.toFixed(2)) : Number((pWalk + (live.spot - pWalk) * 0.08 + Math.sin(i * 0.4) * 4).toFixed(2));
+        const slotM = 9 * 60 + 15 + (i * baseTf) % 360;
+        synth.push({ date: i < 30 ? dPrev : latestTradingDayIso(), timestamp: minsToHHMM(slotM), open: pWalk, high: Math.max(pWalk, nextP) + 3, low: Math.min(pWalk, nextP) - 3, close: nextP, volume: 125000 });
+        pWalk = nextP;
       }
+      state.liveBaseCandles = synth;
+    }
+
+    // Real-time intra-bar tick merger: update current forming bar or open new NSE bucket bar on clock rollover
+    if (Number.isFinite(live.spot) && live.spot > 0 && state.liveBaseCandles.length) {
+      const spotPx = Number(live.spot.toFixed(2));
+      const curBucket = nseBucketHHMM(nowMins, baseTf);
+      const lastB = state.liveBaseCandles[state.liveBaseCandles.length - 1];
+      if (isMktOpen) {
+        if (lastB.date === todayIso && lastB.timestamp === curBucket) {
+          const prevHi = (prevForming && prevForming.date === todayIso && prevForming.timestamp === curBucket) ? prevForming.high : spotPx;
+          const prevLo = (prevForming && prevForming.date === todayIso && prevForming.timestamp === curBucket) ? prevForming.low : spotPx;
+          lastB.close = spotPx;
+          lastB.high = Number(Math.max(lastB.high, prevHi, spotPx).toFixed(2));
+          lastB.low = Number(Math.min(lastB.low, prevLo, spotPx).toFixed(2));
+        } else if ((lastB.date || '') < todayIso || (lastB.date === todayIso && lastB.timestamp < curBucket)) {
+          if (prevForming && prevForming.date === todayIso && prevForming.timestamp === curBucket) {
+            state.liveBaseCandles.push({ ...prevForming, close: spotPx, high: Number(Math.max(prevForming.high, spotPx).toFixed(2)), low: Number(Math.min(prevForming.low, spotPx).toFixed(2)), volume: (prevForming.volume || 40000) + 4500 });
+          } else {
+            const openPx = lastB.date === todayIso ? lastB.close : Number((live.prevClose || spotPx).toFixed(2));
+            state.liveBaseCandles.push({ date: todayIso, timestamp: curBucket, open: openPx, high: Math.max(openPx, spotPx), low: Math.min(openPx, spotPx), close: spotPx, volume: 45000 });
+          }
+        } else {
+          lastB.close = spotPx;
+          lastB.high = Number(Math.max(lastB.high, spotPx).toFixed(2));
+          lastB.low = Number(Math.min(lastB.low, spotPx).toFixed(2));
+        }
+      } else {
+        lastB.close = spotPx;
+        lastB.high = Number(Math.max(lastB.high, spotPx).toFixed(2));
+        lastB.low = Number(Math.min(lastB.low, spotPx).toFixed(2));
+      }
+    }
+
+    const prevLastKey = state.candles.at(-1) ? `${state.candles.at(-1).date}|${state.candles.at(-1).timestamp}` : '';
+    state.candles = resampleCandles(state.liveBaseCandles, state.timeframeMin, baseTf, 130);
+    if (state.candles.length) {
+      state.sessionDate = state.candles.at(-1).date || todayIso;
       state.barCounter = Math.max(state.barCounter, state.candles.length);
       state.prevClose = Number((live.prevClose || state.candles[0].open || live.spot).toFixed(2));
       state.pdc = state.prevClose;
-      state.pdh = Number(Math.max(...state.candles.map(c => c.high)).toFixed(2));
-      state.pdl = Number(Math.min(...state.candles.map(c => c.low)).toFixed(2));
+      const todayCs = state.candles.filter(c => c.date === state.sessionDate);
+      const refCs = todayCs.length ? todayCs : state.candles;
+      state.pdh = Number(Math.max(...refCs.map(c => c.high)).toFixed(2));
+      state.pdl = Number(Math.min(...refCs.map(c => c.low)).toFixed(2));
       state.dayHigh = state.pdh;
       state.dayLow = state.pdl;
       rebuildBarMetaForLiveCandles();
-      const isNewBar = prevLastTs !== newLast?.timestamp || prevLen !== state.candles.length;
+      const newLast = state.candles.at(-1);
+      const isNewBar = `${newLast.date}|${newLast.timestamp}` !== prevLastKey;
       evaluateAndStamp(state.candles.length - 1, isNewBar);
-    } else if (Number.isFinite(live.spot) && live.spot > 0 && state.candles.length) {
-      const cur = state.candles.at(-1);
-      cur.close = Number(live.spot.toFixed(2));
-      cur.high = Number(Math.max(cur.high, cur.close).toFixed(2));
-      cur.low = Number(Math.min(cur.low, cur.close).toFixed(2));
-      evaluateAndStamp(state.candles.length - 1, false);
     }
     renderAll();
   }
 
   function ingestBackendPayload(payload) {
     if (!payload || typeof payload !== 'object') return;
+    if (payload.stream_date) state.sessionDate = String(payload.stream_date);
+    if (Array.isArray(payload.base_candles_1m) && payload.base_candles_1m.length) {
+      state.liveBaseTf = 1;
+      state.liveBaseCandles = payload.base_candles_1m.map(r => ({
+        date: r[0] || state.sessionDate || latestTradingDayIso(), timestamp: r[1],
+        open: Number(r[2]), high: Number(r[3]), low: Number(r[4]), close: Number(r[5]), volume: Number(r[6] || 0),
+      }));
+    }
     if (Array.isArray(payload.candles) && payload.candles.length) {
-      state.candles = payload.candles.slice(-130);
+      const dFallback = payload.stream_date || latestTradingDayIso();
+      state.candles = payload.candles.slice(-130).map(c => ({ ...c, date: c.date || dFallback }));
+      state.sessionDate = state.candles.at(-1)?.date || dFallback;
+      if (!Array.isArray(payload.base_candles_1m) || !payload.base_candles_1m.length) {
+        state.liveBaseTf = Number(payload.timeframe_min || state.timeframeMin || 5);
+        state.liveBaseCandles = state.candles.map(c => ({ ...c }));
+      }
       state.barCounter = Math.max(state.barCounter, state.candles.length);
     }
     if (Array.isArray(payload.option_chain) && payload.option_chain.length) state.optionChain = payload.option_chain;
@@ -3661,6 +4235,7 @@
     if (brokerState.pollTimer) { clearInterval(brokerState.pollTimer); brokerState.pollTimer = null; }
     if (brokerState.sse) { brokerState.sse.close(); brokerState.sse = null; }
     brokerState.liveSeeded = false;
+    brokerState.liveSeededForCandles = false;
   }
 
   async function fetchDirectForBroker(bk, creds, proxyPrefix) {
@@ -4024,9 +4599,12 @@
       try { sessionStorage.removeItem(OAUTH_DRAFT_KEY); } catch (_) { /* ignore */ }
 
       statusEl.style.color = 'var(--success)';
-      statusEl.textContent = `Access Token generated & filled into ${tokenKey}! Click "Apply & Connect" below to stream live data.`;
+      statusEl.textContent = `Access Token generated & filled into ${tokenKey}! Connecting live stream...`;
       updateBrokerBadges();
-      showToast(`${bk.toUpperCase()} Access Token generated! Click Apply & Connect.`, 'ok');
+      showToast(`${bk.toUpperCase()} Access Token generated — connecting live stream...`, 'ok');
+      if (isBrokerConfiguredLocally(bk)) {
+        setTimeout(() => executeBrokerConnect(false), 120);
+      }
     } catch (err) {
       const msg = err.message || String(err);
       statusEl.style.color = 'var(--error)';
@@ -4167,11 +4745,14 @@
     saveBrokerPrefs();
 
     if (bk === 'sim') {
+      const wasLive = brokerState.activeBroker !== 'sim';
       stopLiveBrokerTransport();
       brokerState.activeBroker = 'sim';
       brokerState.status = 'sim';
       brokerState.lastError = '';
       brokerState.lastInfo = 'Built-in calibrated simulator active.';
+      saveBrokerPrefs();
+      if (wasLive) { seedSession(); renderAll(); }
       updateBrokerBadges();
       restartTimer();
       if (!testOnly) closeBrokerModal();
@@ -4215,6 +4796,7 @@
         } else {
           stopLiveBrokerTransport();
           brokerState.activeBroker = bk;
+          saveBrokerPrefs();
           ingestBackendPayload(payload);
           startBackendSse(backendUrl);
           brokerState.pollTimer = setInterval(() => { if (state.playing && !brokerState.sse) syncLiveBrokerNow(false); }, pollMs);
@@ -4223,7 +4805,23 @@
           showToast(`Connected live to ${bk.toUpperCase()} via Backend Bridge`, 'ok');
         }
       } else {
-        const live = await fetchDirectForBroker(bk, creds, corsProxy);
+        let live = null;
+        try {
+          live = await fetchDirectForBroker(bk, creds, corsProxy);
+        } catch (directErr) {
+          // If direct browser call hit CORS and local Backend Bridge (./start.sh) is reachable, auto-bridge!
+          if (!corsProxy && String(directErr.message || '').toLowerCase().includes('cors')) {
+            try {
+              const h = await brokerFetchJson(`${backendUrl}/health`, { timeoutMs: 1600 });
+              if (h && h.status === 'ok') {
+                $('selTransportMode').value = 'backend';
+                brokerState.transport = 'backend';
+                return await executeBrokerConnect(testOnly);
+              }
+            } catch (_) { /* local bridge not running */ }
+          }
+          throw directErr;
+        }
         if (testOnly) {
           brokerState.status = brokerState.activeBroker === 'sim' ? 'sim' : 'live';
           brokerState.lastError = '';
@@ -4233,6 +4831,7 @@
         } else {
           stopLiveBrokerTransport();
           brokerState.activeBroker = bk;
+          saveBrokerPrefs();
           ingestLiveSnapshot(live);
           brokerState.lastSyncIst = istNowTimeStr();
           brokerState.status = 'live';
@@ -4382,28 +4981,119 @@
     if (brokerState.activeBroker !== 'sim') { timer = null; return; }
     timer = setInterval(() => { if (state.playing) stepEngine(false); }, state.speedMs);
   }
-  $('btnPlayPause').addEventListener('click', () => { state.playing = !state.playing; $('btnPlayPause').textContent = state.playing ? 'Pause Live' : 'Resume Live'; $('liveDot').classList.toggle('paused', !state.playing); });
-  $('btnStepBar').addEventListener('click', () => { if (brokerState.activeBroker !== 'sim') syncLiveBrokerNow(true); else stepEngine(true); });
-  $('selSpeed').addEventListener('change', (e) => { state.speedMs = Number(e.target.value); restartTimer(); });
-  $('selRegime').addEventListener('change', (e) => { state.regime = e.target.value; state.macroLocked = false; if (brokerState.activeBroker === 'sim') { for (let k = 0; k < 4; k++) stepEngine(true); } });
-  $('selTimeframe').addEventListener('change', (e) => {
-    state.timeframeMin = Number(e.target.value);
+  function renderTfControls() {
+    const syncCls = ui.syncTf ? 'on' : '';
+    const syncIcon = ui.syncTf ? '🔗' : '⛓';
+    if ($('selTimeframe')) $('selTimeframe').value = String(state.timeframeMin);
+    if ($('btnSyncTf')) {
+      $('btnSyncTf').className = `tf-sync-btn mono ${syncCls}`;
+      $('btnSyncTf').textContent = ui.syncTf ? `🔗 Sync TF: ON (${fmtTf(state.timeframeMin)})` : '⛓ Sync TF: OFF (MTF)';
+    }
+    const mkBar = (target, curTf) => TF_OPTIONS.map(tf =>
+      `<button type="button" data-tf-target="${target}" data-tf-val="${tf}" class="tf-pill ${curTf === tf ? 'active' : ''}" title="${target === 'twins' ? 'ATM Call & Put' : target.toUpperCase()} timeframe ${fmtTf(tf)}">${fmtTf(tf)}</button>`
+    ).join('') + `<button type="button" data-sync-tf-toggle="${target}" class="tf-pill ${ui.syncTf ? 'text-[var(--primary)]' : 'text-[var(--warning)]'}" title="${ui.syncTf ? 'Timeframes synced across all charts (click for independent MTF)' : 'Independent chart timeframes (click to sync all charts)'}">${syncIcon}</button>`;
+    if ($('mainTfGroup')) $('mainTfGroup').innerHTML = mkBar('main', getChartTf('main'));
+    if ($('subTfGroup')) $('subTfGroup').innerHTML = mkBar('sub', getChartTf('sub'));
+    const twinSame = getChartTf('ce_atm') === getChartTf('pe_atm') ? getChartTf('ce_atm') : -1;
+    if ($('twinTfGroup')) $('twinTfGroup').innerHTML = mkBar('twins', twinSame);
+  }
+
+  function applyTimeframeRefresh(resetMainPan) {
+    if (resetMainPan) ui.panOffset = 0;
+    renderTfControls();
+    saveTfPrefs();
     if (brokerState.activeBroker !== 'sim') {
+      if (state.liveBaseCandles.length) {
+        state.candles = resampleCandles(state.liveBaseCandles, state.timeframeMin, state.liveBaseTf || 1, 130);
+        rebuildBarMetaForLiveCandles();
+        if (state.candles.length && state.optionChain.length) evaluateAndStamp(state.candles.length - 1, false);
+        renderAll();
+      }
       if (brokerState.transport === 'backend') {
         brokerFetchJson(`${brokerState.backendUrl.replace(/\/+$/, '')}/api/control`, {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ timeframe_min: state.timeframeMin }),
         }).then(ingestBackendPayload).catch((err) => showToast(err.message, 'err'));
-      } else {
+      } else if (minRequestedTf() < (state.liveBaseTf || 5) || !state.liveBaseCandles.length) {
         syncLiveBrokerNow(false);
       }
       return;
     }
-    const firstAbs = state.barCounter - state.candles.length;
-    state.candles.forEach((c, i) => { c.timestamp = formatTime(firstAbs + i); });
-    evaluateAndStamp(state.candles.length - 1, false);
+    state.candles = resampleCandles(state.base1m, state.timeframeMin, 1, 130);
+    rebuildBarMetaForLiveCandles();
+    if (state.candles.length) evaluateAndStamp(state.candles.length - 1, false);
     renderAll();
+  }
+
+  function setChartTimeframe(target, tfVal) {
+    const tf = TF_OPTIONS.includes(Number(tfVal)) ? Number(tfVal) : 5;
+    let resetMainPan = false;
+    if (ui.syncTf || target === 'global') {
+      state.timeframeMin = tf;
+      ui.chartTfs = { main: tf, sub: tf, ce_atm: tf, pe_atm: tf };
+      resetMainPan = true;
+    } else if (target === 'main') {
+      ui.chartTfs.main = tf;
+      state.timeframeMin = tf;
+      resetMainPan = true;
+    } else if (target === 'sub') {
+      ui.chartTfs.sub = tf;
+    } else if (target === 'twins') {
+      ui.chartTfs.ce_atm = tf;
+      ui.chartTfs.pe_atm = tf;
+    } else if (target === 'ce_atm' || target === 'pe_atm') {
+      ui.chartTfs[target] = tf;
+    }
+    applyTimeframeRefresh(resetMainPan);
+  }
+
+  function toggleTfSync(anchorTarget = 'main') {
+    ui.syncTf = !ui.syncTf;
+    if (ui.syncTf) {
+      const refTf = anchorTarget === 'sub' ? ui.chartTfs.sub : anchorTarget === 'ce_atm' ? ui.chartTfs.ce_atm : anchorTarget === 'pe_atm' ? ui.chartTfs.pe_atm : (ui.chartTfs.main || state.timeframeMin || 5);
+      state.timeframeMin = refTf;
+      ui.chartTfs = { main: refTf, sub: refTf, ce_atm: refTf, pe_atm: refTf };
+      applyTimeframeRefresh(true);
+      showToast(`🔗 All charts synced to ${fmtTf(refTf)}`, 'ok');
+    } else {
+      renderTfControls();
+      saveTfPrefs();
+      renderAll();
+      showToast('⛓ Independent chart timeframes enabled — pick any TF per chart', 'ok');
+    }
+  }
+
+  document.addEventListener('click', (e) => {
+    const tfBtn = e.target.closest('[data-tf-target]');
+    if (tfBtn) { e.stopPropagation(); setChartTimeframe(tfBtn.dataset.tfTarget, Number(tfBtn.dataset.tfVal)); return; }
+    const syncBtn = e.target.closest('[data-sync-tf-toggle]');
+    if (syncBtn) { e.stopPropagation(); toggleTfSync(syncBtn.dataset.syncTfToggle || 'main'); return; }
+    const alertBtn = e.target.closest('[data-alert-act]');
+    if (alertBtn) {
+      const act = alertBtn.dataset.alertAct;
+      if (act === 'retry') syncLiveBrokerNow(true);
+      else if (act === 'cfg') openBrokerModal();
+      else if (act === 'sim') { $('selBrokerModal').value = 'sim'; executeBrokerConnect(false); }
+    }
   });
+
+  $('btnPlayPause').addEventListener('click', () => {
+    state.playing = !state.playing;
+    $('btnPlayPause').textContent = state.playing ? 'Pause Live' : 'Resume Live';
+    $('liveDot').classList.toggle('paused', !state.playing);
+    $('liveDot').classList.toggle('pulse', state.playing);
+    updateBrokerBadges();
+    tickCountdown();
+  });
+  $('btnStepBar').addEventListener('click', () => { if (brokerState.activeBroker !== 'sim') syncLiveBrokerNow(true); else stepEngine(true); });
+  $('selSpeed').addEventListener('change', (e) => {
+    state.speedMode = e.target.value;
+    state.speedMs = e.target.value === 'clock' ? 1000 : Number(e.target.value || 850);
+    restartTimer();
+    updateBrokerBadges();
+  });
+  $('selRegime').addEventListener('change', (e) => { state.regime = e.target.value; state.macroLocked = false; if (brokerState.activeBroker === 'sim') { for (let k = 0; k < 4; k++) stepEngine(true); } });
+  $('selTimeframe').addEventListener('change', (e) => setChartTimeframe('global', Number(e.target.value)));
   $('selExpiry').addEventListener('change', (e) => { const [lbl, dte] = e.target.value.split('|'); state.expiryLabel = lbl; state.dteDays = Number(dte); if (brokerState.activeBroker !== 'sim') syncLiveBrokerNow(false); else stepEngine(true); });
   function getInstDrawings() {
     const k = ui.chartInstrument || 'spot';
@@ -4414,6 +5104,7 @@
     document.querySelectorAll('.tv-tool-btn[data-tool]').forEach(b => b.classList.toggle('active', b.dataset.tool === ui.activeTool));
     $('btnMagnet').classList.toggle('magnet-on', ui.magnet);
     $('btnJumpLive').classList.toggle('hidden', ui.panOffset <= 0);
+    if (ui.panOffset > 0) $('btnJumpLive').textContent = `● History (−${Math.round(ui.panOffset)}b) · Jump Live »`;
     const isManY = Math.abs(ui.yScaleMult - 1.0) > 0.02 || Math.abs(ui.yPanPrice) > 0.01;
     $('btnAutoScale').className = `px-2 py-0.5 rounded-md text-xs cursor-pointer ${isManY ? 'bg-[var(--primary)] text-[var(--primary-foreground)] border-0 font-semibold' : 'bg-[var(--secondary)] border border-[var(--border)]'}`;
     const cnt = getInstDrawings().length;
@@ -4441,7 +5132,8 @@
 
   function getTwinViewport(key) {
     const canvas = $(TWIN_IDS[key]);
-    const spec = state.optionCharts && state.optionCharts[key];
+    const legTf = getChartTf(key);
+    const spec = getOptionChartForTf(key, legTf);
     if (!canvas || !canvas.parentElement || !spec || !spec.candles || !spec.candles.length) return null;
     const rect = canvas.parentElement.getBoundingClientRect();
     if (rect.width < 10 || rect.height < 10) return null;
@@ -4461,7 +5153,7 @@
     const yOf = (p) => padT + ((maxP - p) / Math.max(maxP - minP, 1e-6)) * plotH;
     const barFromX = (px) => startIdx + ((px - padL) / Math.max(plotW, 1)) * totalSlots - 0.5;
     const priceFromY = (py) => maxP - ((py - padT) / Math.max(plotH, 1)) * (maxP - minP);
-    return { key, spec, cs, w, h, padL, padR, padT, padB, plotW, plotH, total, count, startIdx, endIdx, totalSlots, minP, maxP, xOfBar, yOf, barFromX, priceFromY };
+    return { key, tfMin: legTf, spec, cs, w, h, padL, padR, padT, padB, plotW, plotH, total, count, startIdx, endIdx, totalSlots, minP, maxP, xOfBar, yOf, barFromX, priceFromY };
   }
 
   function drawAtmTwin(key) {
@@ -4482,10 +5174,33 @@
       ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(w - padR, y); ctx.stroke();
       ctx.globalAlpha = 1; ctx.fillStyle = col.muted; ctx.fillText(`₹${p.toFixed(1)}`, w - padR + 5, y + 3);
     }
-    // Time axis labels
-    ctx.textAlign = 'center'; ctx.fillStyle = col.muted;
+    // Session Date Break Lines + Time/Date Axis Labels
+    const twinBreaks = new Set();
+    for (let i = startIdx + 1; i < endIdx; i++) {
+      if ((cs[i].date && cs[i - 1].date && cs[i].date !== cs[i - 1].date) || hhmmToMins(cs[i].timestamp) < hhmmToMins(cs[i - 1].timestamp)) {
+        twinBreaks.add(i);
+        const bx = Math.round(xOfBar(i)) + 0.5;
+        ctx.save(); ctx.strokeStyle = col.accent; ctx.globalAlpha = 0.4; ctx.setLineDash([3, 3]);
+        ctx.beginPath(); ctx.moveTo(bx, padT); ctx.lineTo(bx, plotBottom); ctx.stroke(); ctx.restore();
+      }
+    }
+    ctx.textAlign = 'center';
     const tStep = Math.max(1, Math.round(vp.count / 4));
-    for (let i = endIdx - 1; i >= startIdx; i -= tStep) ctx.fillText(cs[i].timestamp, Math.max(padL + 16, Math.min(w - padR - 16, xOfBar(i))), h - 6);
+    let prevX = -999;
+    for (let i = startIdx; i < endIdx; i++) {
+      const isBrk = twinBreaks.has(i);
+      const isTick = ((i - startIdx) % tStep === 0) || i === endIdx - 1;
+      if (!isBrk && !isTick) continue;
+      const showD = (i === startIdx || isBrk) && cs[i].date;
+      const lbl = showD ? `${fmtDateShort(cs[i].date)} ${cs[i].timestamp}` : cs[i].timestamp;
+      ctx.font = showD ? '700 10px ui-monospace, monospace' : '600 10px ui-monospace, monospace';
+      const hw = Math.ceil(ctx.measureText(lbl).width / 2) + 3;
+      const cx = Math.max(padL + hw, Math.min(w - padR - hw, xOfBar(i)));
+      if (!isBrk && cx - prevX < 54) continue;
+      ctx.fillStyle = showD ? col.accent : col.muted;
+      ctx.fillText(lbl, cx, h - 6);
+      prevX = cx;
+    }
 
     ctx.save();
     ctx.beginPath(); ctx.rect(padL, padT, plotW, vp.plotH); ctx.clip();
@@ -4521,9 +5236,12 @@
     }
 
     // Engine signal markers (aligned = BUY this leg, opposite = EXIT)
+    const twinMeta = vp.tfMin === state.timeframeMin && state.barMeta.length === cs.length
+      ? state.barMeta
+      : getBarMetaForCandles(getSpotCandlesForTf(vp.tfMin), vp.tfMin);
     ctx.font = '700 9px sans-serif'; ctx.textAlign = 'center';
     for (let i = startIdx; i < endIdx; i++) {
-      const m = state.barMeta[i]; if (!m || !m.signal) continue;
+      const m = twinMeta[i]; if (!m || !m.signal) continue;
       const sBull = m.signal.includes('BUY'), aligned = isCe ? sBull : !sBull, x = xOfBar(i);
       if (aligned) {
         const y = yOf(cs[i].low) + 4;
@@ -4549,16 +5267,17 @@
     ctx.beginPath(); ctx.roundRect(w - padR + 2, pillY, padR - 4, 19, 3); ctx.fill();
     ctx.fillStyle = '#ffffff'; ctx.font = '700 11px ui-monospace, monospace'; ctx.textAlign = 'left';
     ctx.fillText(`₹${last.close.toFixed(1)}`, w - padR + 6, pillY + 13);
-    if (ui.barCountdownText && pillY + 34 <= h) {
+    const legCd = countdownForTf(vp.tfMin);
+    if (legCd && pillY + 34 <= h) {
       ctx.fillStyle = col.card; ctx.strokeStyle = sideClr;
       ctx.beginPath(); ctx.roundRect(w - padR + 2, pillY + 20, padR - 4, 15, 3); ctx.fill(); ctx.stroke();
       ctx.fillStyle = col.fg; ctx.font = '600 10px ui-monospace, monospace'; ctx.textAlign = 'center';
-      ctx.fillText(ui.barCountdownText, w - padR / 2, pillY + 31);
+      ctx.fillText(legCd, w - padR / 2, pillY + 31);
     }
     ctx.restore();
 
-    // Synced crosshair (driven by hover on ANY chart)
-    const hi = ui.hoverIdx;
+    // Synced crosshair (timestamp-keyed across Main, Sub, ATM CE & ATM PE even at different timeframes)
+    const hi = findBarIdxForHover(cs, vp.tfMin);
     const hovering = hi >= startIdx && hi < endIdx;
     if (hovering) {
       const x = Math.round(xOfBar(hi)) + 0.5;
@@ -4571,20 +5290,21 @@
       ctx.fillStyle = col.fg; ctx.beginPath(); ctx.roundRect(w - padR + 2, cy - 9, padR - 4, 18, 3); ctx.fill();
       ctx.fillStyle = col.bg; ctx.font = '700 10px ui-monospace, monospace'; ctx.textAlign = 'left';
       ctx.fillText(`₹${cp.toFixed(1)}`, w - padR + 6, cy + 4);
-      const tl = cs[hi].timestamp, tw = ctx.measureText(tl).width + 10;
+      const tl = `${cs[hi].date ? fmtDateShort(cs[hi].date) + ' ' : ''}${cs[hi].timestamp}`;
+      const tw = ctx.measureText(tl).width + 10;
       ctx.fillStyle = col.fg; ctx.beginPath(); ctx.roundRect(Math.max(padL, Math.min(w - padR - tw, x - tw / 2)), h - padB + 2, tw, 16, 3); ctx.fill();
       ctx.fillStyle = col.bg; ctx.textAlign = 'center'; ctx.fillText(tl, Math.max(padL + tw / 2, Math.min(w - padR - tw / 2, x)), h - padB + 13);
       ctx.restore();
     }
 
-    // OHLC legend (hovered bar or live bar)
+    // OHLC legend (hovered bar or live bar, including date & per-chart TF)
     const li = hovering ? hi : endIdx - 1, c = cs[li], pc = li > 0 ? cs[li - 1].close : c.open;
     const chg = ((c.close - pc) / Math.max(pc, 0.05)) * 100;
     ctx.save();
     ctx.font = '600 10px ui-monospace, monospace'; ctx.textAlign = 'left';
     let lx = padL + 4;
     const seg = (t, clr) => { ctx.fillStyle = clr; ctx.fillText(t, lx, 14); lx += ctx.measureText(t).width + 6; };
-    seg(`${c.timestamp}${hovering ? '' : ' LIVE'}`, hovering ? col.fg : sideClr);
+    seg(`${c.date ? fmtDateShort(c.date) + ' ' : ''}${c.timestamp} (${fmtTf(vp.tfMin)})${hovering ? '' : ' LIVE'}`, hovering ? col.fg : sideClr);
     seg(`O ${c.open.toFixed(1)}`, col.muted); seg(`H ${c.high.toFixed(1)}`, col.muted); seg(`L ${c.low.toFixed(1)}`, col.muted);
     seg(`C ${c.close.toFixed(1)}`, col.fg); seg(`${chg >= 0 ? '+' : ''}${chg.toFixed(1)}%`, chg >= 0 ? col.bull : col.bear);
     ctx.restore();
@@ -4595,7 +5315,12 @@
   function renderAtmTwinHeaders() {
     const lm = state.liveMoneyness; if (!lm || !$('atmCeHdr')) return;
     const ce = lm.ce.atm, pe = lm.pe.atm;
-    $('atmTwinStrike').textContent = `ATM ${ce.strike} · ${state.expiryLabel} · ${state.timeframeMin}m`;
+    const sDate = state.candles.at(-1)?.date || state.sessionDate || latestTradingDayIso();
+    if ($('atmTwinDate')) $('atmTwinDate').textContent = `📅 ${fmtDateFull(sDate)}`;
+    const ceTf = getChartTf('ce_atm'), peTf = getChartTf('pe_atm');
+    const tfSummary = ceTf === peTf ? fmtTf(ceTf) : `CE ${fmtTf(ceTf)} / PE ${fmtTf(peTf)}`;
+    $('atmTwinStrike').textContent = `ATM ${ce.strike} · Exp ${state.expiryLabel} · ${tfSummary}`;
+    renderTfControls();
     $('atmTwinDot').classList.toggle('paused', !state.playing);
     $('atmTwinDot').classList.toggle('pulse', !!state.playing);
     $('atmStraddle').textContent = `₹${(ce.ltp + pe.ltp).toFixed(1)}`;
@@ -4609,6 +5334,8 @@
     for (const [leg, hdrId, cardId] of [[ce, 'atmCeHdr', 'atmCeCard'], [pe, 'atmPeHdr', 'atmPeCard']]) {
       const isCe = leg.option_type === 'CE', clr = isCe ? 'var(--success)' : 'var(--error)';
       $(cardId).classList.toggle('selected', ui.chartInstrument === leg.key);
+      const cardTf = getChartTf(leg.key);
+      const cardTfHtml = TF_OPTIONS.map(tf => `<button type="button" data-tf-target="${leg.key}" data-tf-val="${tf}" class="tf-pill ${cardTf === tf ? 'active' : ''}" title="Set ${leg.option_type} chart to ${fmtTf(tf)}${ui.syncTf ? ' (synced)' : ''}">${fmtTf(tf)}</button>`).join('');
       $(hdrId).innerHTML = `
         <div class="flex items-center gap-1.5 min-w-0"><strong class="truncate" style="color:${clr}">${leg.contract}</strong>${leg.optimal ? '<span style="color:var(--warning)" title="Optimal strike">★</span>' : ''}</div>
         <div class="flex items-center gap-1.5"><strong class="text-sm">₹${leg.ltp.toFixed(1)}</strong><span style="color:${leg.chg_pct >= 0 ? 'var(--success)' : 'var(--error)'}">${leg.chg_pct >= 0 ? '+' : ''}${leg.chg_pct.toFixed(1)}%</span></div>
@@ -4616,14 +5343,38 @@
           <span class="text-[var(--muted-foreground)] truncate">Δ${leg.delta.toFixed(2)} · IV ${leg.iv.toFixed(1)}% · θ${leg.theta.toFixed(1)} · SL ₹${Math.round(leg.sl)} · T1 ₹${Math.round(leg.t1)}</span>
           <span class="font-bold shrink-0" style="color:${leg.active ? clr : 'var(--muted-foreground)'}">${leg.signal}</span>
         </div>
-        <div class="w-full flex flex-wrap gap-1 pt-0.5">
-          <button type="button" data-twin-buy="${leg.key}" class="twin-btn ${isCe ? 'buy-ce' : 'buy-pe'}" title="Open a 1-click paper trade on this ATM ${leg.option_type}">Paper Buy ${leg.option_type} @ ₹${leg.ltp.toFixed(1)}</button>
-          <button type="button" data-twin-open="${leg.key}" class="twin-btn" title="Load this ATM ${leg.option_type} into the main chart with drawing tools">⤢ Main Chart</button>
+        <div class="w-full flex flex-wrap items-center justify-between gap-1 pt-0.5">
+          <div class="flex flex-wrap gap-1">
+            <button type="button" data-twin-buy="${leg.key}" class="twin-btn ${isCe ? 'buy-ce' : 'buy-pe'}" title="Open a 1-click paper trade on this ATM ${leg.option_type}">Paper Buy ${leg.option_type} @ ₹${leg.ltp.toFixed(1)}</button>
+            <button type="button" data-twin-open="${leg.key}" class="twin-btn" title="Load this ATM ${leg.option_type} into the main chart with drawing tools">⤢ Main Chart</button>
+          </div>
+          <div class="tf-pill-bar" role="group" aria-label="ATM ${leg.option_type} timeframe">${cardTfHtml}</div>
         </div>`;
     }
   }
 
-  function redrawCharts() { drawMainChart(); drawSubChart(); drawAtmTwins(); updateToolUi(); }
+  function updateMainLegendBar() {
+    if (!state.latestEval || !state.liveMoneyness) return;
+    const active = getActiveChart();
+    if (!active.candles.length) return;
+    const hIdx = findBarIdxForHover(active.candles, active.tfMin);
+    const isHov = hIdx >= 0 && hIdx < active.candles.length;
+    const idx = isHov ? hIdx : active.candles.length - 1;
+    const c = active.candles[idx], m = (active.meta || state.barMeta)[idx] || {};
+    if ($('chartStreamDate') && c) {
+      const dTxt = c.date ? fmtDateFull(c.date) : fmtDateFull(state.sessionDate || latestTradingDayIso());
+      $('chartStreamDate').textContent = `📅 ${dTxt} · ${c.timestamp} IST${isHov ? '' : ' · LIVE'}`;
+    }
+    if (active.isOpt) {
+      $('legO').textContent = `₹${c.open.toFixed(1)}`; $('legH').textContent = `₹${c.high.toFixed(1)}`; $('legL').textContent = `₹${c.low.toFixed(1)}`; $('legC').textContent = `₹${c.close.toFixed(1)}`;
+    } else {
+      $('legO').textContent = fmt(c.open, 1); $('legH').textContent = fmt(c.high, 1); $('legL').textContent = fmt(c.low, 1); $('legC').textContent = fmt(c.close, 1);
+      $('legVwap').textContent = m.vwap ? fmt(m.vwap, 1) : '--';
+      $('legSt').textContent = m.supertrend ? fmt(m.supertrend, 1) : '--';
+      $('legSt').style.color = m.supertrend_dir === 1 ? 'var(--success)' : 'var(--error)';
+    }
+  }
+  function redrawCharts() { updateMainLegendBar(); drawMainChart(); drawSubChart(); drawAtmTwins(); updateToolUi(); }
   function setActiveTool(t) { ui.activeTool = t; ui.draftDrawing = null; ui.measureBox = null; ui.isShiftMeasure = false; redrawCharts(); }
 
   $('btnChartSpot').addEventListener('click', () => { ui.chartInstrument = 'spot'; ui.yScaleMult = 1; ui.yPanPrice = 0; ui.draftDrawing = null; ui.measureBox = null; renderAll(); });
@@ -4803,16 +5554,15 @@
       }
       setCursor('grabbing'); redrawCharts(); return;
     }
-    if (px >= vp.w - vp.padR) { setCursor('ns'); tip.classList.add('hidden'); ui.hoverIdx = -1; ui.hoverX = -1; ui.hoverY = -1; redrawCharts(); return; }
+    if (px >= vp.w - vp.padR) { setCursor('ns'); tip.classList.add('hidden'); ui.hoverIdx = -1; ui.hoverKey = null; ui.hoverX = -1; ui.hoverY = -1; redrawCharts(); return; }
     setCursor(ui.activeTool === 'crosshair' && !e.shiftKey ? 'grab' : 'crosshair');
 
     const cx = Math.max(vp.padL, Math.min(vp.w - vp.padR, px));
     const cy = Math.max(vp.padT, Math.min(vp.h - vp.padB, py));
     const idx = Math.max(vp.startIdx, Math.min(vp.endIdx - 1, Math.round(vp.barFromX(cx))));
-    ui.hoverIdx = idx; ui.hoverX = cx; ui.hoverY = cy;
+    const c = vp.rawCandles[idx], m = vp.barMeta[idx] || {}, pfx = vp.isOpt ? '₹' : '';
+    ui.hoverIdx = idx; ui.hoverKey = `${c.date || state.sessionDate}|${c.timestamp}`; ui.twinHoverKey = null; ui.hoverX = cx; ui.hoverY = cy;
     if (ui.draftDrawing) ui.draftDrawing.p2 = resolvePt(vp, cx, cy);
-
-    const c = vp.rawCandles[idx], m = state.barMeta[idx] || {}, pfx = vp.isOpt ? '₹' : '';
     let sigHtml = '';
     if (m.signal) {
       if (vp.isOpt && vp.spec) {
@@ -4824,7 +5574,7 @@
     }
     tip.classList.toggle('align-right', cx < vp.padL + vp.plotW * 0.45);
     tip.classList.remove('hidden');
-    tip.innerHTML = `<div><strong>${c.timestamp} IST</strong> ${sigHtml} <span class="text-[var(--muted-foreground)]">@ ${pfx}${fmt(vp.priceFromY(cy), 1)}</span></div>
+    tip.innerHTML = `<div><strong>${c.date ? fmtDateFull(c.date) + ' · ' : ''}${c.timestamp} IST (${fmtTf(vp.tfMin)})</strong> ${sigHtml} <span class="text-[var(--muted-foreground)]">@ ${pfx}${fmt(vp.priceFromY(cy), 1)}</span></div>
       ${vp.isOpt && vp.spec ? `<div style="color:var(--primary);font-weight:700">${vp.spec.contract} (${vp.spec.moneyness})</div>` : ''}
       <div class="text-[var(--muted-foreground)]">O ${pfx}${fmt(c.open, 1)} H ${pfx}${fmt(c.high, 1)} L ${pfx}${fmt(c.low, 1)} C <b class="text-[var(--foreground)]">${pfx}${fmt(c.close, 1)}</b></div>
       <div class="text-[var(--muted-foreground)]">Score ${(m.score || 0).toFixed(1)} · RSI ${(m.rsi || 50).toFixed(0)} · ADX ${(m.adx || 20).toFixed(0)} · Vol ${fmtInt(c.volume || 0)}</div>
@@ -4867,7 +5617,7 @@
     const vp = getChartViewport(); if (!vp) return;
     if (e.clientX - mc.getBoundingClientRect().left >= vp.w - vp.padR || ui.activeTool === 'crosshair') { ui.yScaleMult = 1; ui.yPanPrice = 0; redrawCharts(); }
   });
-  mc.addEventListener('mouseleave', () => { ui.hoverIdx = -1; ui.hoverX = -1; ui.hoverY = -1; tip.classList.add('hidden'); setCursor('crosshair'); redrawCharts(); });
+  mc.addEventListener('mouseleave', () => { ui.hoverIdx = -1; ui.hoverKey = null; ui.hoverX = -1; ui.hoverY = -1; tip.classList.add('hidden'); setCursor('crosshair'); renderAll(); });
 
   // Cursor-Anchored Scroll-Wheel Zoom
   mc.addEventListener('wheel', (e) => {
@@ -4892,14 +5642,19 @@
 
   // ATM CE/PE Twin Charts: synced crosshair, live-edge zoom, click-to-open, touch scrub/pinch
   function syncHoverToBar(idx, key, py) {
-    ui.hoverIdx = idx; ui.twinHoverKey = key; ui.twinHoverY = py;
+    const tvp = getTwinViewport(key);
+    const tc = tvp && tvp.cs[idx];
+    ui.hoverKey = tc ? `${tc.date || state.sessionDate}|${tc.timestamp}` : null;
+    ui.twinHoverKey = key; ui.twinHoverY = py;
     const mvp = getChartViewport();
-    if (mvp && idx >= mvp.startIdx && idx < mvp.endIdx) { ui.hoverX = mvp.xOfBar(idx); ui.hoverY = -1; }
+    const mIdx = mvp ? findBarIdxForHover(mvp.rawCandles, mvp.tfMin) : -1;
+    ui.hoverIdx = mIdx;
+    if (mvp && mIdx >= mvp.startIdx && mIdx < mvp.endIdx) { ui.hoverX = mvp.xOfBar(mIdx); ui.hoverY = -1; }
     else { ui.hoverX = -1; ui.hoverY = -1; }
     tip.classList.add('hidden');
     redrawCharts();
   }
-  function clearTwinHover() { ui.hoverIdx = -1; ui.hoverX = -1; ui.hoverY = -1; ui.twinHoverKey = null; ui.twinHoverY = -1; redrawCharts(); }
+  function clearTwinHover() { ui.hoverIdx = -1; ui.hoverKey = null; ui.hoverX = -1; ui.hoverY = -1; ui.twinHoverKey = null; ui.twinHoverY = -1; redrawCharts(); }
   function setTwinBars(n) {
     ui.twinBars = Math.max(TWIN_BARS_MIN, Math.min(TWIN_BARS_MAX, Math.round(n)));
     $('atmTwinBarsLbl').textContent = `${ui.twinBars} bars`;
@@ -4959,37 +5714,53 @@
   $('chartPanel').addEventListener('mouseenter', () => { ui.chartFocus = true; });
   $('chartPanel').addEventListener('mouseleave', () => { ui.chartFocus = false; });
 
-  // Signal Tape: click a signal to centre the main chart on that bar and highlight it
+  // Signal Tape: click a signal to centre the main chart on that bar (at any active timeframe) and highlight it
   $('signalTape').addEventListener('click', (e) => {
     const row = e.target.closest('[data-sig-time]'); if (!row) return;
     const active = getActiveChart();
+    const bts = nseBucketHHMM(hhmmToMins(row.dataset.sigTime), active.tfMin);
+    const sigDate = row.dataset.sigDate || '';
     let idx = -1;
-    for (let i = active.candles.length - 1; i >= 0; i--) if (active.candles[i].timestamp === row.dataset.sigTime) { idx = i; break; }
+    for (let i = active.candles.length - 1; i >= 0; i--) {
+      if (active.candles[i].timestamp === bts && (!sigDate || active.candles[i].date === sigDate)) { idx = i; break; }
+    }
+    if (idx < 0) {
+      for (let i = active.candles.length - 1; i >= 0; i--) if (active.candles[i].timestamp === row.dataset.sigTime) { idx = i; break; }
+    }
     if (idx < 0) { showToast('Signal bar no longer in the loaded session window.', 'warn'); return; }
     const vis = Math.min(Math.round(ui.visibleBars), active.candles.length);
     ui.panOffset = Math.max(0, Math.min(Math.max(0, active.candles.length - vis), active.candles.length - (idx + Math.round(vis / 2))));
     redrawCharts();
     const vp = getChartViewport();
     if (vp) {
-      ui.hoverIdx = idx; ui.hoverX = vp.xOfBar(idx); ui.hoverY = -1; ui.twinHoverKey = null; redrawCharts();
-      const jumpTs = active.candles[idx].timestamp;
-      setTimeout(() => { // fade the jump highlight unless the user is now hovering a chart
-        const cur = getActiveChart().candles[ui.hoverIdx];
-        if (cur && cur.timestamp === jumpTs && ui.twinHoverKey === null && !mc.matches(':hover') && !sc.matches(':hover')) { ui.hoverIdx = -1; ui.hoverX = -1; ui.hoverY = -1; redrawCharts(); }
+      const jc = active.candles[idx];
+      ui.hoverIdx = idx; ui.hoverKey = `${jc.date || state.sessionDate}|${jc.timestamp}`; ui.hoverX = vp.xOfBar(idx); ui.hoverY = -1; ui.twinHoverKey = null; redrawCharts();
+      const jumpKey = ui.hoverKey;
+      setTimeout(() => {
+        if (ui.hoverKey === jumpKey && ui.twinHoverKey === null && !mc.matches(':hover') && !sc.matches(':hover')) { ui.hoverIdx = -1; ui.hoverKey = null; ui.hoverX = -1; ui.hoverY = -1; redrawCharts(); }
       }, 2500);
     }
     $('mainChartWrap').scrollIntoView({ block: 'nearest', behavior: 'smooth' });
   });
 
-  // Sub-Chart Hover Sync
+  // Sub-Chart Hover Sync (works across synced or independent Sub-Chart timeframes)
   sc.addEventListener('mousemove', (e) => {
-    const vp = getChartViewport(); if (!vp) return;
-    const px = e.clientX - sc.getBoundingClientRect().left;
-    if (px < vp.padL || px > vp.w - vp.padR) return;
-    const idx = Math.max(vp.startIdx, Math.min(vp.endIdx - 1, Math.round(vp.barFromX(px))));
-    ui.hoverIdx = idx; ui.hoverX = vp.xOfBar(idx); ui.hoverY = vp.yOf(vp.displayCandles[idx].close); redrawCharts();
+    const svp = getSubViewport(); if (!svp) return;
+    const rect = sc.getBoundingClientRect(), w = Math.max(220, Math.floor(rect.width)), padL = 10, padR = 78;
+    const px = e.clientX - rect.left;
+    if (px < padL || px > w - padR) return;
+    const sIdx = Math.max(svp.startIdx, Math.min(svp.endIdx - 1, Math.round(svp.startIdx + ((px - padL) / Math.max(w - padL - padR, 1)) * svp.totalSlots - 0.5)));
+    const scBar = svp.subCandles[sIdx];
+    ui.hoverKey = `${scBar.date || state.sessionDate}|${scBar.timestamp}`;
+    ui.twinHoverKey = 'sub';
+    const mvp = getChartViewport();
+    const mIdx = mvp ? findBarIdxForHover(mvp.rawCandles, mvp.tfMin) : -1;
+    ui.hoverIdx = mIdx;
+    ui.hoverX = (mvp && mIdx >= mvp.startIdx && mIdx < mvp.endIdx) ? mvp.xOfBar(mIdx) : -1;
+    ui.hoverY = -1;
+    redrawCharts();
   });
-  sc.addEventListener('mouseleave', () => { ui.hoverIdx = -1; ui.hoverX = -1; ui.hoverY = -1; redrawCharts(); });
+  sc.addEventListener('mouseleave', () => { ui.hoverIdx = -1; ui.hoverKey = null; ui.twinHoverKey = null; ui.hoverX = -1; ui.hoverY = -1; redrawCharts(); });
 
   // Touch Pan & Pinch Zoom
   mc.addEventListener('touchstart', (e) => {
@@ -5046,22 +5817,62 @@
     else if (k === 'g') $('btnMagnet').click();
   });
 
-  // Live 1-Second Bar Countdown Clock
-  function tickCountdown() {
-    if (!state.playing) {
-      if (ui.barCountdownText !== 'PAUSED') {
-        ui.barCountdownText = 'PAUSED';
-        if (state.candles.length && !ui.isDragging && !ui.isDraggingY) { drawMainChart(); drawAtmTwins(); renderAtmTwinHeaders(); }
-      }
-      return;
-    }
-    const tfSec = (state.timeframeMin || 5) * 60;
-    const rem = tfSec - (Math.floor(Date.now() / 1000) % tfSec);
-    ui.barCountdownText = `${String(Math.floor(rem / 60)).padStart(2, '0')}:${String(rem % 60).padStart(2, '0')}`;
-    if (state.candles.length && !ui.isDragging && !ui.isDraggingY) { drawMainChart(); drawAtmTwins(); }
+  function initDynamicExpiries() {
+    const sel = $('selExpiry');
+    if (!sel) return;
+    const todayIso = istTodayIso(0);
+    const exp1 = nextTuesdayIso();
+    const d1 = parseIsoUtc(exp1) || new Date(Date.now() + 330 * 60000);
+    const d2 = new Date(d1.getTime() + 7 * 86400000);
+    const exp2 = d2.toISOString().slice(0, 10);
+    const lastTueOfMonth = (yr, mo) => {
+      const dt = new Date(Date.UTC(yr, mo + 1, 0));
+      while (dt.getUTCDay() !== 2) dt.setUTCDate(dt.getUTCDate() - 1);
+      return dt.toISOString().slice(0, 10);
+    };
+    let exp3 = lastTueOfMonth(d1.getUTCFullYear(), d1.getUTCMonth());
+    if (exp3 <= exp2) exp3 = lastTueOfMonth(d1.getUTCFullYear(), d1.getUTCMonth() + 1);
+    const opts = [
+      [exp1, exp1 === todayIso ? '0DTE Tue' : 'Weekly Tue'],
+      [exp2, 'Next Wk Tue'],
+      [exp3, 'Monthly Tue'],
+    ];
+    const seen = new Set();
+    const unique = opts.filter(([iso]) => { if (seen.has(iso)) return false; seen.add(iso); return true; });
+    const pickIdx = computeDteFromIso(unique[0][0]) < 0.4 && unique.length > 1 ? 1 : 0;
+    sel.innerHTML = unique.map(([iso, tag], idx) => {
+      const lbl = formatExpiryFromIso(iso);
+      const dte = computeDteFromIso(iso);
+      return `<option value="${lbl}|${dte}" ${idx === pickIdx ? 'selected' : ''}>${fmtDateFull(iso)} (${tag} · ${dte.toFixed(1)}d)</option>`;
+    }).join('');
+    const [pickedLbl, pickedDte] = sel.value.split('|');
+    state.expiryLabel = pickedLbl;
+    state.dteDays = Number(pickedDte) || 5.0;
   }
-  tickCountdown();
+
+  // Live 1-Second IST Date + Clock & Per-Chart Bar Countdown
+  function tickCountdown() {
+    const ist = istNowDate();
+    const isoToday = ist.toISOString().slice(0, 10);
+    const timeStr = ist.toISOString().slice(11, 19);
+    const chartDate = state.candles.at(-1)?.date || state.sessionDate || isoToday;
+    if ($('hdrStreamClock')) {
+      const dateDiffers = chartDate !== isoToday;
+      $('hdrStreamClock').textContent = dateDiffers
+        ? `📅 Chart ${fmtDateFull(chartDate)} · Clock ${fmtDateShort(isoToday)} ${timeStr} IST`
+        : `📅 ${fmtDateDow(chartDate)} · ${timeStr} IST`;
+    }
+    ui.barCountdownText = countdownForTf(getChartTf('main'));
+    if (state.candles.length && !ui.isDragging && !ui.isDraggingY) {
+      drawMainChart();
+      drawAtmTwins();
+      if (!state.playing) renderAtmTwinHeaders();
+    }
+  }
   setInterval(tickCountdown, 1000);
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && state.playing && brokerState.activeBroker !== 'sim') syncLiveBrokerNow(false);
+  });
 
   // Resize & Theme Sync
   const chartRo = new ResizeObserver(() => {
@@ -5075,12 +5886,53 @@
   chartRo.observe($('atmPeChart').parentElement);
   window.addEventListener('themechange', () => { drawMainChart(); drawSubChart(); drawAtmTwins(); if (ui.activeTab === 'chain') drawOiChart(); if (ui.activeTab === 'backtest' && ui.btData) drawBtChart(ui.btData); });
 
+  function autoConnectSavedBroker() {
+    const bk = brokerState.activeBroker;
+    if (bk === 'sim') return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('auth_code') || params.get('code')) return;
+    if (brokerState.transport !== 'backend' && !isBrokerConfiguredLocally(bk)) {
+      brokerState.activeBroker = 'sim';
+      brokerState.status = 'sim';
+      updateBrokerBadges();
+      return;
+    }
+    brokerState.status = 'connecting';
+    updateBrokerBadges();
+    if (brokerState.transport === 'backend') {
+      const base = brokerState.backendUrl.replace(/\/+$/, '');
+      brokerFetchJson(`${base}/api/control`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ broker: bk, credentials: brokerState.credentials, enable_ws: brokerState.enableWs, timeframe_min: state.timeframeMin, step_bar: true }),
+      }).then((payload) => {
+        ingestBackendPayload(payload);
+        startBackendSse(base);
+        brokerState.pollTimer = setInterval(() => { if (state.playing && !brokerState.sse) syncLiveBrokerNow(false); }, brokerState.pollMs);
+        restartTimer();
+      }).catch((err) => {
+        brokerState.status = 'error';
+        brokerState.lastError = err.message || String(err);
+        updateBrokerBadges();
+      });
+    } else {
+      syncLiveBrokerNow(false).then(() => {
+        brokerState.pollTimer = setInterval(() => { if (state.playing) syncLiveBrokerNow(false); }, brokerState.pollMs);
+        restartTimer();
+      });
+    }
+  }
+
+  loadTfPrefs();
+  initDynamicExpiries();
   loadSavedBrokerPrefs();
   seedSession();
+  renderTfControls();
   updateBrokerBadges();
+  tickCountdown();
   renderAll();
   restartTimer();
   handleOauthRedirectCallback();
+  autoConnectSavedBroker();
 })();
 </script>
 <script>

@@ -17,7 +17,8 @@
           <div class="brand-title">
             <span id="liveDot" class="live-indicator" title="SSE Live Stream"></span>
             <h1>NIFTY 50 Option Scanner</h1>
-            <span class="meta-chip mono">v4.2 · 32 Factors · TV Chart</span>
+            <span id="hdrStreamBadge" class="meta-chip mono" style="border-color:var(--bull);color:var(--bull)">● LIVE SIM</span>
+            <span id="hdrStreamClock" class="stream-date-pill mono" title="Streaming chart date &amp; live IST market clock">--</span>
           </div>
 
           <div class="ticker-strip mono">
@@ -92,8 +93,11 @@
               <option value="3">3m</option>
               <option value="5" selected>5m</option>
               <option value="15">15m</option>
+              <option value="30">30m</option>
+              <option value="60">1h</option>
             </select>
           </label>
+          <button id="btnSyncTf" type="button" data-sync-tf-toggle class="tf-sync-btn on mono" title="When ON, changing timeframe on any chart syncs Main, Sub, ATM Call &amp; ATM Put charts together">🔗 Sync TF: ON</button>
           <label class="field-inline">
             <span>Market Regime</span>
             <select id="selRegime" class="select">
@@ -132,7 +136,7 @@
               <option value="hollow">Hollow Candles</option>
               <option value="area">Line / Area</option>
             </select>
-            <span class="muted" style="font-size:12px">Click CE/PE ITM·ATM·OTM card for ₹ Option Chart (★ = Optimal):</span>
+            <div id="mainTfGroup" class="tf-pill-bar mono" role="group" aria-label="Main chart timeframe"></div>
           </div>
           <div class="controls-group">
             <button id="btnZoomIn" class="btn btn-sm" title="Zoom In (Scroll Up)">+</button>
@@ -149,6 +153,7 @@
         <div class="chart-head">
           <div class="ohlc-legend mono">
             <strong id="chartTitle">NIFTY 50 · 5m</strong>
+            <span id="chartStreamDate" class="stream-date-pill" style="color:var(--accent)" title="Date &amp; IST time of active / hovered bar">--</span>
             <span class="muted">O <b id="legO">--</b></span>
             <span class="muted">H <b id="legH">--</b></span>
             <span class="muted">L <b id="legL">--</b></span>
@@ -210,7 +215,11 @@
             <button data-sub="rsiadx" class="btn btn-sm sub-btn">RSI (14) &amp; ADX (14)</button>
             <button data-sub="oiflow" class="btn btn-sm sub-btn">Intraday ΔOI Flow</button>
           </div>
-          <span id="subLegend" class="muted mono">Thresholds: ±45 Strong · ±21 Moderate (Regime &amp; Session Adaptive)</span>
+          <div class="controls-group">
+            <span id="subDateBadge" class="stream-date-pill mono muted">--</span>
+            <div id="subTfGroup" class="tf-pill-bar mono" role="group" aria-label="Sub-chart timeframe"></div>
+            <span id="subLegend" class="muted mono">±45 Strong · ±21 Mod</span>
+          </div>
         </div>
 
         <div id="subChartWrap" class="canvas-frame canvas-sub">
@@ -224,9 +233,11 @@
             <div class="controls-group">
               <span id="atmTwinDot" class="atm-live-dot pulse"></span>
               <strong class="atm-twin-title">ATM Call vs Put · Always Live</strong>
+              <span id="atmTwinDate" class="stream-date-pill" style="color:var(--accent)">--</span>
               <span id="atmTwinStrike" class="atm-chip muted">ATM --</span>
             </div>
             <div class="controls-group">
+              <div id="twinTfGroup" class="tf-pill-bar mono" role="group" aria-label="ATM Call and Put timeframe"></div>
               <span class="muted" title="ATM Straddle = CE + PE premium">Straddle <b id="atmStraddle">--</b></span>
               <span class="muted" title="CE premium minus PE premium">CE−PE <b id="atmSkew">--</b></span>
               <span class="muted" title="Which side's premium is gaining faster">Momentum <b id="atmMomentum">--</b></span>

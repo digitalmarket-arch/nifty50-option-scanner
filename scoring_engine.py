@@ -42,6 +42,7 @@ class Candle:
     low: float
     close: float
     volume: float
+    date: Optional[str] = None
 
 
 @dataclass
