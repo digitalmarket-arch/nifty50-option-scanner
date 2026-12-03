@@ -1472,6 +1472,100 @@ class TestFullStackAppServerV4(unittest.TestCase):
         self.assertIn(".atm-alert-stack", web_css)
         self.assertIn(".atm-alert-card", web_css)
 
+    def test_persistent_daily_signal_journal_and_coach_wired_in_all_frontends(self) -> None:
+        import tempfile
+        from http.server import ThreadingHTTPServer
+        from pathlib import Path
+        from urllib.request import Request, urlopen
+        from app_server import FullStackHandler, LiveScannerEngine
+
+        root = Path(__file__).resolve().parent
+        docs = (root / "docs" / "index.html").read_text(encoding="utf-8")
+        standalone = (root / "nifty50_option_scanner.html").read_text(encoding="utf-8")
+        self.assertEqual(docs, standalone)
+        web_html = (root / "web" / "index.html").read_text(encoding="utf-8")
+        web_app = (root / "web" / "src" / "app.js").read_text(encoding="utf-8")
+        web_css = (root / "web" / "styles" / "main.css").read_text(encoding="utf-8")
+
+        for html in (docs, web_html):
+            for token in (
+                'id="btnOpenJournal"',
+                'id="hdrJournalCount"',
+                'id="btnTapeOpenJournal"',
+                'data-tab="journal"',
+                'id="pane-journal"',
+                'id="btnJournalCsv"',
+                'id="btnJournalJson"',
+                'id="btnJournalImport"',
+                'id="btnJournalClearSim"',
+                'id="selJournalDate"',
+                'id="selJournalFeed"',
+                'id="selJournalType"',
+                'id="selJournalOutcome"',
+                'id="journalKpiStrip"',
+                'id="journalCoachGrid"',
+                'id="journalTableBody"',
+            ):
+                self.assertIn(token, html)
+
+        self.assertIn("nifty_signal_journal_v1", docs)
+        self.assertIn("function recordAndTrackJournal(", docs)
+        self.assertIn("function computeJournalAnalyticsJs(", docs)
+        self.assertIn("nifty_signal_journal_v1", web_app)
+        self.assertIn("function syncWebSignalJournal(", web_app)
+        self.assertIn("function computeJournalAnalyticsWeb(", web_app)
+        self.assertIn(".journal-coach-grid", web_css)
+
+        with tempfile.TemporaryDirectory() as td:
+            jpath = Path(td) / "signal_journal.json"
+            eng = LiveScannerEngine(broker="sim", regime="bear_distribution", journal_path=jpath)
+            for _ in range(18):
+                eng.step(force_new_bar=True)
+            self.assertTrue(jpath.is_file())
+            self.assertGreaterEqual(len(eng.signal_journal), 3)
+            cats = {r["category"] for r in eng.signal_journal}
+            self.assertIn("ENTRY", cats)
+            self.assertIn("EXIT", cats)
+
+            handler_cls = type("_JournalHandler", (FullStackHandler,), {"engine": eng})
+            srv = ThreadingHTTPServer(("127.0.0.1", 0), handler_cls)
+            port = srv.server_address[1]
+            t = threading.Thread(target=srv.serve_forever, daemon=True)
+            t.start()
+            try:
+                with urlopen(f"http://127.0.0.1:{port}/api/signals?type=entries") as resp:
+                    j_data = json.loads(resp.read().decode("utf-8"))
+                self.assertGreaterEqual(j_data["analytics"]["entry_count"], 2)
+                self.assertGreaterEqual(len(j_data["analytics"]["recommendations"]), 3)
+                first_id = j_data["signals"][0]["id"]
+
+                note_req = Request(
+                    f"http://127.0.0.1:{port}/api/signals",
+                    data=json.dumps({"action": "note", "id": first_id, "tag": "A+ Setup", "note": "Strong OI buildup"}).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urlopen(note_req) as resp:
+                    note_res = json.loads(resp.read().decode("utf-8"))
+                self.assertEqual(note_res["updated"]["tag"], "A+ Setup")
+
+                with urlopen(f"http://127.0.0.1:{port}/api/signals/csv") as resp:
+                    csv_body = resp.read().decode("utf-8")
+                self.assertIn("COMPOSITE_SCORE", csv_body)
+                self.assertIn("A+ Setup", csv_body)
+                self.assertIn("Strong OI buildup", csv_body)
+            finally:
+                srv.shutdown()
+                srv.server_close()
+
+            # Verify full disk reload across engine restarts preserves annotations & signals
+            eng_reload = LiveScannerEngine(broker="sim", regime="adaptive", journal_path=jpath)
+            matched = [r for r in eng_reload.signal_journal if r["id"] == first_id]
+            self.assertEqual(len(matched), 1)
+            self.assertEqual(matched[0]["tag"], "A+ Setup")
+            self.assertEqual(matched[0]["note"], "Strong OI buildup")
+
 
 if __name__ == "__main__":
     unittest.main()
+

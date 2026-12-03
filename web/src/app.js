@@ -536,6 +536,11 @@ function renderActiveTab(data) {
 
   const pb = data.paper_book || { positions: [] };
   $('paperCountTab').textContent = String((pb.positions || []).length);
+  renderJournalCountsWeb();
+
+  if (ui.activeTab === 'journal') {
+    renderJournalPaneWeb(false);
+  }
 
   if (ui.activeTab === 'factors') {
     const list = ui.activePillar === 'ALL'
@@ -1256,9 +1261,312 @@ function sendTestAtmAlertWeb() {
   }, true);
 }
 
+// =========================================================================
+// PERSISTENT MULTI-DAY SIGNAL JOURNAL & DAILY STRATEGY COACH (WEB + SERVER)
+// =========================================================================
+const SIGNAL_JOURNAL_KEY_WEB = 'nifty_signal_journal_v1';
+const SIGNAL_JOURNAL_CSV_COLS_WEB = [
+  'id', 'date', 'time', 'feed', 'broker', 'timeframe_min', 'category', 'chart_signal', 'signal',
+  'side', 'strike', 'contract', 'entry_ltp', 'sl', 't1', 't2', 'current_ltp', 'exit_ltp', 'exit_time',
+  'status', 'outcome', 'mfe_ltp', 'mae_ltp', 'mfe_r', 'mae_r', 'r_multiple', 'pnl_1lot_rs',
+  'spot', 'composite_score', 'tech_score', 'oi_score', 'vol_score', 'fund_score',
+  'oc_confidence', 'oc_flow_15m', 'pcr_total', 'pcr_chg', 'india_vix', 'vrp_spread', 'adx', 'rsi',
+  'market_regime', 'session_regime', 'itm_strike', 'itm_ltp', 'otm_strike', 'otm_ltp',
+  'rec_strategy', 'top_bull_factors', 'top_bear_factors', 'tag', 'note',
+];
+const JOURNAL_TAGS_WEB = [
+  '', 'A+ Setup', 'Clean OI Breakout', 'Short-Covering Squeeze',
+  'Choppy IV Crush', 'OI Wall Headwind', 'Late Entry', 'Early Exit',
+];
+const signalJournalWeb = {
+  records: [],
+  byId: new Map(),
+  filterDate: 'ALL',
+  filterFeed: 'all',
+  filterType: 'all',
+  filterOutcome: 'all',
+  pushedLocalOnce: false,
+};
+
+function loadJournalWeb() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(SIGNAL_JOURNAL_KEY_WEB) || 'null');
+    const arr = Array.isArray(raw) ? raw : (raw && Array.isArray(raw.signals) ? raw.signals : []);
+    const valid = arr.filter(x => x && typeof x === 'object' && x.id && x.date && x.time);
+    valid.sort((a, b) => `${b.date}|${b.time}`.localeCompare(`${a.date}|${a.time}`));
+    signalJournalWeb.records = valid.slice(0, 1500);
+    signalJournalWeb.byId = new Map(signalJournalWeb.records.map(r => [String(r.id), r]));
+  } catch (_) {
+    signalJournalWeb.records = [];
+    signalJournalWeb.byId = new Map();
+  }
+}
+loadJournalWeb();
+
+function saveJournalWeb() {
+  try {
+    localStorage.setItem(SIGNAL_JOURNAL_KEY_WEB, JSON.stringify({
+      version: '4.4',
+      signals: signalJournalWeb.records.slice(0, 1500),
+    }));
+  } catch (_) { /* ignore */ }
+}
+
+function mergeJournalSignalsWeb(items) {
+  if (!Array.isArray(items) || !items.length) return 0;
+  let changed = 0;
+  for (const it of items) {
+    if (!it || typeof it !== 'object' || !it.id) continue;
+    const id = String(it.id);
+    const ex = signalJournalWeb.byId.get(id);
+    if (ex) {
+      const keepTag = ex.tag && !it.tag ? ex.tag : (it.tag || '');
+      const keepNote = ex.note && !it.note ? ex.note : (it.note || '');
+      const next = { ...it, tag: keepTag, note: keepNote };
+      if (ex.status === 'CLOSED' && it.status === 'OPEN') {
+        for (const k of ['status', 'outcome', 'current_ltp', 'exit_ltp', 'exit_time', 'mfe_ltp', 'mae_ltp', 'mfe_r', 'mae_r', 'r_multiple', 'pnl_1lot_rs', 'bars_tracked', 't1_hit', 'pre_t1_locked']) {
+          if (k in ex) next[k] = ex[k];
+        }
+      }
+      Object.assign(ex, next);
+    } else {
+      const copy = { ...it };
+      signalJournalWeb.records.unshift(copy);
+      signalJournalWeb.byId.set(id, copy);
+    }
+    changed++;
+  }
+  signalJournalWeb.records.sort((a, b) => `${b.date}|${b.time}`.localeCompare(`${a.date}|${a.time}`));
+  if (signalJournalWeb.records.length > 1500) {
+    signalJournalWeb.records = signalJournalWeb.records.slice(0, 1500);
+    signalJournalWeb.byId = new Map(signalJournalWeb.records.map(r => [String(r.id), r]));
+  }
+  saveJournalWeb();
+  return changed;
+}
+
+function syncWebSignalJournal(data) {
+  const sj = data && data.signal_journal;
+  if (sj && Array.isArray(sj.signals)) {
+    mergeJournalSignalsWeb(sj.signals);
+  }
+  if (!signalJournalWeb.pushedLocalOnce && signalJournalWeb.records.length) {
+    signalJournalWeb.pushedLocalOnce = true;
+    const annotated = signalJournalWeb.records.filter(r => r.tag || r.note);
+    if (annotated.length) {
+      fetch('/api/signals', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'upsert', signals: annotated }),
+      }).catch(() => {});
+    }
+  }
+  renderJournalCountsWeb();
+}
+
+function getFilteredJournalWeb() {
+  return signalJournalWeb.records.filter(r => {
+    if (signalJournalWeb.filterDate && signalJournalWeb.filterDate !== 'ALL' && r.date !== signalJournalWeb.filterDate) return false;
+    if (signalJournalWeb.filterFeed === 'live' && r.feed === 'SIM_SEED') return false;
+    if (signalJournalWeb.filterFeed === 'broker' && r.feed !== 'LIVE_BROKER') return false;
+    if (signalJournalWeb.filterType === 'entries' && r.category !== 'ENTRY') return false;
+    if (signalJournalWeb.filterType === 'exits' && r.category !== 'EXIT') return false;
+    if (signalJournalWeb.filterType === 'ce' && r.side !== 'CE') return false;
+    if (signalJournalWeb.filterType === 'pe' && r.side !== 'PE') return false;
+    if (signalJournalWeb.filterOutcome === 'wins' && !(r.category === 'ENTRY' && r.status === 'CLOSED' && Number(r.pnl_1lot_rs || 0) > 0)) return false;
+    if (signalJournalWeb.filterOutcome === 'losses' && !(r.category === 'ENTRY' && r.status === 'CLOSED' && Number(r.pnl_1lot_rs || 0) <= 0)) return false;
+    if (signalJournalWeb.filterOutcome === 'open' && r.status !== 'OPEN') return false;
+    return true;
+  });
+}
+
+function computeJournalAnalyticsWeb(records) {
+  const entries = records.filter(r => r.category === 'ENTRY');
+  const exits = records.filter(r => r.category === 'EXIT');
+  const closed = entries.filter(r => r.status === 'CLOSED');
+  const openRows = entries.filter(r => r.status === 'OPEN');
+  const wins = closed.filter(r => Number(r.pnl_1lot_rs || 0) > 0);
+  const losses = closed.filter(r => Number(r.pnl_1lot_rs || 0) <= 0);
+  const grossWin = wins.reduce((a, r) => a + Number(r.pnl_1lot_rs || 0), 0);
+  const grossLoss = Math.abs(losses.reduce((a, r) => a + Number(r.pnl_1lot_rs || 0), 0));
+  const pf = grossLoss > 1 ? Number((grossWin / grossLoss).toFixed(2)) : (grossWin > 0 ? Number((grossWin / 100).toFixed(2)) : 0);
+  const winRate = closed.length ? Number(((wins.length / closed.length) * 100).toFixed(1)) : 0;
+  const avgR = closed.length ? Number((closed.reduce((a, r) => a + Number(r.r_multiple || 0), 0) / closed.length).toFixed(2)) : 0;
+  const realPnl = Number(closed.reduce((a, r) => a + Number(r.pnl_1lot_rs || 0), 0).toFixed(1));
+  const openMtm = Number(openRows.reduce((a, r) => a + Number(r.pnl_1lot_rs || 0), 0).toFixed(1));
+  const avgMfe = entries.length ? Number((entries.reduce((a, r) => a + Number(r.mfe_r || 0), 0) / entries.length).toFixed(2)) : 0;
+  const avgMae = entries.length ? Number((entries.reduce((a, r) => a + Number(r.mae_r || 0), 0) / entries.length).toFixed(2)) : 0;
+  const dates = [...new Set(records.map(r => r.date).filter(Boolean))].sort().reverse();
+
+  const bucket = (rows, fn) => {
+    const m = {};
+    for (const r of rows) (m[String(fn(r) || 'UNKNOWN')] ||= []).push(r);
+    const out = {};
+    for (const [k, grp] of Object.entries(m)) {
+      const cG = grp.filter(x => x.status === 'CLOSED');
+      const wG = cG.filter(x => Number(x.pnl_1lot_rs || 0) > 0);
+      out[k] = {
+        count: grp.length,
+        closed: cG.length,
+        win_rate: cG.length ? Number(((wG.length / cG.length) * 100).toFixed(1)) : 0,
+        pnl_rs: Number(cG.reduce((a, x) => a + Number(x.pnl_1lot_rs || 0), 0).toFixed(1)),
+        avg_r: cG.length ? Number((cG.reduce((a, x) => a + Number(x.r_multiple || 0), 0) / cG.length).toFixed(2)) : 0,
+      };
+    }
+    return out;
+  };
+  const bySide = bucket(entries, r => r.side);
+  const byStrength = bucket(entries, r => String(r.signal || '').startsWith('STRONG') ? 'STRONG' : 'MODERATE');
+  const bySession = bucket(entries, r => r.session_regime);
+  const byRegime = bucket(entries, r => r.market_regime);
+
+  const recs = [];
+  if (wins.length && losses.length) {
+    const wOc = wins.reduce((a, x) => a + Number(x.oc_confidence || 0), 0) / wins.length;
+    const lOc = losses.reduce((a, x) => a + Number(x.oc_confidence || 0), 0) / losses.length;
+    const wSc = wins.reduce((a, x) => a + Math.abs(Number(x.composite_score || 0)), 0) / wins.length;
+    const lSc = losses.reduce((a, x) => a + Math.abs(Number(x.composite_score || 0)), 0) / losses.length;
+    if (wOc - lOc >= 6) {
+      recs.push({ title: 'Option-Chain Confidence Filter', metric: `Win OC ${wOc.toFixed(0)}% vs Loss ${lOc.toFixed(0)}%`, detail: `Winners averaged ${wOc.toFixed(0)}% OC Confidence vs ${lOc.toFixed(0)}% on losers. Raising gate to >= ${Math.min(85, Math.round((wOc + lOc) / 2))}% filters weaker setups.`, tone: 'warn' });
+    } else {
+      recs.push({ title: 'Composite Score Edge', metric: `|Score| Win ${wSc.toFixed(0)} vs Loss ${lSc.toFixed(0)}`, detail: `Winners averaged |Composite| ${wSc.toFixed(1)} vs ${lSc.toFixed(1)} on losers. Favor |Score| >= ${Math.max(25, Math.round(wSc - 4))} for full size.`, tone: 'info' });
+    }
+  } else if (wins.length) {
+    const wOc = wins.reduce((a, x) => a + Number(x.oc_confidence || 0), 0) / wins.length;
+    const wOi = wins.reduce((a, x) => a + Math.abs(Number(x.oi_score || 0)), 0) / wins.length;
+    recs.push({ title: 'Option-Chain Confluence Optimal', metric: `${winRate.toFixed(0)}% WR · Avg OC ${wOc.toFixed(0)}%`, detail: `Zero losing resolved signals in active sample (avg |OI Pillar| ${wOi.toFixed(0)}). Keep v4.4 OI-wall & 15m velocity thresholds active.`, tone: 'ok' });
+  } else {
+    recs.push({ title: 'Tracking Live Forward Excursion', metric: `${entries.length} Entries (${openRows.length} Open)`, detail: 'Signals are saved and tracking MFE/MAE live. Step +1 Bar or stream live ticks to unlock Win-vs-Loss threshold tuning.', tone: 'info' });
+  }
+
+  const givebacks = losses.filter(x => Number(x.mfe_r || 0) >= 0.55);
+  if (givebacks.length) {
+    recs.push({ title: 'Pre-T1 Profit Lock Tuning', metric: `${givebacks.length}/${losses.length} Losses >= +0.55R MFE`, detail: `${givebacks.length} losing signal(s) went +0.55R+ green before reversing. Consider tightening Pre-T1 BE lock from +0.85R to +0.65R.`, tone: 'warn' });
+  } else {
+    const t2Hits = wins.filter(x => x.outcome === 'T2_WIN').length;
+    recs.push({ title: 'MFE vs MAE Stop Calibration', metric: `+${avgMfe.toFixed(2)}R MFE / -${avgMae.toFixed(2)}R MAE`, detail: `Favorable excursion leads adverse heat (${t2Hits} full T2 runner(s)). Current ATR-Delta SL & +0.85R BE lock are well-calibrated.`, tone: 'ok' });
+  }
+
+  const sessArr = Object.entries(bySession);
+  if (sessArr.length) {
+    sessArr.sort((a, b) => (b[1].pnl_rs - a[1].pnl_rs) || (b[1].win_rate - a[1].win_rate));
+    const best = sessArr[0], worst = sessArr[sessArr.length - 1];
+    recs.push({ title: 'Best vs Weakest Session Window', metric: `Best: ${best[0].replace(/_/g, ' ')}`, detail: `Top window: ${best[0]} (${best[1].pnl_rs >= 0 ? '+' : ''}₹${fmtInt(best[1].pnl_rs)}, ${best[1].win_rate}% WR). Weakest: ${worst[0]} (${worst[1].pnl_rs >= 0 ? '+' : ''}₹${fmtInt(worst[1].pnl_rs)}).`, tone: worst[1].pnl_rs >= 0 ? 'ok' : 'warn' });
+  }
+
+  const ceS = bySide.CE || { count: 0, win_rate: 0 };
+  const peS = bySide.PE || { count: 0, win_rate: 0 };
+  const stS = byStrength.STRONG || { count: 0, win_rate: 0, avg_r: 0 };
+  const mdS = byStrength.MODERATE || { count: 0, win_rate: 0, avg_r: 0 };
+  recs.push({ title: 'CE vs PE & Conviction Tier', metric: `CE ${ceS.win_rate}% (${ceS.count}) · PE ${peS.win_rate}% (${peS.count})`, detail: `STRONG tier: ${stS.win_rate}% WR (${stS.avg_r >= 0 ? '+' : ''}${stS.avg_r}R, n=${stS.count}) vs Moderate: ${mdS.win_rate}% WR (${mdS.avg_r >= 0 ? '+' : ''}${mdS.avg_r}R, n=${mdS.count}).`, tone: 'info' });
+
+  return {
+    total_signals: records.length,
+    entry_count: entries.length,
+    exit_count: exits.length,
+    open_count: openRows.length,
+    resolved_count: closed.length,
+    wins: wins.length,
+    losses: losses.length,
+    win_rate: winRate,
+    profit_factor: pf,
+    avg_r: avgR,
+    realized_pnl_1lot_rs: realPnl,
+    open_mtm_1lot_rs: openMtm,
+    net_pnl_1lot_rs: Number((realPnl + openMtm).toFixed(1)),
+    avg_mfe_r: avgMfe,
+    avg_mae_r: avgMae,
+    distinct_days: dates.length,
+    by_regime: byRegime,
+    recommendations: recs,
+  };
+}
+
+function renderJournalCountsWeb() {
+  const cnt = String(signalJournalWeb.records.length);
+  if ($('hdrJournalCount')) $('hdrJournalCount').textContent = cnt;
+  if ($('journalCountTab')) $('journalCountTab').textContent = cnt;
+}
+
+function renderJournalPaneWeb(forceTable = false) {
+  const allDates = [...new Set(signalJournalWeb.records.map(r => r.date).filter(Boolean))].sort().reverse();
+  const dateSel = $('selJournalDate');
+  if (dateSel) {
+    const prevVal = signalJournalWeb.filterDate || 'ALL';
+    const counts = {};
+    for (const r of signalJournalWeb.records) if (r.date) counts[r.date] = (counts[r.date] || 0) + 1;
+    const hash = `${signalJournalWeb.records.length}|${allDates.join(',')}`;
+    if (dateSel.dataset.sigHash !== hash) {
+      dateSel.innerHTML = [`<option value="ALL">All Saved Dates (${signalJournalWeb.records.length})</option>`]
+        .concat(allDates.map(d => `<option value="${d}">${fmtDateShort(d)} · ${d} (${counts[d] || 0})</option>`))
+        .join('');
+      dateSel.dataset.sigHash = hash;
+    }
+    dateSel.value = allDates.includes(prevVal) ? prevVal : 'ALL';
+    signalJournalWeb.filterDate = dateSel.value;
+  }
+  if ($('journalStorageBadge')) {
+    $('journalStorageBadge').textContent = `● Auto-Saved (Server Disk + Browser · ${signalJournalWeb.records.length})`;
+  }
+
+  const filtered = getFilteredJournalWeb();
+  const an = computeJournalAnalyticsWeb(filtered);
+  if ($('journalKpiStrip')) {
+    const netCls = an.net_pnl_1lot_rs > 0 ? 'bull' : an.net_pnl_1lot_rs < 0 ? 'bear' : '';
+    $('journalKpiStrip').innerHTML = `
+      <div class="kpi-card"><div class="k">Saved Signals</div><div class="v">${an.total_signals}</div><div class="muted" style="font-size:10px">${an.entry_count} Entry · ${an.exit_count} Exit · ${Math.max(1, an.distinct_days)}d</div></div>
+      <div class="kpi-card"><div class="k">Auto-Graded Win Rate</div><div class="v ${an.win_rate >= 60 ? 'bull' : ''}">${an.win_rate.toFixed(1)}%</div><div class="muted" style="font-size:10px">${an.wins}W / ${an.losses}L · ${an.open_count} Open</div></div>
+      <div class="kpi-card"><div class="k">Profit Factor &amp; Avg R</div><div class="v">PF ${an.profit_factor.toFixed(2)} · ${an.avg_r >= 0 ? '+' : ''}${an.avg_r.toFixed(2)}R</div><div class="muted" style="font-size:10px">Post ₹95/lot friction</div></div>
+      <div class="kpi-card"><div class="k">1-Lot Net P&amp;L (65 Qty)</div><div class="v ${netCls}">${an.net_pnl_1lot_rs >= 0 ? '+' : ''}₹${fmtInt(an.net_pnl_1lot_rs)}</div><div class="muted" style="font-size:10px">Real ₹${fmtInt(an.realized_pnl_1lot_rs)} · Open ₹${fmtInt(an.open_mtm_1lot_rs)}</div></div>
+      <div class="kpi-card"><div class="k">Avg MFE vs MAE</div><div class="v"><span class="bull">+${an.avg_mfe_r.toFixed(2)}R</span> / <span class="bear">-${an.avg_mae_r.toFixed(2)}R</span></div><div class="muted" style="font-size:10px">Peak Excursion vs Heat</div></div>`;
+  }
+  if ($('journalAttributionSummary')) {
+    $('journalAttributionSummary').textContent = `Evaluated on ${an.entry_count} saved entry signals (${an.resolved_count} closed, ${an.open_count} live tracking)`;
+  }
+  if ($('journalCoachGrid')) {
+    $('journalCoachGrid').innerHTML = an.recommendations.map(rc => `
+      <div class="journal-coach-card ${rc.tone || 'info'}">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:6px">
+          <strong>${escWeb(rc.title)}</strong>
+          <span class="mono" style="font-size:11px;font-weight:700">${escWeb(rc.metric)}</span>
+        </div>
+        <div class="muted" style="font-size:11px;line-height:1.35">${escWeb(rc.detail)}</div>
+      </div>`).join('');
+  }
+  if ($('journalRegimeStrip')) {
+    const pills = Object.entries(an.by_regime).map(([k, v]) => `<span class="journal-regime-pill">${escWeb(k)}: <b>${v.win_rate}%</b> (${v.count}) <b class="${v.pnl_rs >= 0 ? 'bull' : 'bear'}">${v.pnl_rs >= 0 ? '+' : ''}₹${fmtInt(v.pnl_rs)}</b></span>`).join('');
+    $('journalRegimeStrip').innerHTML = pills ? `<span class="muted">Regime Attribution:</span> ${pills}` : '';
+  }
+
+  const tbody = $('journalTableBody');
+  if (!tbody) return;
+  const activeEl = document.activeElement;
+  if (!forceTable && activeEl && activeEl.closest && activeEl.closest('#journalTableBody')) return;
+
+  tbody.innerHTML = filtered.length ? filtered.slice(0, 250).map(r => {
+    const isExit = r.category === 'EXIT';
+    const cls = isExit ? '' : (r.side === 'CE' ? 'bull' : 'bear');
+    const icon = isExit ? '🟠' : (r.side === 'CE' ? '🟢' : '🔴');
+    const pnl = Number(r.pnl_1lot_rs || 0);
+    const outCls = isExit ? '' : (r.status === 'OPEN' ? '' : (pnl > 0 ? 'bull' : 'bear'));
+    const tagOpts = JOURNAL_TAGS_WEB.map(t => `<option value="${escWeb(t)}" ${r.tag === t ? 'selected' : ''}>${t || 'Tag setup…'}</option>`).join('');
+    return `<tr data-jrow-id="${escWeb(r.id)}">
+      <td style="white-space:nowrap"><div><strong>${fmtDateShort(r.date)}</strong> · ${escWeb(r.time)}</div><div class="muted" style="font-size:10px">${r.timeframe_min || 5}m · ${escWeb(r.feed === 'LIVE_BROKER' ? String(r.broker || 'LIVE').toUpperCase() : (r.feed === 'SIM_SEED' ? 'SEED' : 'SIM'))}</div></td>
+      <td style="white-space:nowrap"><strong class="${cls}">${icon} ${escWeb(r.chart_signal || r.signal)}</strong><div class="muted" style="font-size:10px">Spot ${fmt(r.spot, 1)} · ${escWeb((r.market_regime || '').replace(/_/g, ' '))}</div></td>
+      <td style="white-space:nowrap"><div><strong>ATM ${r.strike} ${escWeb(r.side)}</strong> <span class="muted">(Δ${Number(r.delta || 0).toFixed(2)} · IV ${Number(r.iv || 0).toFixed(1)}%)</span></div><div class="muted" style="font-size:10px">ITM ${r.itm_strike} ₹${Math.round(r.itm_ltp || 0)} · OTM ${r.otm_strike} ₹${Math.round(r.otm_ltp || 0)} · ${escWeb(r.rec_strategy || '')}</div></td>
+      <td style="white-space:nowrap"><div><strong>₹${Number(r.entry_ltp || 0).toFixed(1)}</strong></div><div class="muted" style="font-size:10px">${isExit ? escWeb(r.signal) : `SL ₹${Number(r.sl || 0).toFixed(0)} · T1 ₹${Number(r.t1 || 0).toFixed(0)} · T2 ₹${Number(r.t2 || 0).toFixed(0)}`}</div></td>
+      <td style="white-space:nowrap">${isExit ? `₹${Number(r.entry_ltp || 0).toFixed(1)}` : (r.exit_ltp != null ? `₹${Number(r.exit_ltp).toFixed(1)} (${escWeb(r.exit_time || '')})` : `₹${Number(r.current_ltp || r.entry_ltp || 0).toFixed(1)} (Live)`)}</td>
+      <td style="white-space:nowrap">${isExit ? '—' : `<span class="bull">+${Number(r.mfe_r || 0).toFixed(2)}R</span> / <span class="bear">-${Number(r.mae_r || 0).toFixed(2)}R</span>`}</td>
+      <td style="white-space:nowrap">${isExit ? '<strong>EXIT LOGGED</strong>' : `<strong class="${outCls}">${escWeb(r.outcome)} · ${Number(r.r_multiple || 0) >= 0 ? '+' : ''}${Number(r.r_multiple || 0).toFixed(2)}R (${pnl >= 0 ? '+' : ''}₹${fmtInt(pnl)})</strong>`}<div class="muted" style="font-size:10px">${isExit ? escWeb(r.session_regime || '') : `${r.bars_tracked || 0}b tracked${r.t1_hit ? ' · T1✓' : r.pre_t1_locked ? ' · BE✓' : ''}`}</div></td>
+      <td style="max-width:270px"><div><strong>Sc ${Number(r.composite_score || 0) >= 0 ? '+' : ''}${Number(r.composite_score || 0).toFixed(0)}</strong> · OC ${Math.round(r.oc_confidence || 0)}% · 15m ${Math.round((r.oc_flow_15m || 0) * 100)} | T${Math.round(r.tech_score || 0)} OI${Math.round(r.oi_score || 0)} V${Math.round(r.vol_score || 0)}</div><div class="muted" style="font-size:10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-family:var(--font-sans)" title="${escWeb(r.top_bull_factors || '')}">${escWeb(r.top_bull_factors || '')}</div></td>
+      <td><div class="journal-note-stack"><select data-jtag-id="${escWeb(r.id)}">${tagOpts}</select><input data-jnote-id="${escWeb(r.id)}" type="text" value="${escWeb(r.note || '')}" placeholder="Note to improve tomorrow…" /></div></td>
+    </tr>`;
+  }).join('') : `<tr><td colspan="9" class="muted" style="padding:18px;text-align:center">No signals match the active filters.</td></tr>`;
+}
+
 function renderAll(data) {
   reconcileBufferShift(data);
   ui.latestData = data;
+  syncWebSignalJournal(data);
   syncControlSelects(data);
   renderMoneynessStrip(data);
   renderAtmTwinHeaders(data);
@@ -1554,14 +1862,133 @@ document.querySelectorAll('.sub-btn').forEach((b) => {
 });
 
 // Bottom tabs & pillar filters
-document.querySelectorAll('.tab-btn').forEach((b) => {
-  b.addEventListener('click', () => {
-    ui.activeTab = b.dataset.tab;
-    document.querySelectorAll('.tab-btn').forEach(x => x.classList.toggle('active', x.dataset.tab === ui.activeTab));
-    ['factors', 'chain', 'macro', 'paper', 'risk', 'backtest'].forEach(p => $(`pane-${p}`).classList.toggle('hidden', p !== ui.activeTab));
-    if (ui.latestData) renderActiveTab(ui.latestData);
+function activateWebTab(tabName, scrollToPanel = false) {
+  ui.activeTab = tabName;
+  document.querySelectorAll('.tab-btn').forEach(x => x.classList.toggle('active', x.dataset.tab === ui.activeTab));
+  ['factors', 'journal', 'chain', 'macro', 'paper', 'risk', 'backtest'].forEach(p => {
+    const el = $(`pane-${p}`);
+    if (el) el.classList.toggle('hidden', p !== ui.activeTab);
   });
+  if (ui.latestData) renderActiveTab(ui.latestData);
+  if (tabName === 'journal') renderJournalPaneWeb(true);
+  if (scrollToPanel) {
+    const sec = document.querySelector('section[data-panel="tabs"]');
+    if (sec) sec.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+}
+document.querySelectorAll('.tab-btn').forEach((b) => {
+  b.addEventListener('click', () => activateWebTab(b.dataset.tab, false));
 });
+if ($('btnOpenJournal')) $('btnOpenJournal').addEventListener('click', () => activateWebTab('journal', true));
+if ($('btnTapeOpenJournal')) $('btnTapeOpenJournal').addEventListener('click', () => activateWebTab('journal', true));
+
+if ($('selJournalDate')) $('selJournalDate').addEventListener('change', (e) => { signalJournalWeb.filterDate = e.target.value; renderJournalPaneWeb(true); });
+if ($('selJournalFeed')) $('selJournalFeed').addEventListener('change', (e) => { signalJournalWeb.filterFeed = e.target.value; renderJournalPaneWeb(true); });
+if ($('selJournalType')) $('selJournalType').addEventListener('change', (e) => { signalJournalWeb.filterType = e.target.value; renderJournalPaneWeb(true); });
+if ($('selJournalOutcome')) $('selJournalOutcome').addEventListener('change', (e) => { signalJournalWeb.filterOutcome = e.target.value; renderJournalPaneWeb(true); });
+
+function downloadBlobWeb(content, mime, filename) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([content], { type: mime }));
+  a.download = filename;
+  a.click();
+}
+if ($('btnJournalCsv')) {
+  $('btnJournalCsv').addEventListener('click', () => {
+    const rows = getFilteredJournalWeb();
+    const header = SIGNAL_JOURNAL_CSV_COLS_WEB.map(c => c.toUpperCase());
+    const csvRows = [header].concat(rows.map(r => SIGNAL_JOURNAL_CSV_COLS_WEB.map(c => r[c] ?? '')));
+    const csv = csvRows.map(r => r.map(x => `"${String(x).replace(/"/g, '""')}"`).join(',')).join('\n');
+    const dTag = signalJournalWeb.filterDate && signalJournalWeb.filterDate !== 'ALL' ? signalJournalWeb.filterDate : 'all';
+    downloadBlobWeb(csv, 'text/csv;charset=utf-8', `nifty50_signal_journal_${dTag}.csv`);
+    showToast(`Exported ${rows.length} saved signals to CSV`, 'ok');
+  });
+}
+if ($('btnJournalJson')) {
+  $('btnJournalJson').addEventListener('click', () => {
+    const json = JSON.stringify({
+      version: '4.4',
+      count: signalJournalWeb.records.length,
+      analytics: computeJournalAnalyticsWeb(signalJournalWeb.records),
+      signals: signalJournalWeb.records,
+    }, null, 2);
+    downloadBlobWeb(json, 'application/json', `nifty50_signal_journal_backup.json`);
+    showToast(`Backed up ${signalJournalWeb.records.length} signals to JSON`, 'ok');
+  });
+}
+if ($('btnJournalImport') && $('inJournalFile')) {
+  $('btnJournalImport').addEventListener('click', () => $('inJournalFile').click());
+  $('inJournalFile').addEventListener('change', (e) => {
+    const file = e.target.files && e.target.files[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = async () => {
+      try {
+        const parsed = JSON.parse(String(reader.result || '{}'));
+        const arr = Array.isArray(parsed) ? parsed : (parsed.signals || []);
+        const merged = mergeJournalSignalsWeb(arr);
+        try {
+          await fetch('/api/signals', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: 'upsert', signals: arr }),
+          });
+        } catch (_) {}
+        renderJournalCountsWeb();
+        renderJournalPaneWeb(true);
+        showToast(`Imported / merged ${merged} signals into Signal Journal`, 'ok');
+      } catch (err) {
+        showToast(`Invalid Signal Journal JSON: ${err.message || err}`, 'err');
+      }
+      e.target.value = '';
+    };
+    reader.readAsText(file);
+  });
+}
+if ($('btnJournalClearSim')) {
+  $('btnJournalClearSim').addEventListener('click', async (e) => {
+    const clearAll = Boolean(e.shiftKey);
+    signalJournalWeb.records = clearAll ? [] : signalJournalWeb.records.filter(r => r.feed === 'LIVE_BROKER');
+    signalJournalWeb.byId = new Map(signalJournalWeb.records.map(r => [String(r.id), r]));
+    saveJournalWeb();
+    try {
+      await fetch('/api/signals', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'clear', scope: clearAll ? 'all' : 'sim' }),
+      });
+    } catch (_) {}
+    renderJournalCountsWeb();
+    renderJournalPaneWeb(true);
+    showToast(clearAll ? 'Cleared all saved journal signals.' : 'Cleared simulated signals (Real Broker signals preserved).', 'ok');
+  });
+}
+if ($('journalTableBody')) {
+  const pushNoteServer = (rec) => {
+    fetch('/api/signals', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'note', id: rec.id, tag: rec.tag || '', note: rec.note || '' }),
+    }).catch(() => {});
+  };
+  $('journalTableBody').addEventListener('change', (e) => {
+    const tagSel = e.target.closest('[data-jtag-id]');
+    if (tagSel) {
+      const rec = signalJournalWeb.byId.get(tagSel.dataset.jtagId);
+      if (rec) { rec.tag = tagSel.value; saveJournalWeb(); pushNoteServer(rec); showToast('Saved setup review tag', 'ok'); }
+      return;
+    }
+    const noteIn = e.target.closest('[data-jnote-id]');
+    if (noteIn) {
+      const rec = signalJournalWeb.byId.get(noteIn.dataset.jnoteId);
+      if (rec) { rec.note = noteIn.value.slice(0, 300); saveJournalWeb(); pushNoteServer(rec); showToast('Saved daily review note', 'ok'); }
+    }
+  });
+  $('journalTableBody').addEventListener('input', (e) => {
+    const noteIn = e.target.closest('[data-jnote-id]');
+    if (noteIn) {
+      const rec = signalJournalWeb.byId.get(noteIn.dataset.jnoteId);
+      if (rec) { rec.note = noteIn.value.slice(0, 300); saveJournalWeb(); }
+    }
+  });
+}
 
 $('btnRunBacktest').addEventListener('click', () => {
   ui.btSeed += 17;
