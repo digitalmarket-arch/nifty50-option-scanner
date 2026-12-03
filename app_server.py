@@ -966,24 +966,52 @@ class LiveScannerEngine:
 
             pos.current_ltp = round(ltp, 2)
 
-            # v3/v4 Auto Risk Management: Lock 50% at Target 1 & trail SL to Breakeven (+₹2)
-            if not pos.t1_hit and pos.target_1 > 0 and pos.current_ltp >= pos.target_1:
+            # v4.4 Auto Risk Management: Lock 50% at Target 1, pre-T1 +0.8R breakeven lock & Gamma ratchet
+            ev_now = self.latest_eval or {}
+            ev_sig = str(ev_now.get("signal", "NEUTRAL"))
+            oc_rev = bool(ev_now.get("oc_flow_reversal", False))
+            oc_rec = float(ev_now.get("oc_flow_recent", 0.0) or 0.0)
+            if pos.strategy_kind == "DEBIT_SPREAD":
+                if pos.target_1 > 0 and pos.current_ltp >= pos.target_1:
+                    pos.t1_hit = True
+                    t_m = 0.42 if pos.current_ltp >= pos.entry_ltp + pos.initial_risk_pts * 2.0 else 0.55
+                    pos.stop_loss = round(max(pos.stop_loss, pos.entry_ltp + 2.5, pos.current_ltp - pos.initial_risk_pts * t_m), 2)
+                elif pos.current_ltp >= pos.entry_ltp + pos.initial_risk_pts * 0.75:
+                    pos.stop_loss = round(max(pos.stop_loss, pos.entry_ltp + 2.0), 2)
+            elif not pos.t1_hit and pos.target_1 > 0 and pos.current_ltp >= pos.target_1:
                 pos.t1_hit = True
                 pos.realized_partial_pnl = round((pos.current_ltp - pos.entry_ltp) * (pos.qty * 0.5), 2)
                 pos.stop_loss = round(max(pos.stop_loss, pos.entry_ltp + 2.0), 2)
+            elif not pos.t1_hit and pos.current_ltp >= pos.entry_ltp + pos.initial_risk_pts * 0.85:
+                pos.stop_loss = round(max(pos.stop_loss, pos.entry_ltp + 2.0), 2)
             elif pos.t1_hit:
-                trail_lvl = round(pos.current_ltp - pos.initial_risk_pts * 0.6, 2)
+                t_mult = 0.45 if pos.current_ltp >= pos.entry_ltp + pos.initial_risk_pts * 2.2 else 0.60
+                trail_lvl = round(pos.current_ltp - pos.initial_risk_pts * t_mult, 2)
                 pos.stop_loss = round(max(pos.stop_loss, trail_lvl), 2)
 
-            rem_qty = (pos.qty * 0.5) if pos.t1_hit else pos.qty
+            rem_qty = (pos.qty * 0.5) if (pos.t1_hit and pos.strategy_kind != "DEBIT_SPREAD") else pos.qty
             pos.pnl = round(pos.realized_partial_pnl + (pos.current_ltp - pos.entry_ltp) * rem_qty, 2)
 
+            flipped_sig = (pos.option_type == "CE" and ev_sig in ("SELL", "STRONG SELL")) or (
+                pos.option_type == "PE" and ev_sig in ("BUY", "STRONG BUY")
+            )
+            oc_against = (
+                not pos.t1_hit
+                and pos.bars_held >= 4
+                and pos.current_ltp <= pos.entry_ltp + pos.initial_risk_pts * 0.35
+                and oc_rev
+                and ((pos.option_type == "CE" and oc_rec <= -0.40) or (pos.option_type == "PE" and oc_rec >= 0.40))
+            )
             if pos.stop_loss > 0 and pos.current_ltp <= pos.stop_loss:
-                pos.status = "HIT_TRAIL_BE" if pos.t1_hit else "HIT_SL"
+                pos.status = "HIT_TRAIL_BE" if (pos.t1_hit or pos.stop_loss >= pos.entry_ltp) else "HIT_SL"
                 pos.exit_ltp = pos.current_ltp
                 pos.closed_at = now_t
             elif pos.target_2 > 0 and pos.current_ltp >= pos.target_2:
                 pos.status = "HIT_T2"
+                pos.exit_ltp = pos.current_ltp
+                pos.closed_at = now_t
+            elif pos.bars_held >= 2 and (flipped_sig or oc_against):
+                pos.status = "OC_FLOW_EXIT" if oc_against else "SIGNAL_FLIP_EXIT"
                 pos.exit_ltp = pos.current_ltp
                 pos.closed_at = now_t
             elif not pos.t1_hit and pos.bars_held >= 7 and pos.current_ltp <= pos.entry_ltp + 1.0:

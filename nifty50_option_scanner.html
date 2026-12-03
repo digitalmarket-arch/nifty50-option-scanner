@@ -68,6 +68,16 @@
     .tf-sync-btn:hover { border-color: var(--primary); color: var(--foreground); }
     .stream-date-pill { display: inline-flex; align-items: center; gap: 4px; padding: 1px 7px; border-radius: 6px; border: 1px solid var(--border); background: var(--background); font-size: 0.6875rem; font-weight: 600; }
     .live-feed-alert { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 10px; border-radius: 8px; border: 1px solid var(--warning); background: color-mix(in srgb, var(--warning) 13%, var(--background)); font-size: 0.75rem; }
+    .atm-alert-btn.armed { border-color: var(--success) !important; color: var(--success) !important; background: color-mix(in srgb, var(--success) 13%, var(--secondary)) !important; }
+    .atm-alert-btn.needs-perm { border-color: var(--warning) !important; color: var(--warning) !important; background: color-mix(in srgb, var(--warning) 14%, var(--secondary)) !important; }
+    .atm-alert-stack { position: fixed; top: 14px; right: 14px; z-index: 1250; display: flex; flex-direction: column; gap: 8px; max-width: 370px; width: calc(100vw - 28px); pointer-events: none; }
+    .atm-alert-card { pointer-events: auto; border-radius: 10px; border: 1px solid var(--border); background: var(--card); color: var(--foreground); padding: 9px 11px; box-shadow: 0 14px 34px rgba(0,0,0,0.48); cursor: pointer; transition: transform 140ms ease, opacity 140ms ease; }
+    .atm-alert-card:hover { transform: translateY(-1px); }
+    .atm-alert-card.ce { border-left: 4px solid var(--success); }
+    .atm-alert-card.pe { border-left: 4px solid var(--error); }
+    .atm-alert-card.exit { border-left: 4px solid var(--warning); }
+    @keyframes atmCardFlash { 0%, 100% { box-shadow: none; } 35% { box-shadow: 0 0 0 3px var(--primary), 0 0 22px color-mix(in srgb, var(--primary) 45%, transparent); } }
+    .atm-alert-flash { animation: atmCardFlash 1.2s ease-in-out 2; }
   </style>
 </head>
 <body class="bg-[var(--background)] text-[var(--foreground)] antialiased m-0 p-2 sm:p-3 text-sm">
@@ -95,6 +105,7 @@
         </div>
         <div class="flex flex-wrap items-center gap-1.5">
           <button id="btnBrokerCfg" class="px-2.5 py-1 rounded-lg text-xs font-semibold bg-[var(--secondary)] text-[var(--secondary-foreground)] border border-[var(--border)] cursor-pointer hover:border-[var(--primary)]" title="Configure Upstox, Fyers, Zerodha, DhanHQ, or NSE Live Feed">Broker: SIM (API)</button>
+          <button id="btnAtmAlerts" type="button" class="atm-alert-btn px-2.5 py-1 rounded-lg text-xs font-semibold bg-[var(--secondary)] text-[var(--secondary-foreground)] border border-[var(--border)] cursor-pointer hover:border-[var(--primary)]" title="Configure Desktop Notifications for every ATM CE &amp; PE chart signal">🔔 ATM Alerts: ON</button>
           <button id="btnPlayPause" class="px-2.5 py-1 rounded-lg text-xs font-semibold bg-[var(--primary)] text-[var(--primary-foreground)] cursor-pointer border-0">Pause Live</button>
           <button id="btnStepBar" class="px-2.5 py-1 rounded-lg text-xs font-semibold bg-[var(--secondary)] text-[var(--secondary-foreground)] border border-[var(--border)] cursor-pointer">+1 Bar</button>
           <select id="selSpeed" class="px-2 py-1 rounded-lg text-xs bg-[var(--background)] text-[var(--foreground)] border border-[var(--border)]" title="Live tick cadence (Clock 1s = real-time IST wall-clock bars)">
@@ -281,6 +292,7 @@
                 <span id="atmTwinBarsLbl" class="px-1 text-[var(--muted-foreground)]">42 bars</span>
                 <button type="button" id="btnTwinZoomIn" class="px-1.5 rounded-md bg-[var(--secondary)] border border-[var(--border)] cursor-pointer" title="Show fewer bars (scroll up on chart)">+</button>
               </span>
+              <button type="button" id="btnTwinAlerts" class="atm-alert-btn px-2 py-0.5 rounded-md bg-[var(--secondary)] border border-[var(--border)] cursor-pointer font-semibold" title="Desktop Notifications for ATM Call &amp; Put chart signals">🔔 Alerts</button>
               <button type="button" id="btnTwinFull" data-cz-max="twins" class="px-2 py-0.5 rounded-md bg-[var(--secondary)] border border-[var(--border)] cursor-pointer font-semibold" title="Full screen ATM CE vs PE (Alt+F · Esc to exit)">⛶ Full Screen</button>
             </div>
           </div>
@@ -724,6 +736,60 @@
     </div>
   </div>
 
+  <!-- ATM CE & PE DESKTOP NOTIFICATIONS MODAL -->
+  <div id="atmAlertModal" class="hidden fixed inset-0 z-[1150] bg-black/70 flex items-center justify-center p-3" role="dialog" aria-modal="true" aria-labelledby="atmAlertModalTitle">
+    <div class="w-full max-w-md rounded-xl border border-[var(--border)] bg-[var(--card)] p-4 space-y-3 shadow-2xl max-h-[90vh] overflow-y-auto scroll-thin">
+      <div class="flex items-start justify-between gap-2">
+        <div>
+          <h2 id="atmAlertModalTitle" class="text-sm font-bold m-0">🔔 ATM CE &amp; PE Chart Signal Notifications</h2>
+          <p class="text-xs text-[var(--muted-foreground)] mt-0.5 mb-0">Instant OS desktop notifications + audio chime whenever ATM Call or ATM Put charts print BUY, STRONG BUY, or EXIT signals.</p>
+        </div>
+        <button id="btnCloseAtmAlerts" type="button" class="px-2 py-0.5 rounded-md text-xs bg-[var(--secondary)] border border-[var(--border)] cursor-pointer">✕</button>
+      </div>
+
+      <div class="p-2.5 rounded-lg border border-[var(--border)] bg-[var(--background)] space-y-2 text-xs">
+        <label class="flex items-center justify-between gap-2 cursor-pointer font-semibold">
+          <span>Enable ATM CE &amp; PE Desktop Alerts</span>
+          <input type="checkbox" id="chkAtmAlertsOn" checked />
+        </label>
+        <div class="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-[var(--border)]">
+          <span class="text-[var(--muted-foreground)]">Browser Permission: <strong id="atmPermStatus" class="mono text-[var(--foreground)]">--</strong></span>
+          <button id="btnGrantAtmPerm" type="button" class="px-2.5 py-1 rounded-md text-xs font-semibold bg-[var(--primary)] text-[var(--primary-foreground)] border-0 cursor-pointer">Allow OS Popups</button>
+        </div>
+      </div>
+
+      <div class="space-y-2 text-xs">
+        <label class="block space-y-1">
+          <span class="text-[var(--muted-foreground)] font-medium">Alert Trigger Scope</span>
+          <select id="selAtmAlertScope" class="w-full px-2.5 py-1.5 rounded-lg text-xs bg-[var(--background)] text-[var(--foreground)] border border-[var(--border)]">
+            <option value="all" selected>Every ATM CE &amp; PE Signal (BUY + Active EXIT)</option>
+            <option value="pair_markers">Every Chart Marker (Always Pair BUY + Opposite EXIT)</option>
+            <option value="entry">Entries Only (BUY CE / STRONG BUY CE &amp; PE)</option>
+            <option value="strong">STRONG Signals Only (STRONG BUY CE &amp; PE)</option>
+          </select>
+        </label>
+        <label class="flex items-center justify-between gap-2 cursor-pointer pt-1">
+          <span class="text-[var(--muted-foreground)]">Play Web Audio Chime on Signal</span>
+          <input type="checkbox" id="chkAtmAlertSound" checked />
+        </label>
+      </div>
+
+      <div class="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-[var(--border)]">
+        <button id="btnTestAtmAlert" type="button" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-[var(--success)] text-white border-0 cursor-pointer">▶ Send Test ATM CE/PE Alert</button>
+        <button id="btnDoneAtmAlerts" type="button" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-[var(--secondary)] text-[var(--secondary-foreground)] border border-[var(--border)] cursor-pointer">Done</button>
+      </div>
+
+      <div class="space-y-1.5 pt-1 border-t border-[var(--border)]">
+        <div class="flex items-center justify-between text-[11px] text-[var(--muted-foreground)] font-semibold uppercase tracking-wider">
+          <span>Recent ATM CE / PE Alerts</span>
+          <button id="btnClearAtmAlertHist" type="button" class="text-[11px] bg-transparent border-0 text-[var(--muted-foreground)] hover:text-[var(--foreground)] cursor-pointer">Clear</button>
+        </div>
+        <div id="atmAlertHistory" class="space-y-1 max-h-[160px] overflow-y-auto scroll-thin mono text-[11px]"></div>
+      </div>
+    </div>
+  </div>
+
+  <div id="atmAlertStack" class="atm-alert-stack mono" aria-live="assertive"></div>
   <div id="toastBanner" class="toast-banner mono hidden" role="status" aria-live="polite"></div>
 
 <script>
@@ -1441,14 +1507,22 @@
       ? !((techSc > 15 && oiSc < -10) || (techSc < -15 && oiSc > 10))
       : !((techSc > 25 && oiSc < -25) || (techSc < -25 && oiSc > 25));
     const htfBullOk = htfBias !== 'BEARISH', htfBearOk = htfBias !== 'BULLISH';
+    const wallHeadwindBull = useV4 && (maxCeR.strike - spot >= 0 && maxCeR.strike - spot <= 35) && maxCeR.ce_chg_oi >= Math.max(100000, Math.trunc(maxCeR.ce_oi * 0.04));
+    const wallHeadwindBear = useV4 && (spot - maxPeR.strike >= 0 && spot - maxPeR.strike <= 35) && maxPeR.pe_chg_oi >= Math.max(100000, Math.trunc(maxPeR.pe_oi * 0.04));
     const ocConfOk = useV4 ? ocConfidence >= 45 : true;
-    const ocBullOk = oiSc >= 12 && ocPillarSc >= 14 && ceAboveVwap && ocConfOk && !(useV4 && ocRecentAvail && ocRecent <= -OC_REVERSAL_TH);
-    const ocBearOk = oiSc <= -12 && ocPillarSc <= -14 && peAboveVwap && ocConfOk && !(useV4 && ocRecentAvail && ocRecent >= OC_REVERSAL_TH);
+    const ocBullOk = oiSc >= 12 && ocPillarSc >= 14 && ceAboveVwap && ocConfOk && !wallHeadwindBull && !(useV4 && ocRecentAvail && ocRecent <= -OC_REVERSAL_TH);
+    const ocBearOk = oiSc <= -12 && ocPillarSc <= -14 && peAboveVwap && ocConfOk && !wallHeadwindBear && !(useV4 && ocRecentAvail && ocRecent >= OC_REVERSAL_TH);
+    const volEdgeOk = (convStats.convexity_ratio >= 1.20) && !(vrp > 10.5 && adx < 19.5 && stradPct < 0);
     const minStrongF = useV4 ? 18 : ver === 'v3' ? 16 : 13;
     const exhPen = (useV4 && chasingExh) ? 6 : 0;
-    const strongTh = 45 + (useV3Plus ? sess.penalty : 0) + exhPen;
-    const modTh = 21 + (useV3Plus ? sess.penalty * 0.7 : 0) + exhPen * 0.6;
+    const velAdj = (useV4 && ocRecentAvail && ocDir !== 0)
+      ? ((ocRecent * ocDir >= 0.30 && ocConfidence >= 70) ? -2.5 : (ocRecent * ocDir <= -0.15 ? 3.5 : 0))
+      : 0;
+    const strongTh = 45 + (useV3Plus ? sess.penalty : 0) + exhPen + velAdj;
+    const modTh = 21 + (useV3Plus ? sess.penalty * 0.7 : 0) + exhPen * 0.6 + velAdj * 0.8;
     const exhBlock = useV4 && chasingExh && rangeExhPct >= 115;
+    const modBullV4Ok = !useV4 || ((techSc >= 5 || (techSc >= -2 && oiSc >= 45 && ocConfidence >= 75)) && bullPil >= 2 && nearConv >= 0.40 && volEdgeOk && (htfBullOk || (oiSc >= 38 && ocConfidence >= 75)));
+    const modBearV4Ok = !useV4 || ((techSc <= -5 || (techSc <= 2 && oiSc <= -45 && ocConfidence >= 75)) && bearPil >= 2 && nearConv >= 0.40 && volEdgeOk && (htfBearOk || (oiSc <= -38 && ocConfidence >= 75)));
 
     const gates = {
       'Option Chain Priority Confirmation (OI + CE/PE)': composite >= 0 ? ocBullOk : ocBearOk,
@@ -1456,7 +1530,7 @@
       'Trend Strength (ADX >= 18 or Squeeze)': trendOk,
       'HTF (15m) Trend Alignment': composite >= 0 ? htfBullOk : htfBearOk,
       [`NSE Session (${sess.regime.replace(/_/g, ' ')})`]: !sess.cutoff,
-      'Straddle Expansion (No Dead Chop)': stradOk,
+      'Straddle Expansion (No Dead Chop)': stradOk && (useV4 ? volEdgeOk : true),
       'Option VWAP & No IV-Crush Trap': (!ivCrushTrap) && (composite >= 0 ? ceAboveVwap : peAboveVwap),
       [`3+ Pillars & ${minStrongF}+ Factors Confluence`]: composite >= 0 ? (bullPil >= 3 && bullCnt >= minStrongF) : (bearPil >= 3 && bearCnt >= minStrongF),
       'Range Not Exhausted (< 96% Exp. Move)': !chasingExh,
@@ -1464,13 +1538,13 @@
 
     let signal = 'NEUTRAL';
     if (useV3Plus && sess.cutoff) signal = 'NEUTRAL';
-    else if (composite >= strongTh && techSc >= 18 && oiSc >= (useV4 ? 22 : 15) && (ocBullOk || !useV4) && (nearConv >= 0.60 || !useV4) && bullPil >= 3 && trendOk && bullCnt >= minStrongF && (htfBullOk || !useV3Plus) && (!ivCrushTrap || !useV3Plus) && !exhBlock) signal = 'STRONG BUY';
-    else if (composite >= modTh && noConf && stradOk && (trendOk || !useV4) && (ocBullOk || !useV4) && (!ivCrushTrap || !useV3Plus) && !exhBlock) signal = 'BUY';
-    else if (composite <= -strongTh && techSc <= -18 && oiSc <= (useV4 ? -22 : -15) && (ocBearOk || !useV4) && (nearConv >= 0.60 || !useV4) && bearPil >= 3 && trendOk && bearCnt >= minStrongF && (htfBearOk || !useV3Plus) && (!ivCrushTrap || !useV3Plus) && !exhBlock) signal = 'STRONG SELL';
-    else if (composite <= -modTh && noConf && stradOk && (trendOk || !useV4) && (ocBearOk || !useV4) && (!ivCrushTrap || !useV3Plus) && !exhBlock) signal = 'SELL';
+    else if (composite >= strongTh && techSc >= 18 && oiSc >= (useV4 ? 22 : 15) && (ocBullOk || !useV4) && (nearConv >= 0.60 || !useV4) && (volEdgeOk || !useV4) && bullPil >= 3 && trendOk && bullCnt >= minStrongF && (htfBullOk || !useV3Plus) && (!ivCrushTrap || !useV3Plus) && !exhBlock) signal = 'STRONG BUY';
+    else if (composite >= modTh && noConf && stradOk && (trendOk || !useV4) && (ocBullOk || !useV4) && modBullV4Ok && (!ivCrushTrap || !useV3Plus) && !exhBlock) signal = 'BUY';
+    else if (composite <= -strongTh && techSc <= -18 && oiSc <= (useV4 ? -22 : -15) && (ocBearOk || !useV4) && (nearConv >= 0.60 || !useV4) && (volEdgeOk || !useV4) && bearPil >= 3 && trendOk && bearCnt >= minStrongF && (htfBearOk || !useV3Plus) && (!ivCrushTrap || !useV3Plus) && !exhBlock) signal = 'STRONG SELL';
+    else if (composite <= -modTh && noConf && stradOk && (trendOk || !useV4) && (ocBearOk || !useV4) && modBearV4Ok && (!ivCrushTrap || !useV3Plus) && !exhBlock) signal = 'SELL';
 
     // 4-Regime Strategy Playbook
-    const bullHighIv = (snap.iv_percentile >= 65 || vix >= 18.5) || (useV4 && vix >= 17.2 && vrp >= 8.0 && stradPct <= 1.0);
+    const bullHighIv = (snap.iv_percentile >= 68 || vix >= 18.5) || (useV4 && vix >= 17.8 && vrp >= 9.0 && stradPct <= 0.5);
     const bearPanicIv = snap.iv_percentile >= 78 || vix >= 21.5;
     const zeroDte = snap.dte_days <= 1.0;
     const counterHtf = (signal === 'BUY' && htfBias === 'BEARISH') || (signal === 'SELL' && htfBias === 'BULLISH');
@@ -1479,7 +1553,10 @@
     let ticket;
 
     if (signal === 'STRONG BUY' || signal === 'BUY') {
-      const tk = (signal === 'STRONG BUY' || zeroDte) ? atmK - STEP : atmK;
+      const itmEffCe = scoreStrikeEff(itmCeR.ce_ltp, itmCeR.ce_delta, itmCeR.ce_gamma, itmCeR.ce_theta, itmCeR.ce_bid_qty, itmCeR.ce_ask_qty, atrNow, snap.dte_days, 'ITM').efficiency_score;
+      const atmEffCe = convBull ? convStats.efficiency_score : scoreStrikeEff(atmR.ce_ltp, atmR.ce_delta, atmR.ce_gamma, atmR.ce_theta, atmR.ce_bid_qty, atmR.ce_ask_qty, atrNow, snap.dte_days, 'ATM').efficiency_score;
+      const pickItmCe = zeroDte || (signal === 'STRONG BUY' ? (useV4 ? itmEffCe >= atmEffCe - 2 : true) : (useV4 && itmEffCe >= atmEffCe + 4));
+      const tk = pickItmCe ? atmK - STEP : atmK;
       const optR = rowNearest(tk);
       const ltp = optR.ce_ltp;
       const lVega = bsGreeks(spot, optR.strike, tYears, optR.ce_iv / 100, 'CE').vega;
@@ -1505,7 +1582,10 @@
       else if (counterHtf || chasingExh) { mode = 'COUNTER-HTF / LATE-RANGE SCALP (0.5x)'; }
       ticket = { action: kind === 'DEBIT_SPREAD' ? 'BUY CALL SPREAD' : 'BUY CALL (CE)', contract: legs[0].contract, strike: optR.strike, option_type: 'CE', ltp, stop_loss_premium: sl, target_1_premium: t1, target_2_premium: t2, capital_per_lot: cap, max_risk_per_lot: maxR, delta: netD, theta: netTh, iv: optR.ce_iv, vega: Number(netV.toFixed(2)), note, strategy_mode: mode, strategy_kind: kind, spread_hedge_contract: hedge, spread_net_debit: netDebit, breakevens: be, pop_est_pct: Number(pop.toFixed(1)), size_multiplier: (signal === 'STRONG BUY' && !counterHtf && !chasingExh) ? 1.0 : 0.5, legs };
     } else if (signal === 'STRONG SELL' || signal === 'SELL') {
-      const tk = (signal === 'STRONG SELL' || zeroDte) ? atmK + STEP : atmK;
+      const itmEffPe = scoreStrikeEff(itmPeR.pe_ltp, itmPeR.pe_delta, itmPeR.pe_gamma, itmPeR.pe_theta, itmPeR.pe_bid_qty, itmPeR.pe_ask_qty, atrNow, snap.dte_days, 'ITM').efficiency_score;
+      const atmEffPe = !convBull ? convStats.efficiency_score : scoreStrikeEff(atmR.pe_ltp, atmR.pe_delta, atmR.pe_gamma, atmR.pe_theta, atmR.pe_bid_qty, atmR.pe_ask_qty, atrNow, snap.dte_days, 'ATM').efficiency_score;
+      const pickItmPe = zeroDte || (signal === 'STRONG SELL' ? (useV4 ? itmEffPe >= atmEffPe - 2 : true) : (useV4 && itmEffPe >= atmEffPe + 4));
+      const tk = pickItmPe ? atmK + STEP : atmK;
       const optR = rowNearest(tk);
       const ltp = optR.pe_ltp;
       const lVega = bsGreeks(spot, optR.strike, tYears, optR.pe_iv / 100, 'PE').vega;
@@ -2044,17 +2124,33 @@
         pos.delta_u = g0[0]; pos.gamma_u = g0[1]; pos.theta_u = g0[2]; pos.vega_u = g0[3];
       }
       pos.current_ltp = Number(ltp.toFixed(2));
-      if (!pos.t1_hit && pos.current_ltp >= pos.target_1) {
+      const evNow = state.latestEval || {};
+      const evSig = evNow.signal || 'NEUTRAL';
+      if (pos.strategy_kind === 'DEBIT_SPREAD') {
+        if (pos.current_ltp >= pos.target_1) {
+          pos.t1_hit = true;
+          const tM = pos.current_ltp >= pos.entry_ltp + pos.initial_risk * 2.0 ? 0.42 : 0.55;
+          pos.stop_loss = Number(Math.max(pos.stop_loss, pos.entry_ltp + 2.5, pos.current_ltp - pos.initial_risk * tM).toFixed(2));
+        } else if (pos.current_ltp >= pos.entry_ltp + pos.initial_risk * 0.75) {
+          pos.stop_loss = Number(Math.max(pos.stop_loss, pos.entry_ltp + 2.0).toFixed(2));
+        }
+      } else if (!pos.t1_hit && pos.current_ltp >= pos.target_1) {
         pos.t1_hit = true;
         pos.realized_half = (pos.current_ltp - pos.entry_ltp) * (pos.qty * 0.5);
         pos.stop_loss = Number(Math.max(pos.stop_loss, pos.entry_ltp + 2.0).toFixed(2));
+      } else if (!pos.t1_hit && pos.current_ltp >= pos.entry_ltp + pos.initial_risk * 0.85) {
+        pos.stop_loss = Number(Math.max(pos.stop_loss, pos.entry_ltp + 2.0).toFixed(2));
       } else if (pos.t1_hit) {
-        pos.stop_loss = Number(Math.max(pos.stop_loss, pos.current_ltp - pos.initial_risk * 0.6).toFixed(2));
+        const tMult = pos.current_ltp >= pos.entry_ltp + pos.initial_risk * 2.2 ? 0.45 : 0.60;
+        pos.stop_loss = Number(Math.max(pos.stop_loss, pos.current_ltp - pos.initial_risk * tMult).toFixed(2));
       }
-      const rem = pos.t1_hit ? pos.qty * 0.5 : pos.qty;
+      const rem = (pos.t1_hit && pos.strategy_kind !== 'DEBIT_SPREAD') ? pos.qty * 0.5 : pos.qty;
       pos.pnl = Number((pos.realized_half + (pos.current_ltp - pos.entry_ltp) * rem).toFixed(2));
-      if (pos.current_ltp <= pos.stop_loss) { pos.status = pos.t1_hit ? 'HIT_TRAIL_BE' : 'HIT_SL'; pos.exit_ltp = pos.current_ltp; pos.closed_at = nowT; }
+      const flipSig = (pos.option_type === 'CE' && (evSig === 'SELL' || evSig === 'STRONG SELL')) || (pos.option_type === 'PE' && (evSig === 'BUY' || evSig === 'STRONG BUY'));
+      const ocAgainst = !pos.t1_hit && pos.bars_held >= 4 && pos.current_ltp <= pos.entry_ltp + pos.initial_risk * 0.35 && evNow.oc_flow_reversal && ((pos.option_type === 'CE' && evNow.oc_flow_recent <= -0.40) || (pos.option_type === 'PE' && evNow.oc_flow_recent >= 0.40));
+      if (pos.current_ltp <= pos.stop_loss) { pos.status = (pos.t1_hit || pos.stop_loss >= pos.entry_ltp) ? 'HIT_TRAIL_BE' : 'HIT_SL'; pos.exit_ltp = pos.current_ltp; pos.closed_at = nowT; }
       else if (pos.current_ltp >= pos.target_2) { pos.status = 'HIT_T2'; pos.exit_ltp = pos.current_ltp; pos.closed_at = nowT; }
+      else if (pos.bars_held >= 2 && (flipSig || ocAgainst)) { pos.status = ocAgainst ? 'OC_FLOW_EXIT' : 'SIGNAL_FLIP_EXIT'; pos.exit_ltp = pos.current_ltp; pos.closed_at = nowT; }
       else if (!pos.t1_hit && pos.bars_held >= 7 && pos.current_ltp <= pos.entry_ltp + 1) { pos.status = 'HIT_TIME_STOP'; pos.exit_ltp = pos.current_ltp; pos.closed_at = nowT; }
       else if (isEod) { pos.status = 'EOD_SQUARE_OFF'; pos.exit_ltp = pos.current_ltp; pos.closed_at = nowT; }
     }
@@ -2073,6 +2169,321 @@
     }
     const back = state.candles[barIdx - lookback];
     return back ? (state.chainHist.get(back.timestamp) || null) : null;
+  }
+
+  // =========================================================================
+  // ATM CE & PE CHART SIGNALS · DESKTOP NOTIFICATIONS + AUDIO CHIME + STACK
+  // =========================================================================
+  const ATM_ALERT_PREFS_KEY = 'nifty_atm_alerts_v1';
+  let atmAudioCtx = null;
+  const atmAlerts = {
+    enabled: true,
+    sound: true,
+    scope: 'all', // 'all' | 'pair_markers' | 'entry' | 'strong'
+    ready: false,
+    activeSide: null,
+    activeStrike: 0,
+    sentKeys: new Set(),
+    history: [],
+  };
+
+  function loadAtmAlertPrefs() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(ATM_ALERT_PREFS_KEY) || 'null');
+      if (raw && typeof raw === 'object') {
+        if (typeof raw.enabled === 'boolean') atmAlerts.enabled = raw.enabled;
+        if (typeof raw.sound === 'boolean') atmAlerts.sound = raw.sound;
+        if (['all', 'pair_markers', 'entry', 'strong'].includes(raw.scope)) atmAlerts.scope = raw.scope;
+      }
+    } catch (_) { /* ignore */ }
+  }
+  function saveAtmAlertPrefs() {
+    try {
+      localStorage.setItem(ATM_ALERT_PREFS_KEY, JSON.stringify({
+        enabled: atmAlerts.enabled,
+        sound: atmAlerts.sound,
+        scope: atmAlerts.scope,
+      }));
+    } catch (_) { /* ignore */ }
+  }
+  function atmNotificationPerm() {
+    if (typeof window === 'undefined' || !('Notification' in window)) return 'unsupported';
+    return window.Notification.permission || 'default';
+  }
+  function makeAtmAlertIcon(kind) {
+    const bg = kind === 'ce' ? '%2316c784' : kind === 'pe' ? '%23ea3943' : '%23f59e0b';
+    const glyph = kind === 'ce' ? 'CE%E2%96%B2' : kind === 'pe' ? 'PE%E2%96%BC' : 'EXIT';
+    return `data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96"><rect width="96" height="96" rx="20" fill="%230d1117"/><rect x="6" y="6" width="84" height="84" rx="16" fill="${bg}" fill-opacity="0.18" stroke="${bg}" stroke-width="4"/><text x="48" y="57" text-anchor="middle" font-family="monospace" font-weight="800" font-size="24" fill="${bg}">${glyph}</text></svg>`;
+  }
+  function playAtmAlertChime(kind) {
+    if (!atmAlerts.sound) return;
+    try {
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      if (!Ctx) return;
+      if (!atmAudioCtx) atmAudioCtx = new Ctx();
+      if (atmAudioCtx.state === 'suspended') atmAudioCtx.resume().catch(() => {});
+      const now = atmAudioCtx.currentTime;
+      const notes = kind === 'ce' ? [587.33, 880.0] : kind === 'pe' ? [523.25, 783.99] : [659.25, 440.0];
+      notes.forEach((freq, idx) => {
+        const osc = atmAudioCtx.createOscillator();
+        const gain = atmAudioCtx.createGain();
+        osc.type = kind === 'exit' ? 'triangle' : 'sine';
+        osc.frequency.setValueAtTime(freq, now + idx * 0.09);
+        gain.gain.setValueAtTime(0.0001, now + idx * 0.09);
+        gain.gain.exponentialRampToValueAtTime(0.08, now + idx * 0.09 + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + idx * 0.09 + 0.16);
+        osc.connect(gain);
+        gain.connect(atmAudioCtx.destination);
+        osc.start(now + idx * 0.09);
+        osc.stop(now + idx * 0.09 + 0.17);
+      });
+    } catch (_) { /* audio blocked or headless */ }
+  }
+  function focusAtmTwinLeg(side) {
+    const cardId = side === 'PE' ? 'atmPeCard' : 'atmCeCard';
+    const card = $(cardId) || $('atmTwinPanel');
+    if (card) {
+      card.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      card.classList.remove('atm-alert-flash');
+      void card.offsetWidth;
+      card.classList.add('atm-alert-flash');
+    }
+  }
+  function renderAtmAlertUi() {
+    const perm = atmNotificationPerm();
+    const armed = atmAlerts.enabled && perm === 'granted';
+    const needsPerm = atmAlerts.enabled && perm === 'default';
+    for (const id of ['btnAtmAlerts', 'btnTwinAlerts']) {
+      const btn = $(id);
+      if (!btn) continue;
+      btn.classList.toggle('armed', armed);
+      btn.classList.toggle('needs-perm', needsPerm);
+      if (id === 'btnAtmAlerts') {
+        btn.textContent = !atmAlerts.enabled
+          ? '🔕 ATM Alerts: OFF'
+          : perm === 'granted'
+            ? '🔔 ATM Alerts: ON'
+            : perm === 'default'
+              ? '🔔 Allow ATM Alerts'
+              : '🔔 ATM Alerts (In-App)';
+      } else {
+        btn.textContent = !atmAlerts.enabled ? '🔕 Alerts OFF' : perm === 'granted' ? '🔔 Alerts ON' : '🔔 Allow Alerts';
+      }
+    }
+    if ($('chkAtmAlertsOn')) $('chkAtmAlertsOn').checked = atmAlerts.enabled;
+    if ($('chkAtmAlertSound')) $('chkAtmAlertSound').checked = atmAlerts.sound;
+    if ($('selAtmAlertScope')) $('selAtmAlertScope').value = atmAlerts.scope;
+    const permEl = $('atmPermStatus');
+    if (permEl) {
+      permEl.textContent = perm === 'granted'
+        ? 'OS Desktop Granted ✓'
+        : perm === 'default'
+          ? 'Needs Permission (Click Allow)'
+          : perm === 'denied'
+            ? 'Blocked in Browser Settings (In-App Active)'
+            : 'Unsupported (In-App Active)';
+      permEl.style.color = perm === 'granted' ? 'var(--success)' : perm === 'default' ? 'var(--warning)' : 'var(--muted-foreground)';
+    }
+    if ($('btnGrantAtmPerm')) $('btnGrantAtmPerm').classList.toggle('hidden', perm !== 'default');
+    const histEl = $('atmAlertHistory');
+    if (histEl) {
+      histEl.innerHTML = atmAlerts.history.length
+        ? atmAlerts.history.map((h, i) => {
+            const clr = h.kind === 'ce' ? 'var(--success)' : h.kind === 'pe' ? 'var(--error)' : 'var(--warning)';
+            return `<div data-atm-hist-side="${h.side || 'CE'}" class="p-1.5 rounded border border-[var(--border)] bg-[var(--background)] cursor-pointer hover:border-[var(--primary)]">
+              <div class="flex items-center justify-between gap-1"><strong style="color:${clr}">${escHtml(h.title)}</strong><span class="text-[10px] text-[var(--muted-foreground)]">${escHtml(h.via)}</span></div>
+              <div class="text-[10px] text-[var(--muted-foreground)] truncate">${escHtml(h.body)}</div>
+            </div>`;
+          }).join('')
+        : `<div class="text-[var(--muted-foreground)] py-2 text-center">Waiting for next live ATM CE or ATM PE chart signal…</div>`;
+    }
+  }
+  function pushAtmAlertBanner(item, via) {
+    const stack = $('atmAlertStack');
+    if (!stack) return;
+    while (stack.children.length >= 3) stack.firstElementChild.remove();
+    const perm = atmNotificationPerm();
+    const card = document.createElement('div');
+    card.className = `atm-alert-card ${item.kind || 'ce'}`;
+    card.dataset.atmSide = item.side || 'CE';
+    const clr = item.kind === 'ce' ? 'var(--success)' : item.kind === 'pe' ? 'var(--error)' : 'var(--warning)';
+    card.innerHTML = `
+      <div class="flex items-start justify-between gap-2 text-xs">
+        <strong style="color:${clr}">${escHtml(item.title)}</strong>
+        <button type="button" data-dismiss-atm-card class="text-[11px] bg-transparent border-0 text-[var(--muted-foreground)] hover:text-[var(--foreground)] cursor-pointer leading-none">✕</button>
+      </div>
+      <div class="text-[11px] text-[var(--muted-foreground)] mt-0.5 leading-snug">${escHtml(item.body)}</div>
+      <div class="flex items-center justify-between gap-2 mt-1 text-[10px] text-[var(--muted-foreground)]">
+        <span>${via === 'OS Desktop' ? '✓ Sent to OS Desktop · Click to view ATM chart' : 'Click to focus ATM chart'}</span>
+        ${perm === 'default' ? '<button type="button" data-grant-os-inline class="px-1.5 py-0.5 rounded bg-[var(--primary)] text-[var(--primary-foreground)] border-0 font-bold cursor-pointer">Allow OS Popups</button>' : ''}
+      </div>`;
+    stack.appendChild(card);
+    setTimeout(() => { if (card.parentElement) card.remove(); }, 6500);
+  }
+  function dispatchAtmDesktopAlert(item, force = false) {
+    if (!atmAlerts.enabled && !force) return false;
+    let via = 'In-App Banner';
+    const perm = atmNotificationPerm();
+    const icon = makeAtmAlertIcon(item.kind);
+    if (perm === 'granted') {
+      try {
+        const n = new window.Notification(item.title, {
+          body: item.body,
+          tag: item.tag || `nifty-atm-${Date.now()}`,
+          icon,
+          badge: icon,
+          renotify: true,
+          silent: false,
+        });
+        n.onclick = () => {
+          try { window.focus(); } catch (_) {}
+          focusAtmTwinLeg(item.side || 'CE');
+          try { n.close(); } catch (_) {}
+        };
+        via = 'OS Desktop';
+      } catch (_) {
+        try {
+          if (navigator.serviceWorker && navigator.serviceWorker.getRegistration) {
+            navigator.serviceWorker.getRegistration().then(reg => {
+              if (reg && reg.showNotification) reg.showNotification(item.title, { body: item.body, tag: item.tag, icon });
+            });
+            via = 'OS Desktop';
+          }
+        } catch (__) { /* fallback to banner */ }
+      }
+    }
+    playAtmAlertChime(item.kind);
+    pushAtmAlertBanner(item, via);
+    atmAlerts.history.unshift({ ...item, via });
+    if (atmAlerts.history.length > 12) atmAlerts.history.pop();
+    renderAtmAlertUi();
+    return via === 'OS Desktop';
+  }
+  function processAtmChartSignals(barCandle, ev, mb, stampedSig) {
+    if (!barCandle || !ev || !mb || !mb.ce || !mb.pe) return;
+    const ceAtm = mb.ce.atm, peAtm = mb.pe.atm;
+    const barDate = barCandle.date || state.sessionDate || '';
+    const barTime = barCandle.timestamp || '';
+    if (!atmAlerts.ready) {
+      if (stampedSig === 'STRONG BUY' || stampedSig === 'BUY') { atmAlerts.activeSide = 'CE'; atmAlerts.activeStrike = ceAtm.strike; }
+      else if (stampedSig === 'STRONG SELL' || stampedSig === 'SELL') { atmAlerts.activeSide = 'PE'; atmAlerts.activeStrike = peAtm.strike; }
+      return;
+    }
+    const rememberKey = (k) => {
+      if (atmAlerts.sentKeys.has(k)) return false;
+      atmAlerts.sentKeys.add(k);
+      if (atmAlerts.sentKeys.size > 160) atmAlerts.sentKeys.delete(atmAlerts.sentKeys.values().next().value);
+      return true;
+    };
+
+    if (stampedSig === 'STRONG BUY' || stampedSig === 'BUY' || stampedSig === 'STRONG SELL' || stampedSig === 'SELL') {
+      const isBull = stampedSig.includes('BUY');
+      const isStrong = stampedSig.startsWith('STRONG');
+      const entrySide = isBull ? 'CE' : 'PE';
+      const oppSide = isBull ? 'PE' : 'CE';
+      const entryLeg = isBull ? ceAtm : peAtm;
+      const oppLeg = isBull ? peAtm : ceAtm;
+
+      // 1. Opposite ATM Chart EXIT signal (when prior leg was active or scope = pair_markers)
+      const fireOppExit = atmAlerts.scope === 'pair_markers' || (atmAlerts.scope === 'all' && atmAlerts.activeSide === oppSide);
+      if (fireOppExit) {
+        const exKey = `EXIT|${oppSide}|${barDate}|${barTime}`;
+        if (rememberKey(exKey)) {
+          dispatchAtmDesktopAlert({
+            kind: 'exit',
+            side: oppSide,
+            tag: `nifty-atm-${oppSide.toLowerCase()}-${barDate}-${barTime}`,
+            title: `🟠 EXIT · ATM ${oppLeg.strike} ${oppSide} @ ₹${oppLeg.ltp.toFixed(1)}`,
+            body: `Opposite ${isStrong ? 'STRONG BUY' : 'BUY'} ${entrySide} printed on ${barTime} IST | Exit / trail ATM ${oppLeg.strike} ${oppSide} · Spot ${fmt(barCandle.close, 1)}`,
+          });
+        }
+      }
+
+      // 2. Aligned ATM Chart BUY / STRONG BUY signal
+      if (!(atmAlerts.scope === 'strong' && !isStrong)) {
+        const buyKindLbl = isStrong ? 'STRONG BUY' : 'BUY';
+        const enKey = `${buyKindLbl}|${entrySide}|${barDate}|${barTime}`;
+        if (rememberKey(enKey)) {
+          dispatchAtmDesktopAlert({
+            kind: entrySide.toLowerCase(),
+            side: entrySide,
+            tag: `nifty-atm-${entrySide.toLowerCase()}-${barDate}-${barTime}`,
+            title: `${entrySide === 'CE' ? '🟢' : '🔴'} ${buyKindLbl} · ATM ${entryLeg.strike} ${entrySide} @ ₹${entryLeg.ltp.toFixed(1)}`,
+            body: `SL ₹${entryLeg.sl.toFixed(1)} · T1 ₹${entryLeg.t1.toFixed(1)} · T2 ₹${entryLeg.t2.toFixed(1)} | Δ ${entryLeg.delta.toFixed(2)} · IV ${entryLeg.iv.toFixed(1)}% | Spot ${fmt(barCandle.close, 1)} · Score ${ev.composite_score >= 0 ? '+' : ''}${ev.composite_score.toFixed(0)} · OC ${Math.round(ev.oc_confidence)}% (${barTime} IST)`,
+          });
+        }
+      }
+      atmAlerts.activeSide = entrySide;
+      atmAlerts.activeStrike = entryLeg.strike;
+      return;
+    }
+
+    // 3. Proactive ATM Exit on 15m Option-Chain Flow Reversal or 15:10 IST Closing Cutoff
+    if (atmAlerts.activeSide && (atmAlerts.scope === 'all' || atmAlerts.scope === 'pair_markers')) {
+      const actSide = atmAlerts.activeSide;
+      const flowAgainst = ev.oc_flow_reversal && ((actSide === 'CE' && ev.oc_flow_recent <= -0.40) || (actSide === 'PE' && ev.oc_flow_recent >= 0.40));
+      const cutoffExit = ev.session_regime === 'CLOSING_CUTOFF';
+      if (flowAgainst || cutoffExit) {
+        const actLeg = actSide === 'CE' ? ceAtm : peAtm;
+        const flKey = `FLOW_EXIT|${actSide}|${barDate}|${barTime}`;
+        if (rememberKey(flKey)) {
+          dispatchAtmDesktopAlert({
+            kind: 'exit',
+            side: actSide,
+            tag: `nifty-atm-${actSide.toLowerCase()}-exit-${barDate}-${barTime}`,
+            title: `🟠 EXIT · ATM ${actLeg.strike} ${actSide} @ ₹${actLeg.ltp.toFixed(1)} (${cutoffExit ? '15:10 Cutoff' : '15m OI Reversal'})`,
+            body: `${cutoffExit ? 'NSE 15:10 IST closing cutoff — square off intraday ATM leg' : `15m Near-ATM OI flipped against ${actSide} (${(ev.oc_flow_recent * 100).toFixed(0)} idx)`} · Spot ${fmt(barCandle.close, 1)} (${barTime} IST)`,
+          });
+        }
+        atmAlerts.activeSide = null;
+      }
+    }
+  }
+  async function requestAtmNotificationPermission(sendSample = false) {
+    if (!('Notification' in window)) {
+      showToast('Browser Notification API unavailable here — live in-app banner + audio alerts active.', 'warn');
+      renderAtmAlertUi();
+      if (sendSample) sendTestAtmAlert();
+      return 'unsupported';
+    }
+    let perm = window.Notification.permission;
+    if (perm === 'default') {
+      try {
+        perm = await window.Notification.requestPermission();
+      } catch (_) {
+        try { window.Notification.requestPermission((p) => { perm = p; renderAtmAlertUi(); }); } catch (__) {}
+      }
+    }
+    renderAtmAlertUi();
+    if (perm === 'granted') {
+      atmAlerts.enabled = true;
+      saveAtmAlertPrefs();
+      renderAtmAlertUi();
+      if (sendSample) sendTestAtmAlert();
+      else showToast('🔔 Desktop Notifications enabled for ATM CE & PE chart signals!', 'ok');
+    } else if (perm === 'denied') {
+      showToast('OS Notifications are blocked in site settings — click the lock icon in your address bar to allow, or use In-App + Audio alerts.', 'warn');
+      if (sendSample) sendTestAtmAlert();
+    }
+    return perm;
+  }
+  function sendTestAtmAlert() {
+    const lm = state.liveMoneyness;
+    const ev = state.latestEval || { composite_score: 52, oc_confidence: 86 };
+    const spot = state.candles.at(-1)?.close || 25920;
+    const ts = state.candles.at(-1)?.timestamp || istNowTimeStr().slice(0, 5);
+    const ce = lm?.ce?.atm || { strike: 25900, ltp: 196.4, sl: 170.0, t1: 236.0, t2: 262.4, delta: 0.52, iv: 15.1 };
+    const pe = lm?.pe?.atm || { strike: 25900, ltp: 181.2, sl: 156.5, t1: 218.2, t2: 242.9, delta: -0.48, iv: 15.8 };
+    const preferPe = ev.signal === 'STRONG SELL' || ev.signal === 'SELL';
+    const leg = preferPe ? pe : ce;
+    const side = preferPe ? 'PE' : 'CE';
+    dispatchAtmDesktopAlert({
+      kind: side.toLowerCase(),
+      side,
+      tag: `nifty-atm-test-${Date.now()}`,
+      title: `${side === 'CE' ? '🟢' : '🔴'} TEST · ATM ${leg.strike} ${side} @ ₹${Number(leg.ltp).toFixed(1)}`,
+      body: `SL ₹${Number(leg.sl).toFixed(1)} · T1 ₹${Number(leg.t1).toFixed(1)} · T2 ₹${Number(leg.t2).toFixed(1)} | ATM CE ₹${Number(ce.ltp).toFixed(1)} · PE ₹${Number(pe.ltp).toFixed(1)} | Spot ${fmt(spot, 1)} (${ts} IST)`,
+    }, true);
   }
 
   function evaluateAndStamp(barIdx, newBar) {
@@ -2106,11 +2517,12 @@
     const meta = {
       vwap: ev.vwap, supertrend: ev.supertrend, supertrend_dir: ev.supertrend_dir, score: ev.composite_score,
       rsi: ev.rsi, adx: ev.adx, net_oi_l: ev.net_near_oi_l,
-      signal: (prevM && prevM.signal) ? prevM.signal : stamped,
-      option_prices: (prevM && prevM.signal) ? prevM.option_prices : optPrices,
+      signal: stamped || (prevM && prevM.signal) || null,
+      option_prices: stamped ? optPrices : ((prevM && prevM.signal) ? prevM.option_prices : optPrices),
       ce_snapshot: { itm: mb.ce.itm, atm: mb.ce.atm, otm: mb.ce.otm }, pe_snapshot: { itm: mb.pe.itm, atm: mb.pe.atm, otm: mb.pe.otm },
     };
     if (barIdx < state.barMeta.length) state.barMeta[barIdx] = meta; else state.barMeta.push(meta);
+    processAtmChartSignals(c, ev, mb, stamped);
     markPositions(newBar);
   }
 
@@ -2218,6 +2630,8 @@
   }
 
   function seedSession() {
+    atmAlerts.ready = false;
+    atmAlerts.activeSide = null;
     let px = 25885;
     state.chainHist = new Map();
     state.base1m = [];
@@ -2313,6 +2727,7 @@
       evaluateAndStamp(i, false);
     }
     state.lastClockBucket = `${istNow.toISOString().slice(0, 10)}|${minsToHHMM(nowMins)}`;
+    atmAlerts.ready = true;
   }
 
   // 3-Way Walk-Forward Backtester (v2 vs v3 vs v4) in-browser
@@ -2380,12 +2795,20 @@
             pos.bars++;
             const lp = getP(item.snap.option_chain, pos.k, pos.t);
             const ltp = pos.kind === 'DEBIT_SPREAD' ? Math.max(0.5, lp - getP(item.snap.option_chain, pos.hk, pos.t)) : lp;
-            if (useV3P && !pos.t1h && ltp >= pos.t1) { pos.t1h = true; pos.rh = (ltp - pos.ent) * LOT_SIZE * 0.5 * pos.sm; pos.sl = Math.max(pos.sl, pos.ent + 2); }
-            else if (useV3P && pos.t1h) { pos.sl = Math.max(pos.sl, ltp - pos.rp * 0.6); }
+            if (pos.kind === 'DEBIT_SPREAD' && useV4) {
+              if (ltp >= pos.t1) { pos.t1h = true; const tm = ltp >= pos.ent + pos.rp * 2.0 ? 0.42 : 0.55; pos.sl = Math.max(pos.sl, pos.ent + 2.5, ltp - pos.rp * tm); }
+              else if (ltp >= pos.ent + pos.rp * 0.75) { pos.sl = Math.max(pos.sl, pos.ent + 2.0); }
+            } else if (useV3P && !pos.t1h && ltp >= pos.t1) { pos.t1h = true; pos.rh = (ltp - pos.ent) * LOT_SIZE * 0.5 * pos.sm; pos.sl = Math.max(pos.sl, pos.ent + 2); }
+            else if (useV4 && !pos.t1h && ltp >= pos.ent + pos.rp * 0.85) { pos.sl = Math.max(pos.sl, pos.ent + 2.0); }
+            else if (useV3P && pos.t1h) { const tm = (useV4 && ltp >= pos.ent + pos.rp * 2.2) ? 0.45 : 0.60; pos.sl = Math.max(pos.sl, ltp - pos.rp * tm); }
             const hitTs = useV4 && !pos.t1h && pos.bars >= 7 && ltp <= pos.ent + 1;
-            const flip = (pos.t === 'CE' && ev.signal === 'STRONG SELL') || (pos.t === 'PE' && ev.signal === 'STRONG BUY');
-            if (ltp <= pos.sl || ltp >= pos.t2 || hitTs || flip || i === day.length - 1 || (useV3P && i >= 71)) {
-              const rem = (pos.t1h ? LOT_SIZE * 0.5 : LOT_SIZE) * pos.sm;
+            const flip = useV4
+              ? ((pos.t === 'CE' && (ev.signal === 'SELL' || ev.signal === 'STRONG SELL')) || (pos.t === 'PE' && (ev.signal === 'BUY' || ev.signal === 'STRONG BUY')))
+              : ((pos.t === 'CE' && ev.signal === 'STRONG SELL') || (pos.t === 'PE' && ev.signal === 'STRONG BUY'));
+            const ocRevEx = useV4 && !pos.t1h && pos.bars >= 4 && ltp <= pos.ent + pos.rp * 0.35 && ev.oc_flow_reversal && ((pos.t === 'CE' && ev.oc_flow_recent <= -0.40) || (pos.t === 'PE' && ev.oc_flow_recent >= 0.40));
+            const midCrushEx = useV4 && !pos.t1h && pos.bars >= 4 && ev.session_regime === 'MIDDAY_THETA_TRAP' && ev.iv_crush_trap && ltp <= pos.ent + pos.rp * 0.35;
+            if (ltp <= pos.sl || ltp >= pos.t2 || hitTs || flip || ocRevEx || midCrushEx || i === day.length - 1 || (useV3P && i >= 71)) {
+              const rem = ((pos.t1h && pos.kind !== 'DEBIT_SPREAD') ? LOT_SIZE * 0.5 : LOT_SIZE) * pos.sm;
               const p = pos.rh + (ltp - pos.ent) * rem - (pos.kind === 'DEBIT_SPREAD' ? 145 : 110);
               pnls.push(p); eq += p; dayPnl += p; cLoss = p <= 0 ? cLoss + 1 : 0; pk = Math.max(pk, eq); dd = Math.max(dd, pk - eq); curve.push(Math.round(eq));
               pos = null; lastEx = i;
@@ -2397,11 +2820,12 @@
           if (ev.signal === 'NEUTRAL') { if (item.isTrap) traps++; continue; }
           const t = ev.trade_ticket;
           if (t.option_type !== 'CE' && t.option_type !== 'PE') continue;
+          if (useV4 && i >= 69) { traps++; continue; }
           if (useV3P && (ev.session_regime === 'MIDDAY_THETA_TRAP' || ev.session_regime === 'OPEN_VOLATILITY') && (ev.signal === 'BUY' || ev.signal === 'SELL')) { traps++; continue; }
           const sm = (useV4 && cLoss >= 2) ? 0.5 : 1.0;
           if (useV4 && t.strategy_kind === 'DEBIT_SPREAD' && t.legs.length === 2 && t.spread_net_debit) {
-            const se = t.spread_net_debit, sr = Math.max(14, Number((se * 0.28).toFixed(1)));
-            pos = { kind: 'DEBIT_SPREAD', k: t.legs[0].strike, hk: t.legs[1].strike, t: t.option_type, ent: se, sl: se - sr, t1: se + sr * 1.4, t2: se + sr * 2.3, rp: sr, t1h: false, rh: 0, sm, bars: 0 };
+            const se = t.spread_net_debit, sr = Math.max(11, Math.min(Number((se * 0.22).toFixed(1)), Number((Math.max(Math.abs(t.delta || 0.28), 0.24) * ev.atr * 1.65).toFixed(1))));
+            pos = { kind: 'DEBIT_SPREAD', k: t.legs[0].strike, hk: t.legs[1].strike, t: t.option_type, ent: se, sl: se - sr, t1: se + sr * 1.30, t2: se + sr * 3.0, rp: sr, t1h: false, rh: 0, sm, bars: 0 };
           } else {
             pos = { kind: 'NAKED_LONG', k: t.strike, t: t.option_type, ent: t.ltp, sl: t.stop_loss_premium, t1: t.target_1_premium, t2: t.target_2_premium, rp: Math.max(t.ltp - t.stop_loss_premium, 12), t1h: false, rh: 0, sm, bars: 0 };
           }
@@ -5784,6 +6208,10 @@
   // TradingView Keyboard Shortcuts
   window.addEventListener('keydown', (e) => {
     const k = e.key.toLowerCase();
+    if (k === 'escape' && $('atmAlertModal') && !$('atmAlertModal').classList.contains('hidden')) {
+      $('atmAlertModal').classList.add('hidden');
+      return;
+    }
     if (k === 'escape' && !$('brokerModal').classList.contains('hidden')) {
       closeBrokerModal();
       return;
@@ -5922,11 +6350,77 @@
     }
   }
 
+  function openAtmAlertModal() {
+    if (atmAlerts.enabled && atmNotificationPerm() === 'default') {
+      requestAtmNotificationPermission(false);
+    }
+    renderAtmAlertUi();
+    if ($('atmAlertModal')) $('atmAlertModal').classList.remove('hidden');
+  }
+  function closeAtmAlertModal() {
+    if ($('atmAlertModal')) $('atmAlertModal').classList.add('hidden');
+  }
+  if ($('btnAtmAlerts')) $('btnAtmAlerts').addEventListener('click', openAtmAlertModal);
+  if ($('btnTwinAlerts')) $('btnTwinAlerts').addEventListener('click', openAtmAlertModal);
+  if ($('btnCloseAtmAlerts')) $('btnCloseAtmAlerts').addEventListener('click', closeAtmAlertModal);
+  if ($('btnDoneAtmAlerts')) $('btnDoneAtmAlerts').addEventListener('click', closeAtmAlertModal);
+  if ($('atmAlertModal')) $('atmAlertModal').addEventListener('click', (e) => { if (e.target === $('atmAlertModal')) closeAtmAlertModal(); });
+  if ($('chkAtmAlertsOn')) $('chkAtmAlertsOn').addEventListener('change', (e) => {
+    atmAlerts.enabled = e.target.checked;
+    saveAtmAlertPrefs();
+    if (atmAlerts.enabled && atmNotificationPerm() === 'default') requestAtmNotificationPermission(false);
+    else renderAtmAlertUi();
+  });
+  if ($('btnGrantAtmPerm')) $('btnGrantAtmPerm').addEventListener('click', () => requestAtmNotificationPermission(true));
+  if ($('selAtmAlertScope')) $('selAtmAlertScope').addEventListener('change', (e) => {
+    atmAlerts.scope = e.target.value;
+    saveAtmAlertPrefs();
+    renderAtmAlertUi();
+  });
+  if ($('chkAtmAlertSound')) $('chkAtmAlertSound').addEventListener('change', (e) => {
+    atmAlerts.sound = e.target.checked;
+    saveAtmAlertPrefs();
+    if (atmAlerts.sound) playAtmAlertChime('ce');
+  });
+  if ($('btnTestAtmAlert')) $('btnTestAtmAlert').addEventListener('click', async () => {
+    if (atmNotificationPerm() === 'default') await requestAtmNotificationPermission(true);
+    else sendTestAtmAlert();
+  });
+  if ($('btnClearAtmAlertHist')) $('btnClearAtmAlertHist').addEventListener('click', () => {
+    atmAlerts.history = [];
+    renderAtmAlertUi();
+  });
+  if ($('atmAlertHistory')) $('atmAlertHistory').addEventListener('click', (e) => {
+    const row = e.target.closest('[data-atm-hist-side]');
+    if (!row) return;
+    closeAtmAlertModal();
+    focusAtmTwinLeg(row.dataset.atmHistSide);
+  });
+  if ($('atmAlertStack')) $('atmAlertStack').addEventListener('click', (e) => {
+    if (e.target.closest('[data-dismiss-atm-card]')) {
+      const c = e.target.closest('.atm-alert-card');
+      if (c) c.remove();
+      return;
+    }
+    if (e.target.closest('[data-grant-os-inline]')) {
+      e.stopPropagation();
+      requestAtmNotificationPermission(true);
+      return;
+    }
+    const card = e.target.closest('.atm-alert-card');
+    if (card) {
+      focusAtmTwinLeg(card.dataset.atmSide || 'CE');
+      card.remove();
+    }
+  });
+
   loadTfPrefs();
+  loadAtmAlertPrefs();
   initDynamicExpiries();
   loadSavedBrokerPrefs();
   seedSession();
   renderTfControls();
+  renderAtmAlertUi();
   updateBrokerBadges();
   tickCountdown();
   renderAll();

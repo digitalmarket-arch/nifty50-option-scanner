@@ -62,6 +62,7 @@
 
         <div class="controls-group">
           <button id="btnBrokerCfg" class="btn" title="Configure Zerodha, DhanHQ, Upstox, Fyers, or NSE Live Feed">Broker: SIM</button>
+          <button id="btnAtmAlerts" type="button" class="btn atm-alert-btn" title="Configure Desktop Notifications for every ATM CE &amp; PE chart signal">🔔 ATM Alerts: ON</button>
           <button id="btnPlayPause" class="btn btn-primary">Pause Live</button>
           <button id="btnStepBar" class="btn">+1 Bar</button>
           <select id="selSpeed" class="select" aria-label="Engine tick speed">
@@ -245,6 +246,7 @@
               <button type="button" id="btnTwinZoomOut" class="btn btn-sm" title="Show more bars (scroll down on chart)">−</button>
               <span id="atmTwinBarsLbl" class="muted">42 bars</span>
               <button type="button" id="btnTwinZoomIn" class="btn btn-sm" title="Show fewer bars (scroll up on chart)">+</button>
+              <button type="button" id="btnTwinAlerts" class="btn btn-sm atm-alert-btn" title="Desktop Notifications for ATM Call &amp; Put chart signals">🔔 Alerts</button>
               <button type="button" id="btnTwinFull" data-cz-max="twins" class="btn btn-sm" title="Full screen ATM CE vs PE (Alt+F · Esc to exit)">⛶ Full Screen</button>
             </div>
           </div>
@@ -587,6 +589,51 @@
     </div>
   </div>
 
+  <div id="atmAlertModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="atmAlertModalTitle">
+    <div class="panel modal-card">
+      <div class="modal-head">
+        <h2 id="atmAlertModalTitle">🔔 ATM CE &amp; PE Chart Signal Notifications</h2>
+        <button id="btnCloseAtmAlerts" type="button" class="btn btn-sm">✕</button>
+      </div>
+      <div class="muted" style="font-size:12px">Instant OS desktop notifications + audio chime whenever ATM Call or ATM Put charts print BUY, STRONG BUY, or EXIT signals.</div>
+      <div class="field-stack" style="padding:10px;border:1px solid var(--border);border-radius:8px;background:var(--bg)">
+        <label class="field-inline" style="justify-content:space-between;color:var(--fg);font-weight:700;cursor:pointer">
+          <span>Enable ATM CE &amp; PE Desktop Alerts</span>
+          <input type="checkbox" id="chkAtmAlertsOn" checked />
+        </label>
+        <div class="controls-group" style="justify-content:space-between;padding-top:6px;border-top:1px solid var(--border)">
+          <span class="muted">Browser Permission: <strong id="atmPermStatus" class="mono">--</strong></span>
+          <button id="btnGrantAtmPerm" type="button" class="btn btn-primary btn-sm">Allow OS Popups</button>
+        </div>
+      </div>
+      <div class="field-stack">
+        <label for="selAtmAlertScope">Alert Trigger Scope</label>
+        <select id="selAtmAlertScope" class="select">
+          <option value="all" selected>Every ATM CE &amp; PE Signal (BUY + Active EXIT)</option>
+          <option value="pair_markers">Every Chart Marker (Always Pair BUY + Opposite EXIT)</option>
+          <option value="entry">Entries Only (BUY CE / STRONG BUY CE &amp; PE)</option>
+          <option value="strong">STRONG Signals Only (STRONG BUY CE &amp; PE)</option>
+        </select>
+      </div>
+      <label class="field-inline" style="justify-content:space-between;color:var(--fg);cursor:pointer">
+        <span>Play Web Audio Chime on Signal</span>
+        <input type="checkbox" id="chkAtmAlertSound" checked />
+      </label>
+      <div class="controls-group" style="justify-content:space-between;padding-top:6px;border-top:1px solid var(--border)">
+        <button id="btnTestAtmAlert" type="button" class="btn btn-bull">▶ Send Test ATM CE/PE Alert</button>
+        <button id="btnDoneAtmAlerts" type="button" class="btn">Done</button>
+      </div>
+      <div class="field-stack" style="padding-top:6px;border-top:1px solid var(--border)">
+        <div class="controls-group" style="justify-content:space-between">
+          <span class="muted" style="font-size:11px;font-weight:700;text-transform:uppercase">Recent ATM CE / PE Alerts</span>
+          <button id="btnClearAtmAlertHist" type="button" class="btn btn-sm">Clear</button>
+        </div>
+        <div id="atmAlertHistory" class="mono" style="display:flex;flex-direction:column;gap:5px;max-height:160px;overflow-y:auto;font-size:11px"></div>
+      </div>
+    </div>
+  </div>
+
+  <div id="atmAlertStack" class="atm-alert-stack mono" aria-live="assertive"></div>
   <div id="toastBanner" class="toast-banner mono hidden" role="status" aria-live="polite"></div>
 
   <script type="module" src="__JS_PATH__"></script>
