@@ -8,7 +8,7 @@
   <link rel="stylesheet" href="__CSS_PATH__" />
 </head>
 <body>
-  <div class="app-shell">
+  <div id="appRoot" class="app-shell">
 
     <!-- TOP MARKET TELEMETRY & LIVE ENGINE CONTROLS -->
     <header class="panel topbar">
@@ -70,6 +70,8 @@
           </select>
           <button id="btnExportCsv" class="btn" title="Export 32 Factors and Paper Trades to CSV">CSV</button>
           <button id="btnTheme" class="btn" title="Toggle Dark / Light Theme">Light</button>
+          <button id="btnCustomize" type="button" class="btn" title="Customize text size, contrast, colours, layout &amp; panels (Alt+C)">⚙ Customize</button>
+          <button id="btnPageFull" type="button" class="btn" title="Browser full screen (Esc to exit)">⛶</button>
         </div>
       </div>
 
@@ -120,7 +122,7 @@
 
     <!-- MAIN WORKSPACE: LIVE CHART + RIGHT CONVICTION & PAPER EXECUTION RAIL -->
     <main class="workspace-grid">
-      <section id="chartPanel" class="panel chart-panel" aria-label="Live Nifty 50 and CE/PE Option Chart">
+      <section id="chartPanel" data-panel="chart" data-panel-label="Main chart panel" data-panel-max="#btnFullscreen" class="panel chart-panel" aria-label="Live Nifty 50 and CE/PE Option Chart">
         <div class="chart-mode-bar">
           <div class="controls-group">
             <button id="btnChartSpot" class="btn btn-sm btn-primary">NIFTY 50 Spot</button>
@@ -142,7 +144,7 @@
         </div>
 
         <!-- LIVE CE / PE ITM · ATM · OTM SIGNAL & PRICE MATRIX DIRECTLY ABOVE CHART -->
-        <div id="moneynessStrip" class="moneyness-strip mono" aria-label="CE and PE ITM ATM OTM Live Signal Prices"></div>
+        <div id="moneynessStrip" data-panel="strip" data-panel-label="CE/PE moneyness strip" class="moneyness-strip mono" aria-label="CE and PE ITM ATM OTM Live Signal Prices"></div>
 
         <div class="chart-head">
           <div class="ohlc-legend mono">
@@ -201,6 +203,7 @@
           </div>
         </div>
 
+        <div data-panel="subchart" data-panel-label="Sub-chart (Score · RSI · ΔOI)" style="display:flex;flex-direction:column;gap:inherit">
         <div class="sub-bar">
           <div class="controls-group">
             <button data-sub="score" class="btn btn-sm btn-primary sub-btn">Composite Score</button>
@@ -213,9 +216,10 @@
         <div id="subChartWrap" class="canvas-frame canvas-sub">
           <canvas id="subChart"></canvas>
         </div>
+        </div>
 
         <!-- ATM CALL vs ATM PUT · ALWAYS-LIVE SIDE-BY-SIDE PREMIUM CHARTS -->
-        <div id="atmTwinPanel" class="atm-twin-panel">
+        <div id="atmTwinPanel" data-panel="twins" data-panel-label="ATM CE vs PE charts" class="atm-twin-panel">
           <div class="atm-twin-bar mono">
             <div class="controls-group">
               <span id="atmTwinDot" class="atm-live-dot pulse"></span>
@@ -230,6 +234,7 @@
               <button type="button" id="btnTwinZoomOut" class="btn btn-sm" title="Show more bars (scroll down on chart)">−</button>
               <span id="atmTwinBarsLbl" class="muted">42 bars</span>
               <button type="button" id="btnTwinZoomIn" class="btn btn-sm" title="Show fewer bars (scroll up on chart)">+</button>
+              <button type="button" id="btnTwinFull" data-cz-max="twins" class="btn btn-sm" title="Full screen ATM CE vs PE (Alt+F · Esc to exit)">⛶ Full Screen</button>
             </div>
           </div>
           <div id="atmTwinGrid" class="atm-twin-grid">
@@ -246,9 +251,9 @@
         </div>
       </section>
 
-      <aside class="right-rail" aria-label="Live Confluence Signal and Trade Desk">
+      <aside id="rightRail" class="right-rail" aria-label="Live Confluence Signal and Trade Desk">
         <!-- Signal Banner & 4 Dynamic Pillars -->
-        <section class="panel deck-card">
+        <section data-panel="confluence" data-panel-group="rail" data-panel-label="Live confluence" class="panel deck-card">
           <div class="signal-header">
             <div>
               <div class="section-kicker">Live Confluence Signal (v4.0 Pro)</div>
@@ -281,7 +286,7 @@
         </section>
 
         <!-- Actionable 4-Regime Strategy Playbook & 1-Click Paper Execution -->
-        <section class="panel deck-card">
+        <section data-panel="playbook" data-panel-group="rail" data-panel-label="Option playbook" class="panel deck-card">
           <div class="signal-header">
             <div class="section-kicker">4-Regime Option Playbook</div>
             <span id="ticketActionTag" class="status-pill warn-bg">STAND ASIDE</span>
@@ -324,7 +329,7 @@
         </section>
 
         <!-- Live Chart Signal Tape -->
-        <section class="panel deck-card">
+        <section data-panel="tape" data-panel-group="rail" data-panel-label="Signal tape" class="panel deck-card">
           <div class="signal-header">
             <div class="section-kicker">Recent Chart Signals</div>
             <span id="sigTapeCount" class="muted mono">0 signals</span>
@@ -335,7 +340,7 @@
     </main>
 
     <!-- DEEP-DIVE WORKSPACE TABS -->
-    <section class="panel tabs-panel" aria-label="Deep Dive Analytics">
+    <section data-panel="tabs" data-panel-label="Analytics tabs" class="panel tabs-panel" aria-label="Deep Dive Analytics">
       <div class="tabs-header">
         <div class="tab-strip">
           <button data-tab="factors" class="tab-btn active">32-Factor Matrix</button>

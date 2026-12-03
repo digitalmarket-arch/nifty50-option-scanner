@@ -21,6 +21,7 @@ import {
   getChartViewport,
   getTwinViewport,
 } from './chart.js';
+import { initCustomizer } from './customize.js';
 
 const LOT_SIZE = 65;
 
@@ -1879,6 +1880,28 @@ $('btnTwinZoomOut').addEventListener('click', () => setTwinBars(ui.twinBars * 1.
 $('chkTwinLevels').addEventListener('change', (e) => { ui.twinShowLevels = e.target.checked; drawAtmTwins(); });
 $('chartPanel').addEventListener('mouseenter', () => { ui.chartFocus = true; });
 $('chartPanel').addEventListener('mouseleave', () => { ui.chartFocus = false; });
+
+// Display customizer: full screen panels, enlarge, contrast, colours, layout & edit mode (shared with the Pages build)
+window.addEventListener('themechange', () => {
+  if (!ui.latestData) return;
+  redrawCharts();
+  if (ui.activeTab === 'chain') drawOiWallChart($('oiChart'), ui.latestData);
+  if (ui.activeTab === 'backtest' && ui.btData) drawBacktestEquityChart($('btChart'), ui.btData);
+});
+initCustomizer({
+  storageKey: 'nifty_ui_prefs_v1',
+  uiScaleMode: 'zoom',
+  vars: { bg: '--bg', card: '--surface', surface2: '--surface-2', border: '--border', fg: '--fg', muted: '--fg-muted', accent: '--accent', bull: '--bull', bear: '--bear', warn: '--warn' },
+  derived: [
+    ['--surface-hover', (c, h) => (c.surface2 && c.fg ? h.mix(c.surface2, c.fg, 0.07) : null)],
+    ['--border-strong', (c, h) => (c.border && c.fg ? h.mix(c.border, c.fg, 0.18) : null)],
+    ['--fg-subtle', (c) => c.muted || null],
+    ['--accent-fg', (c) => (c.accent ? '#ffffff' : null)],
+    ['--bull-soft', (c, h) => (c.bull ? h.rgba(c.bull, 0.14) : null)],
+    ['--bear-soft', (c, h) => (c.bear ? h.rgba(c.bear, 0.14) : null)],
+    ['--warn-soft', (c, h) => (c.warn ? h.rgba(c.warn, 0.14) : null)],
+  ],
+});
 
 // Boot via SSE + Initial Snapshot
 fetchSnapshot().then(renderAll).catch(() => {});
