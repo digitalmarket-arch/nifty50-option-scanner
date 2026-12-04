@@ -82,6 +82,9 @@ const ui = {
   showCpr: false,
   showVolume: true,
   showSignals: true,
+  showSmartMoney: true,
+  smartFilter: 'all',
+  lastSmartMoney: null,
   activeTool: 'crosshair', // 'crosshair' | 'trendline' | 'hline' | 'fib' | 'measure' | 'rr_long' | 'rr_short'
   magnet: false,
   drawings: {},            // keyed by chartInstrument
@@ -1830,15 +1833,23 @@ $('btnTheme').addEventListener('click', () => {
 [
   ['chkVwap', 'showVwap'], ['chkEma', 'showEma'], ['chkSt', 'showSt'],
   ['chkOiWalls', 'showOiWalls'], ['chkCpr', 'showCpr'], ['chkVol', 'showVolume'],
-  ['chkSignals', 'showSignals'],
+  ['chkSignals', 'showSignals'], ['chkSmartMoney', 'showSmartMoney'],
 ].forEach(([id, key]) => {
   const el = $(id);
   if (!el) return;
   el.addEventListener('change', (e) => {
     ui[key] = e.target.checked;
-    if (ui.latestData) drawMainChart($('mainChart'), ui.latestData, ui);
+    if (ui.latestData) redrawCharts();
   });
 });
+if ($('smFilterGroup')) {
+  $('smFilterGroup').addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-sm-filter]');
+    if (!btn) return;
+    ui.smartFilter = btn.dataset.smFilter || 'all';
+    if (ui.latestData) redrawCharts();
+  });
+}
 
 // Zoom & Pan buttons
 $('btnZoomIn').addEventListener('click', () => {
@@ -2279,6 +2290,17 @@ function updateHoverTooltip(vp, data, px, py) {
     }
   }
 
+  let smHtml = '';
+  if (ui.showSmartMoney !== false && ui.lastSmartMoney && ui.lastSmartMoney.byBar[ui.hoverIdx]) {
+    const bSm = ui.lastSmartMoney.byBar[ui.hoverIdx];
+    if (bSm.events && bSm.events.length) {
+      const ev0 = bSm.events[0];
+      smHtml = `<div style="margin-top:4px;padding-top:4px;border-top:1px solid var(--border)"><span style="background:${ev0.badgeBg};color:#fff;padding:1px 5px;border-radius:3px;font-weight:800;font-size:10px">${ev0.line1}${ev0.line2 ? ' · ' + ev0.line2 : ''}</span><div style="color:var(--fg);font-size:10.5px;margin-top:2px;line-height:1.35">🧠 ${ev0.psychNote}</div></div>`;
+    } else if (bSm.zone) {
+      smHtml = `<div style="margin-top:4px;padding-top:4px;border-top:1px solid var(--border)"><span style="background:rgba(245,166,35,0.22);color:var(--warn);padding:1px 5px;border-radius:3px;font-weight:800;font-size:10px">${bSm.zone.label}</span><div style="color:var(--fg);font-size:10.5px;margin-top:2px;line-height:1.35">🧠 ${bSm.zone.psych}</div></div>`;
+    }
+  }
+
   // Smart auto-flipping: move tooltip to top-right when cursor is on left 45%
   const onLeftHalf = px < vp.padL + vp.plotW * 0.45;
   tooltip.classList.toggle('align-right', onLeftHalf);
@@ -2289,7 +2311,7 @@ function updateHoverTooltip(vp, data, px, py) {
     <div class="muted">O ${pfx}${fmt(c.open, 1)} · H ${pfx}${fmt(c.high, 1)} · L ${pfx}${fmt(c.low, 1)} · C <b style="color:var(--fg)">${pfx}${fmt(c.close, 1)}</b></div>
     <div class="muted">Score: <b style="color:var(--fg)">${m.score >= 0 ? '+' : ''}${Number(m.score || 0).toFixed(1)}</b> · RSI ${Number(m.rsi || 50).toFixed(1)} · ADX ${Number(m.adx || 20).toFixed(1)} · Vol ${fmtInt(c.volume || 0)}</div>
     ${ceS ? `<div class="bull">CE: ITM ${ceS.itm.strike} ₹${ceS.itm.ltp.toFixed(0)} · ATM ${ceS.atm.strike} ₹${ceS.atm.ltp.toFixed(0)} · OTM ${ceS.otm.strike} ₹${ceS.otm.ltp.toFixed(0)}</div>` : ''}
-    ${peS ? `<div class="bear">PE: ITM ${peS.itm.strike} ₹${peS.itm.ltp.toFixed(0)} · ATM ${peS.atm.strike} ₹${peS.atm.ltp.toFixed(0)} · OTM ${peS.otm.strike} ₹${peS.otm.ltp.toFixed(0)}</div>` : ''}`;
+    ${peS ? `<div class="bear">PE: ITM ${peS.itm.strike} ₹${peS.itm.ltp.toFixed(0)} · ATM ${peS.atm.strike} ₹${peS.atm.ltp.toFixed(0)} · OTM ${peS.otm.strike} ₹${peS.otm.ltp.toFixed(0)}</div>` : ''}${smHtml}`;
 }
 
 function setCanvasCursor(mode) {

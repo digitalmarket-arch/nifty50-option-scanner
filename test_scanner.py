@@ -1713,8 +1713,109 @@ class TestFullStackAppServerV4(unittest.TestCase):
             self.assertGreater(eng._bar_counter, bc_before)
             self.assertIsNone(eng._prev_chain_for_velocity(lookback_bars=3))
 
+    def test_smart_money_bulk_consolidation_sl_hunt_and_psych_wired_in_all_frontends(self) -> None:
+        import subprocess
+        from pathlib import Path
+
+        root = Path(__file__).resolve().parent
+        docs_html = (root / "docs" / "index.html").read_text(encoding="utf-8")
+        root_html = (root / "nifty50_option_scanner.html").read_text(encoding="utf-8")
+        web_html = (root / "web" / "index.html").read_text(encoding="utf-8")
+        web_chart = (root / "web" / "src" / "chart.js").read_text(encoding="utf-8")
+        web_app = (root / "web" / "src" / "app.js").read_text(encoding="utf-8")
+        dist_html = (root / "dist" / "index.html").read_text(encoding="utf-8")
+        dist_js = "\n".join(p.read_text(encoding="utf-8") for p in (root / "dist" / "assets").glob("*.js"))
+
+        self.assertEqual(docs_html, root_html, "docs/index.html and nifty50_option_scanner.html must stay byte-identical")
+
+        ui_tokens = (
+            'id="chkSmartMoney"',
+            'id="psychCoachBar"',
+            'id="psychStateChip"',
+            'id="psychCoachText"',
+            'id="smFilterGroup"',
+            'data-sm-filter="bulk"',
+            'data-sm-filter="consolidation"',
+            'data-sm-filter="sl_hunt"',
+            'data-sm-filter="traps"',
+        )
+        for tok in ui_tokens:
+            self.assertIn(tok, docs_html)
+            self.assertIn(tok, web_html)
+            self.assertIn(tok, dist_html)
+
+        logic_tokens = (
+            "analyzeSmartMoneyAndPsych",
+            "drawSmartMoneyZones",
+            "drawSmartMoneyCallouts",
+            "renderPsychCoachBar",
+            "BULK_BUY",
+            "BULK_SELL",
+            "SL_HUNT_BULL",
+            "SL_HUNT_BEAR",
+            "FOMO_TOP",
+            "PANIC_BOT",
+            "ABSORPTION_BULL",
+            "CONSOLIDATION",
+        )
+        for tok in logic_tokens:
+            self.assertIn(tok, docs_html)
+            self.assertIn(tok, web_chart)
+            self.assertIn(tok, dist_js)
+        self.assertIn("showSmartMoney", web_app)
+
+        # Execute analyzeSmartMoneyAndPsych via Node ESM to verify mathematical detection of
+        # Consolidation, Stoploss Hunting (Bear Trap & Bull Trap), Bulk Buying, and Bulk Selling
+        node_probe = """
+import { analyzeSmartMoneyAndPsych } from './web/src/chart.js';
+const cs = [];
+let tMin = 9 * 60 + 15;
+const pushBar = (o, h, l, c, v) => {
+  const hh = String(Math.floor(tMin / 60)).padStart(2, '0');
+  const mm = String(tMin % 60).padStart(2, '0');
+  cs.push({ date: '2026-12-03', timestamp: `${hh}:${mm}`, open: o, high: h, low: l, close: c, volume: v });
+  tMin += 5;
+};
+// 1. 8-bar tight Consolidation / Theta-Chop box around 24,500..24,518
+for (let i = 0; i < 8; i++) {
+  const up = i % 2 === 0;
+  pushBar(up ? 24503 : 24515, 24518, 24500, up ? 24515 : 24503, 150000);
+}
+// 2. Bear-trap Stoploss Hunt below 24,500 support -> snaps back to 24,516
+pushBar(24505, 24518, 24482, 24516, 260000);
+// 3. Institutional Bulk Buying breakout candle
+pushBar(24516, 24578, 24514, 24574, 380000);
+for (let i = 0; i < 6; i++) {
+  pushBar(24570 + i * 2, 24584 + i * 2, 24564 + i * 2, 24576 + i * 2, 160000);
+}
+// 4. Bull-trap Stoploss Hunt above prior high -> rejected hard
+pushBar(24585, 24612, 24576, 24578, 290000);
+// 5. Institutional Bulk Selling breakdown candle
+pushBar(24578, 24580, 24512, 24516, 410000);
+
+const res = analyzeSmartMoneyAndPsych(cs, { isOpt: false });
+const kinds = new Set(res.events.map(e => e.kind));
+if (res.consolidationZones.length < 1) throw new Error('Expected consolidation zone');
+if (!kinds.has('SL_HUNT_BULL')) throw new Error('Expected SL_HUNT_BULL');
+if (!kinds.has('BULK_BUY')) throw new Error('Expected BULK_BUY');
+if (!kinds.has('SL_HUNT_BEAR')) throw new Error('Expected SL_HUNT_BEAR');
+if (!kinds.has('BULK_SELL')) throw new Error('Expected BULK_SELL');
+if (res.orderBlocks.length < 2) throw new Error('Expected Demand & Supply order blocks');
+console.log('SMART_MONEY_ENGINE_OK', JSON.stringify(res.counts));
+"""
+        proc = subprocess.run(
+            ["node", "--input-type=module", "-e", node_probe],
+            cwd=str(root),
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        self.assertEqual(proc.returncode, 0, f"Node probe failed: {proc.stderr}")
+        self.assertIn("SMART_MONEY_ENGINE_OK", proc.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()
+
 
 
