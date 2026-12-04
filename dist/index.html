@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Nifty 50 v4.2 32-Factor Pro Quant Option Scanner — Live Chart, Greeks &amp; Multi-Leg Desk</title>
   <meta name="description" content="Institutional v4.2 Nifty 50 index options scanner combining 32 dynamically weighted technical, OI, volatility/VRP, GEX flip, and macro factors with CE/PE ITM/ATM/OTM live charts, Portfolio Greeks, and 3-way backtest." />
-  <link rel="stylesheet" href="/assets/app.4abb34a9.css" />
+  <link rel="stylesheet" href="/assets/app.529ce27f.css" />
 </head>
 <body>
   <div id="appRoot" class="app-shell">
@@ -144,6 +144,7 @@
           <div class="controls-group">
             <button id="btnZoomIn" class="btn btn-sm" title="Zoom In (Scroll Up)">+</button>
             <button id="btnZoomOut" class="btn btn-sm" title="Zoom Out (Scroll Down)">−</button>
+            <button id="btnRefreshMain" type="button" class="btn btn-sm" title="Refresh Main Chart, pull latest live tick &amp; snap to live edge">↻ Refresh</button>
             <button id="btnAutoScale" class="btn btn-sm" title="Auto-Fit Price Axis (Double-click Y-Axis or Alt+R)">Auto Y</button>
             <button id="btnResetView" class="btn btn-sm" title="Reset Zoom &amp; Jump to Live Edge">Live Edge</button>
             <button id="btnFullscreen" class="btn btn-sm" title="Toggle Fullscreen Chart (Esc to exit)">⛶ Expand</button>
@@ -236,6 +237,12 @@
           <div class="controls-group">
             <span id="subDateBadge" class="stream-date-pill mono muted">--</span>
             <div id="subTfGroup" class="tf-pill-bar mono" role="group" aria-label="Sub-chart timeframe"></div>
+            <div class="chart-ctrl-grp mono" role="group" aria-label="Sub-chart zoom and refresh">
+              <button type="button" id="btnSubZoomOut" class="chart-ctrl-btn" title="Zoom Out Sub-Chart (−)">−</button>
+              <span id="subBarsLbl" class="muted" style="font-size:10px;padding:0 3px">68b</span>
+              <button type="button" id="btnSubZoomIn" class="chart-ctrl-btn" title="Zoom In Sub-Chart (+)">+</button>
+              <button type="button" id="btnSubRefresh" class="chart-ctrl-btn" title="Refresh Sub-Chart &amp; sync zoom (↻)">↻</button>
+            </div>
             <span id="subLegend" class="muted mono">±45 Strong · ±21 Mod</span>
           </div>
         </div>
@@ -263,6 +270,7 @@
               <button type="button" id="btnTwinZoomOut" class="btn btn-sm" title="Show more bars (scroll down on chart)">−</button>
               <span id="atmTwinBarsLbl" class="muted">42 bars</span>
               <button type="button" id="btnTwinZoomIn" class="btn btn-sm" title="Show fewer bars (scroll up on chart)">+</button>
+              <button type="button" id="btnTwinRefresh" class="btn btn-sm" title="Refresh both ATM Call &amp; Put charts &amp; reset zoom (↻)">↻ Refresh</button>
               <button type="button" id="btnTwinAlerts" class="btn btn-sm atm-alert-btn" title="Desktop Notifications for ATM Call &amp; Put chart signals">🔔 Alerts</button>
               <button type="button" id="btnTwinFull" data-cz-max="twins" class="btn btn-sm" title="Full screen ATM CE vs PE (Alt+F · Esc to exit)">⛶ Full Screen</button>
             </div>
@@ -421,6 +429,17 @@
           <div class="kpi-card"><div class="k">OI Corridor</div><div id="ocWalls" class="v">--</div></div>
           <div class="kpi-card"><div class="k">Net GEX / Flip</div><div id="ocGex" class="v">--</div></div>
         </div>
+        <div id="oiChartBar" class="chart-sub-head mono">
+          <div class="controls-group">
+            <strong>Strike-by-Strike Call vs Put Open Interest Walls</strong>
+            <span id="oiZoomLbl" class="muted">All Strikes</span>
+          </div>
+          <div class="chart-ctrl-grp" role="group" aria-label="Option Chain OI chart zoom and refresh">
+            <button type="button" id="btnOiZoomOut" class="chart-ctrl-btn" title="Zoom Out — wider strike corridor (−)">−</button>
+            <button type="button" id="btnOiZoomIn" class="chart-ctrl-btn" title="Zoom In — focus around ATM strikes (+)">+</button>
+            <button type="button" id="btnOiRefresh" class="chart-ctrl-btn" title="Refresh Option Chain OI Chart &amp; reset zoom (↻)">↻ Refresh</button>
+          </div>
+        </div>
         <div id="oiChartWrap" class="canvas-frame canvas-oi" style="margin-bottom:10px">
           <canvas id="oiChart"></canvas>
         </div>
@@ -547,6 +566,17 @@
           </div>
         </div>
         <div id="btKpiStrip" class="kpi-strip mono" style="margin-bottom:10px"></div>
+        <div id="btChartBar" class="chart-sub-head mono">
+          <div class="controls-group">
+            <strong>Cumulative Equity Curves (1 Lot · Post-Friction)</strong>
+            <span id="btZoomLbl" class="muted">All 375 Bars (100%)</span>
+          </div>
+          <div class="chart-ctrl-grp" role="group" aria-label="Backtest Equity chart zoom and refresh">
+            <button type="button" id="btnBtZoomOut" class="chart-ctrl-btn" title="Zoom Out equity curve (−)">−</button>
+            <button type="button" id="btnBtZoomIn" class="chart-ctrl-btn" title="Zoom In recent bars (+)">+</button>
+            <button type="button" id="btnBtRefresh" class="chart-ctrl-btn" title="Refresh Backtest Chart &amp; reset zoom (↻)">↻ Refresh</button>
+          </div>
+        </div>
         <div id="btChartWrap" class="canvas-frame canvas-oi" style="margin-bottom:10px">
           <canvas id="btChart"></canvas>
         </div>
@@ -743,6 +773,6 @@
   <div id="atmAlertStack" class="atm-alert-stack mono" aria-live="assertive"></div>
   <div id="toastBanner" class="toast-banner mono hidden" role="status" aria-live="polite"></div>
 
-  <script src="/assets/app.e6904c0a.js"></script>
+  <script src="/assets/app.0e889f3b.js"></script>
 </body>
 </html>

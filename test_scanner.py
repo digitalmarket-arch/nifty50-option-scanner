@@ -1813,9 +1813,55 @@ console.log('SMART_MONEY_ENGINE_OK', JSON.stringify(res.counts));
         self.assertEqual(proc.returncode, 0, f"Node probe failed: {proc.stderr}")
         self.assertIn("SMART_MONEY_ENGINE_OK", proc.stdout)
 
+    def test_refresh_and_zoom_in_out_wired_in_every_chart_all_frontends(self) -> None:
+        from pathlib import Path
+
+        root = Path(__file__).resolve().parent
+        docs_html = (root / "docs" / "index.html").read_text(encoding="utf-8")
+        root_html = (root / "nifty50_option_scanner.html").read_text(encoding="utf-8")
+        web_html = (root / "web" / "index.html").read_text(encoding="utf-8")
+        web_chart = (root / "web" / "src" / "chart.js").read_text(encoding="utf-8")
+        web_app = (root / "web" / "src" / "app.js").read_text(encoding="utf-8")
+        dist_html = (root / "dist" / "index.html").read_text(encoding="utf-8")
+        dist_js = "\n".join(p.read_text(encoding="utf-8") for p in (root / "dist" / "assets").glob("*.js"))
+
+        self.assertEqual(docs_html, root_html, "docs/index.html and nifty50_option_scanner.html must stay byte-identical")
+
+        # Static toolbar controls across Main, Sub, ATM Twin bar, OI Walls, and Backtest Equity charts
+        html_tokens = (
+            'id="btnZoomIn"',
+            'id="btnZoomOut"',
+            'id="btnRefreshMain"',
+            'id="btnSubZoomIn"',
+            'id="btnSubZoomOut"',
+            'id="btnSubRefresh"',
+            'id="btnTwinZoomIn"',
+            'id="btnTwinZoomOut"',
+            'id="btnTwinRefresh"',
+            'id="btnOiZoomIn"',
+            'id="btnOiZoomOut"',
+            'id="btnOiRefresh"',
+            'id="btnBtZoomIn"',
+            'id="btnBtZoomOut"',
+            'id="btnBtRefresh"',
+        )
+        for tok in html_tokens:
+            self.assertIn(tok, docs_html)
+            self.assertIn(tok, web_html)
+            self.assertIn(tok, dist_html)
+
+        # Dynamic per-card zoom & refresh controls on individual ATM CE & ATM PE cards + zoom state fields
+        for tok in ("data-twin-zoom", "data-twin-refresh", "twinLegBars", "oiVisibleStrikes", "btZoomFrac", "subBars"):
+            self.assertIn(tok, docs_html)
+            self.assertIn(tok, web_app)
+            self.assertIn(tok, dist_js)
+        for tok in ("oiVisibleStrikes", "btZoomFrac", "subBars", "twinLegBars"):
+            self.assertIn(tok, web_chart)
+
 
 if __name__ == "__main__":
     unittest.main()
+
 
 
 
