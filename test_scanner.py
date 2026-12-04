@@ -1858,6 +1858,164 @@ console.log('SMART_MONEY_ENGINE_OK', JSON.stringify(res.counts));
         for tok in ("oiVisibleStrikes", "btZoomFrac", "subBars", "twinLegBars"):
             self.assertIn(tok, web_chart)
 
+    def test_selectable_chart_labels_lines_and_advanced_studio_all_frontends(self) -> None:
+        import subprocess
+        from pathlib import Path
+
+        root = Path(__file__).resolve().parent
+        docs_html = (root / "docs" / "index.html").read_text(encoding="utf-8")
+        root_html = (root / "nifty50_option_scanner.html").read_text(encoding="utf-8")
+        web_html = (root / "web" / "index.html").read_text(encoding="utf-8")
+        web_css = (root / "web" / "styles" / "main.css").read_text(encoding="utf-8")
+        web_chart = (root / "web" / "src" / "chart.js").read_text(encoding="utf-8")
+        web_app = (root / "web" / "src" / "app.js").read_text(encoding="utf-8")
+        dist_html = (root / "dist" / "index.html").read_text(encoding="utf-8")
+        dist_js = "\n".join(p.read_text(encoding="utf-8") for p in (root / "dist" / "assets").glob("*.js"))
+
+        self.assertEqual(docs_html, root_html, "docs/index.html and nifty50_option_scanner.html must stay byte-identical")
+
+        html_tokens = (
+            'id="chartObjInspector"',
+            'id="objInspText"',
+            'id="objInspCopy"',
+            'id="objInspCustomText"',
+            'id="objInspColor"',
+            'id="objInspDash"',
+            'id="objInspHideDel"',
+            'id="objInspReset"',
+            'id="chartDomTextLayer"',
+            'id="atmCeTextLayer"',
+            'id="atmPeTextLayer"',
+            'id="btnTextSelectMode"',
+            'id="btnChartSettings"',
+            'id="chartSettingsModal"',
+            'id="btnChartSnap"',
+            'id="chkBb"',
+            'id="chkVpvr"',
+            'id="chkOrb"',
+            'data-tool="rect"',
+            'data-tool="text"',
+            'value="bars"',
+            'value="baseline"',
+            'value="stepline"',
+            'id="csPane-candles"',
+            'id="csPane-indicators"',
+            'id="csPane-labels"',
+            'id="csPane-canvas"',
+            "chart-selectable-text",
+        )
+        for tok in html_tokens:
+            self.assertIn(tok, docs_html)
+            self.assertIn(tok, web_html)
+            self.assertIn(tok, dist_html)
+
+        self.assertIn(".chart-dom-label", docs_html)
+        self.assertIn(".chart-dom-label", web_css)
+        self.assertIn("user-select: text", web_css)
+
+        chart_tokens = (
+            "hitTestChartScene",
+            "calcBollingerBands",
+            "calcVolumeProfile",
+            "calcSessionOrb",
+            "makeDefaultChartCfg",
+            "syncDomTextLayer",
+            "drawSceneSelectionOverlay",
+        )
+        for tok in chart_tokens:
+            self.assertIn(tok, docs_html)
+            self.assertIn(tok, web_chart)
+            self.assertIn(tok, dist_js)
+        for tok in ("dragObjState", "pendingLineClick", "selectedChartObj"):
+            self.assertIn(tok, docs_html)
+            self.assertIn(tok, web_app)
+
+        node_probe = """
+import {
+  calcBollingerBands,
+  calcVolumeProfile,
+  calcSessionOrb,
+  hitTestChartScene,
+  makeDefaultChartCfg,
+} from './web/src/chart.js';
+
+const cfg = makeDefaultChartCfg();
+if (cfg.bbPeriod !== 20 || cfg.vpvrBins !== 18 || cfg.scaleMode !== 'regular') {
+  throw new Error('Unexpected default chart config');
+}
+
+const cs = [];
+let tMin = 9 * 60 + 15;
+for (let i = 0; i < 30; i++) {
+  const hh = String(Math.floor(tMin / 60)).padStart(2, '0');
+  const mm = String(tMin % 60).padStart(2, '0');
+  const base = 24500 + Math.sin(i * 0.4) * 35 + i * 1.8;
+  cs.push({
+    date: '2026-12-04',
+    timestamp: `${hh}:${mm}`,
+    open: base - 6,
+    high: base + 14,
+    low: base - 12,
+    close: base + 5,
+    volume: 140000 + (i % 5) * 35000,
+  });
+  tMin += 5;
+}
+
+const bb = calcBollingerBands(cs.map(c => c.close), 20, 2);
+const lastIdx = cs.length - 1;
+if (!(bb.upper[lastIdx] > bb.mid[lastIdx] && bb.mid[lastIdx] > bb.lower[lastIdx])) {
+  throw new Error('Bollinger Bands ordering failed');
+}
+
+const vp = calcVolumeProfile(cs, 0, cs.length, 18);
+if (!vp || vp.rows.length !== 18 || !(vp.vahPrice >= vp.pocPrice && vp.pocPrice >= vp.valPrice)) {
+  throw new Error('Volume Profile POC/VAH/VAL failed');
+}
+
+const orb = calcSessionOrb(cs);
+if (!orb || orb.sessStartIdx !== 0 || !(orb.orbHigh >= orb.orbLow)) {
+  throw new Error('Session 15m ORB calculation failed');
+}
+
+const scene = {
+  items: [
+    { id: 'ind:vwap', kind: 'line', points: [[40, 200], [300, 200], [600, 200]] },
+    { id: 'sig:10', kind: 'label', rect: { x: 180, y: 188, w: 96, h: 24 }, text: 'STRONG BUY' },
+    {
+      id: 'drw:1',
+      kind: 'drawing',
+      subKind: 'trendline',
+      handles: [{ name: 'p1', x: 100, y: 120 }, { name: 'p2', x: 240, y: 160 }],
+      segments: [[100, 120, 240, 160]],
+    },
+  ],
+};
+// Label takes priority over underlying indicator line
+const hitLbl = hitTestChartScene(scene, 210, 200);
+if (!hitLbl || hitLbl.id !== 'sig:10') throw new Error('Expected label hit priority over line');
+// Indicator line hit within tolerance
+const hitLine = hitTestChartScene(scene, 420, 203);
+if (!hitLine || hitLine.id !== 'ind:vwap') throw new Error('Expected indicator line hit');
+// Drawing endpoint handle hit
+const hitDrwHandle = hitTestChartScene(scene, 102, 121);
+if (!hitDrwHandle || hitDrwHandle.id !== 'drw:1' || hitDrwHandle.activeHandle !== 'p1') {
+  throw new Error('Expected drawing p1 handle hit');
+}
+// Empty space returns null
+if (hitTestChartScene(scene, 500, 50) !== null) throw new Error('Expected null hit on empty canvas');
+console.log('ADVANCED_CHART_SCENE_OK');
+"""
+        proc = subprocess.run(
+            ["node", "--input-type=module", "-e", node_probe],
+            cwd=str(root),
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        self.assertEqual(proc.returncode, 0, f"Node probe failed: {proc.stderr}")
+        self.assertIn("ADVANCED_CHART_SCENE_OK", proc.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

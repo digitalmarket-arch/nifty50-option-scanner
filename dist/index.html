@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Nifty 50 v4.2 32-Factor Pro Quant Option Scanner — Live Chart, Greeks &amp; Multi-Leg Desk</title>
   <meta name="description" content="Institutional v4.2 Nifty 50 index options scanner combining 32 dynamically weighted technical, OI, volatility/VRP, GEX flip, and macro factors with CE/PE ITM/ATM/OTM live charts, Portfolio Greeks, and 3-way backtest." />
-  <link rel="stylesheet" href="/assets/app.529ce27f.css" />
+  <link rel="stylesheet" href="/assets/app.630903c0.css" />
 </head>
 <body>
   <div id="appRoot" class="app-shell">
@@ -113,9 +113,12 @@
         </div>
 
         <div class="overlay-checks">
-          <label><input type="checkbox" id="chkVwap" checked /><span>VWAP ±1σ</span></label>
-          <label><input type="checkbox" id="chkEma" checked /><span>EMA 9/21/50</span></label>
+          <label><input type="checkbox" id="chkVwap" checked /><span>VWAP ±σ</span></label>
+          <label><input type="checkbox" id="chkEma" checked /><span id="lblChkEma">EMA 9/21/50</span></label>
           <label><input type="checkbox" id="chkSt" checked /><span>SuperTrend</span></label>
+          <label title="Bollinger Bands (customizable period &amp; σ in Chart Studio)"><input type="checkbox" id="chkBb" /><span>BB 20,2σ</span></label>
+          <label title="Volume Profile Visible Range + Point of Control (POC)"><input type="checkbox" id="chkVpvr" /><span>VPVR + POC</span></label>
+          <label title="15m Opening Range Breakout (09:15–09:30 IST) + Session High/Low"><input type="checkbox" id="chkOrb" /><span>ORB 15m</span></label>
           <label><input type="checkbox" id="chkOiWalls" checked /><span>OI &amp; GEX Flip</span></label>
           <label><input type="checkbox" id="chkCpr" /><span>CPR / PDH</span></label>
           <label><input type="checkbox" id="chkVol" checked /><span>Volume</span></label>
@@ -133,15 +136,21 @@
         <div class="chart-mode-bar">
           <div class="controls-group">
             <button id="btnChartSpot" class="btn btn-sm btn-primary">NIFTY 50 Spot</button>
-            <select id="selChartStyle" class="select" aria-label="Chart candle style" title="Switch Candle Style">
+            <select id="selChartStyle" class="select" aria-label="Chart candle style" title="Switch Chart Style">
               <option value="candles" selected>Candles</option>
               <option value="heikin">Heikin-Ashi</option>
               <option value="hollow">Hollow Candles</option>
+              <option value="bars">OHLC Bars</option>
+              <option value="baseline">Baseline (VWAP)</option>
               <option value="area">Line / Area</option>
+              <option value="stepline">Step Line</option>
             </select>
             <div id="mainTfGroup" class="tf-pill-bar mono" role="group" aria-label="Main chart timeframe"></div>
           </div>
           <div class="controls-group">
+            <button id="btnTextSelectMode" type="button" class="btn btn-sm" title="Toggle live selectable DOM text over all chart labels (highlight &amp; Ctrl+C any text in chart)">𝗜 Select Text</button>
+            <button id="btnChartSettings" type="button" class="btn btn-sm" title="Open Advanced Chart &amp; Indicator Studio (custom candle colors, EMA/BB/ST/VPVR params, scale, fonts &amp; grid)">⚙ Studio</button>
+            <button id="btnChartSnap" type="button" class="btn btn-sm" title="Download high-DPI PNG snapshot of main chart">📸</button>
             <button id="btnZoomIn" class="btn btn-sm" title="Zoom In (Scroll Up)">+</button>
             <button id="btnZoomOut" class="btn btn-sm" title="Zoom Out (Scroll Down)">−</button>
             <button id="btnRefreshMain" type="button" class="btn btn-sm" title="Refresh Main Chart, pull latest live tick &amp; snap to live edge">↻ Refresh</button>
@@ -154,8 +163,8 @@
         <!-- LIVE CE / PE ITM · ATM · OTM SIGNAL & PRICE MATRIX DIRECTLY ABOVE CHART -->
         <div id="moneynessStrip" data-panel="strip" data-panel-label="CE/PE moneyness strip" class="moneyness-strip mono" aria-label="CE and PE ITM ATM OTM Live Signal Prices"></div>
 
-        <div class="chart-head">
-          <div class="ohlc-legend mono">
+        <div class="chart-head chart-selectable-text">
+          <div class="ohlc-legend mono chart-selectable-text">
             <strong id="chartTitle">NIFTY 50 · 5m</strong>
             <span id="chartStreamDate" class="stream-date-pill" style="color:var(--accent)" title="Date &amp; IST time of active / hovered bar">--</span>
             <span class="muted">O <b id="legO">--</b></span>
@@ -165,12 +174,12 @@
             <span class="muted"><span id="legVwapLbl">VWAP</span> <b id="legVwap">--</b></span>
             <span class="muted"><span id="legStLbl">ST</span> <b id="legSt">--</b></span>
           </div>
-          <span id="chartModeTag" class="status-pill warn-bg mono">SPOT + CE/PE SIGNALS</span>
+          <span id="chartModeTag" class="status-pill warn-bg mono chart-selectable-text">SPOT + CE/PE SIGNALS</span>
         </div>
 
         <!-- SENIOR TRADER ORDER-FLOW & TRADING PSYCHOLOGY LIVE COACH BAR -->
-        <div id="psychCoachBar" class="psych-coach-bar" aria-label="Senior Trader Order-Flow and Trading Psychology Coach">
-          <div class="psych-coach-left">
+        <div id="psychCoachBar" class="psych-coach-bar chart-selectable-text" aria-label="Senior Trader Order-Flow and Trading Psychology Coach">
+          <div class="psych-coach-left chart-selectable-text">
             <span id="psychStateChip" class="psych-state-chip mono" style="background:rgba(59,130,246,0.16);color:var(--accent)">🧠 PSYCH &amp; FLOW</span>
             <span id="psychCoachText">Analyzing institutional Bulk Buying/Selling, Consolidation coils &amp; Stoploss Hunting traps...</span>
           </div>
@@ -186,7 +195,7 @@
         <!-- TRADINGVIEW-STYLE DRAWING RAIL + INTERACTIVE MAIN CHART -->
         <div class="tv-chart-shell">
           <div class="tv-rail" role="toolbar" aria-label="Chart Drawing Tools">
-            <button type="button" data-tool="crosshair" class="tv-tool-btn active" title="Crosshair &amp; Pan (V) · Shift+Drag to Measure">
+            <button type="button" data-tool="crosshair" class="tv-tool-btn active" title="Crosshair, Select &amp; Pan (V) · Click any label or indicator line to select &amp; customize">
               <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M8 1v14M1 8h14" stroke-dasharray="2 1.5"/><circle cx="8" cy="8" r="1.5" fill="currentColor"/></svg>
             </button>
             <button type="button" data-tool="trendline" class="tv-tool-btn" title="Trendline (T) — Click 2 points">
@@ -197,6 +206,12 @@
             </button>
             <button type="button" data-tool="fib" class="tv-tool-btn" title="Fibonacci Retracement (F) — Click swing high &amp; low">
               <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M2 3h12M2 6.5h12M2 9.8h12M2 13h12"/></svg>
+            </button>
+            <button type="button" data-tool="rect" class="tv-tool-btn" title="Price Zone / Supply-Demand Box (B) — Click or drag 2 corners">
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="2.5" y="3.5" width="11" height="9" rx="1.2" fill="currentColor" fill-opacity="0.16"/></svg>
+            </button>
+            <button type="button" data-tool="text" class="tv-tool-btn" title="Text / Callout Label (X) — Click chart to drop editable, draggable text note">
+              <span style="font-weight:800;font-size:11px;font-family:var(--font-sans)">Aa</span>
             </button>
             <button type="button" data-tool="measure" class="tv-tool-btn" title="Measure Price, % &amp; Lot P&amp;L Ruler (M or Shift+Drag)">
               <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M2.5 11.5l9-9 2 2-9 9-2-2z"/><path d="M6.5 7.5l1.2 1.2M9 5l1.2 1.2"/></svg>
@@ -221,14 +236,31 @@
 
           <div id="mainChartWrap" class="canvas-frame canvas-main">
             <canvas id="mainChart"></canvas>
+            <div id="chartDomTextLayer" class="chart-dom-text-layer hidden" aria-label="Selectable chart labels"></div>
+            <div id="chartObjInspector" class="chart-obj-inspector hidden mono" role="region" aria-label="Selected chart element inspector">
+              <span id="objInspKindBadge" class="obj-insp-kind">LABEL</span>
+              <span id="objInspText" class="obj-insp-selectable" title="Highlight to select text or click Copy">--</span>
+              <button type="button" id="objInspCopy" class="chart-ctrl-btn" title="Copy full label / indicator text (Ctrl+C)">📋 Copy</button>
+              <input type="text" id="objInspCustomText" class="obj-insp-input" placeholder="Custom label text…" aria-label="Custom label text" />
+              <input type="color" id="objInspColor" class="obj-insp-color" value="#3b82f6" title="Line or badge color" aria-label="Element color" />
+              <span class="chart-ctrl-grp">
+                <button type="button" id="objInspSizeDown" class="chart-ctrl-btn" title="Smaller text / thinner line">−</button>
+                <span id="objInspSizeVal" class="muted" style="font-size:10px;padding:0 3px">1.0x</span>
+                <button type="button" id="objInspSizeUp" class="chart-ctrl-btn" title="Larger text / thicker line">+</button>
+              </span>
+              <button type="button" id="objInspDash" class="chart-ctrl-btn" title="Cycle line style (Solid / Dashed / Dotted)">───</button>
+              <button type="button" id="objInspReset" class="chart-ctrl-btn" title="Reset element position &amp; style">↺</button>
+              <button type="button" id="objInspHideDel" class="chart-ctrl-btn" style="color:var(--bear)" title="Hide element or delete drawing (Del)">🗑</button>
+              <button type="button" id="objInspClose" class="chart-ctrl-btn" title="Deselect (Esc)">✕</button>
+            </div>
             <div id="hoverTooltip" class="chart-tooltip mono hidden"></div>
             <button type="button" id="btnJumpLive" class="tv-jump-live mono hidden" title="Return to Live Edge">Live »</button>
-            <div id="tvToolHint" class="tv-tool-hint mono">Drag to pan · Scroll to zoom · Drag Y-axis to scale · Shift+Drag to measure</div>
+            <div id="tvToolHint" class="tv-tool-hint mono">Click any label or indicator line to select/customize · Drag to pan · Scroll to zoom · Shift+Drag to measure</div>
           </div>
         </div>
 
         <div data-panel="subchart" data-panel-label="Sub-chart (Score · RSI · ΔOI)" style="display:flex;flex-direction:column;gap:inherit">
-        <div class="sub-bar">
+        <div class="sub-bar chart-selectable-text">
           <div class="controls-group">
             <button data-sub="score" class="btn btn-sm btn-primary sub-btn">Composite Score</button>
             <button data-sub="rsiadx" class="btn btn-sm sub-btn">RSI (14) &amp; ADX (14)</button>
@@ -254,7 +286,7 @@
 
         <!-- ATM CALL vs ATM PUT · ALWAYS-LIVE SIDE-BY-SIDE PREMIUM CHARTS -->
         <div id="atmTwinPanel" data-panel="twins" data-panel-label="ATM CE vs PE charts" class="atm-twin-panel">
-          <div class="atm-twin-bar mono">
+          <div class="atm-twin-bar mono chart-selectable-text">
             <div class="controls-group">
               <span id="atmTwinDot" class="atm-live-dot pulse"></span>
               <strong class="atm-twin-title">ATM Call vs Put · Always Live</strong>
@@ -277,15 +309,15 @@
           </div>
           <div id="atmTwinGrid" class="atm-twin-grid">
             <div id="atmCeCard" class="atm-twin-card">
-              <div id="atmCeHdr" class="atm-twin-hdr mono"></div>
-              <div class="canvas-frame atm-twin-wrap"><canvas id="atmCeChart"></canvas></div>
+              <div id="atmCeHdr" class="atm-twin-hdr mono chart-selectable-text"></div>
+              <div class="canvas-frame atm-twin-wrap"><canvas id="atmCeChart"></canvas><div id="atmCeTextLayer" class="chart-dom-text-layer hidden"></div></div>
             </div>
             <div id="atmPeCard" class="atm-twin-card">
-              <div id="atmPeHdr" class="atm-twin-hdr mono"></div>
-              <div class="canvas-frame atm-twin-wrap"><canvas id="atmPeChart"></canvas></div>
+              <div id="atmPeHdr" class="atm-twin-hdr mono chart-selectable-text"></div>
+              <div class="canvas-frame atm-twin-wrap"><canvas id="atmPeChart"></canvas><div id="atmPeTextLayer" class="chart-dom-text-layer hidden"></div></div>
             </div>
           </div>
-          <div class="atm-twin-help mono muted">Hover = synced crosshair across all charts · Scroll/pinch = zoom (pinned to live edge) · Click = open in main chart · Double-click = reset zoom · Keys over chart: ← → pan, ↑ ↓ zoom, End = live</div>
+          <div class="atm-twin-help mono muted">Click any label/line = select &amp; customize · Hover = synced crosshair · Scroll/pinch = zoom · Click background = open in main chart · Double-click = reset zoom</div>
         </div>
       </section>
 
@@ -770,9 +802,155 @@
     </div>
   </div>
 
+  <div id="chartSettingsModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="chartSettingsTitle">
+    <div class="panel modal-card cs-modal-card">
+      <div class="modal-head">
+        <h2 id="chartSettingsTitle">⚙ Advanced Chart &amp; Indicator Studio</h2>
+        <button id="btnCloseChartSettings" type="button" class="btn btn-sm">✕</button>
+      </div>
+      <div class="muted" style="font-size:12px">Click any indicator line, signal badge, smart-money tag, or drawing directly on the chart to select, drag, copy, recolor, or edit it — or fine-tune every chart parameter below (auto-saved).</div>
+
+      <div class="cs-tab-bar mono" role="tablist">
+        <button type="button" data-cs-tab="candles" class="cs-tab-btn active">Candles &amp; Scale</button>
+        <button type="button" data-cs-tab="indicators" class="cs-tab-btn">Indicators &amp; Params</button>
+        <button type="button" data-cs-tab="labels" class="cs-tab-btn">Labels &amp; Text</button>
+        <button type="button" data-cs-tab="canvas" class="cs-tab-btn">Canvas &amp; Grid</button>
+      </div>
+
+      <!-- PANE 1: CANDLES & SCALE -->
+      <div id="csPane-candles" class="cs-pane">
+        <div class="cs-grid-2">
+          <label class="field-stack"><span>Price Axis Scale Mode</span>
+            <select id="csScaleMode" class="select">
+              <option value="regular">Regular (Linear ₹ / Pts)</option>
+              <option value="percent">Percentage (% vs Open)</option>
+              <option value="log">Logarithmic (Log Scale)</option>
+            </select>
+          </label>
+          <label class="field-stack"><span>Chart Series Type</span>
+            <select id="csChartStyleMirror" class="select">
+              <option value="candles">Candles</option>
+              <option value="heikin">Heikin-Ashi</option>
+              <option value="hollow">Hollow Candles</option>
+              <option value="bars">OHLC Bars</option>
+              <option value="baseline">Baseline (VWAP)</option>
+              <option value="area">Line / Area</option>
+              <option value="stepline">Step Line</option>
+            </select>
+          </label>
+          <label class="field-stack"><span>Bull Candle / Up Color</span>
+            <div class="controls-group"><input type="color" id="csUpColor" value="#23b87a" class="cs-color" /><button type="button" id="btnCsResetColors" class="btn btn-sm">Theme Default</button></div>
+          </label>
+          <label class="field-stack"><span>Bear Candle / Down Color</span>
+            <input type="color" id="csDownColor" value="#e54858" class="cs-color" />
+          </label>
+          <label class="slider-field"><div class="top"><span>Candle Body Width</span><strong id="valCsBodyW" class="mono">66%</strong></div><input type="range" id="csBodyWidth" min="35" max="92" step="1" value="66" /></label>
+          <label class="slider-field"><div class="top"><span>Right Margin (Future Bars)</span><strong id="valCsRightM" class="mono">4 bars</strong></div><input type="range" id="csRightMargin" min="2" max="20" step="1" value="4" /></label>
+        </div>
+        <div class="controls-group" style="gap:16px;padding-top:4px">
+          <label class="field-inline" style="color:var(--fg);cursor:pointer"><input type="checkbox" id="csShowWicks" checked /><span>Show High/Low Wicks</span></label>
+          <label class="field-inline" style="color:var(--fg);cursor:pointer"><input type="checkbox" id="csShowBorders" checked /><span>Crisp Candle Borders</span></label>
+        </div>
+      </div>
+
+      <!-- PANE 2: INDICATORS & PARAMS -->
+      <div id="csPane-indicators" class="cs-pane hidden">
+        <div class="cs-ind-row">
+          <strong>VWAP Bands</strong>
+          <label class="field-inline"><span>Band σ</span><select id="csVwapBand" class="select"><option value="0">Line Only</option><option value="1" selected>±1.0σ</option><option value="1.5">±1.5σ</option><option value="2">±2.0σ</option></select></label>
+          <label class="field-inline"><span>Color</span><input type="color" id="csVwapColor" value="#3b82f6" class="cs-color" /></label>
+        </div>
+        <div class="cs-ind-row">
+          <strong>Triple EMA Periods</strong>
+          <label class="field-inline"><span>EMA 1</span><input type="number" id="csEma1P" min="2" max="200" value="9" class="input mono" style="width:58px" /><input type="color" id="csEma1Color" value="#14b8a6" class="cs-color" /></label>
+          <label class="field-inline"><span>EMA 2</span><input type="number" id="csEma2P" min="2" max="200" value="21" class="input mono" style="width:58px" /><input type="color" id="csEma2Color" value="#f59e0b" class="cs-color" /></label>
+          <label class="field-inline"><span>EMA 3</span><input type="number" id="csEma3P" min="3" max="250" value="50" class="input mono" style="width:58px" /><input type="color" id="csEma3Color" value="#94a3b8" class="cs-color" /></label>
+        </div>
+        <div class="cs-ind-row">
+          <strong>SuperTrend</strong>
+          <label class="field-inline"><span>ATR Len</span><input type="number" id="csStPeriod" min="3" max="50" value="10" class="input mono" style="width:58px" /></label>
+          <label class="field-inline"><span>Factor</span><input type="number" id="csStMult" min="1" max="8" step="0.2" value="3.0" class="input mono" style="width:62px" /></label>
+        </div>
+        <div class="cs-ind-row">
+          <label class="field-inline" style="color:var(--fg);font-weight:700;cursor:pointer"><input type="checkbox" id="csShowBb" /><span>Bollinger Bands</span></label>
+          <label class="field-inline"><span>Len</span><input type="number" id="csBbPeriod" min="5" max="100" value="20" class="input mono" style="width:58px" /></label>
+          <label class="field-inline"><span>StdDev</span><input type="number" id="csBbStd" min="0.5" max="4" step="0.25" value="2.0" class="input mono" style="width:62px" /></label>
+          <input type="color" id="csBbColor" value="#a855f7" class="cs-color" />
+        </div>
+        <div class="cs-ind-row">
+          <label class="field-inline" style="color:var(--fg);font-weight:700;cursor:pointer"><input type="checkbox" id="csShowVpvr" /><span>Volume Profile (VPVR + POC)</span></label>
+          <label class="field-inline"><span>Rows</span><input type="number" id="csVpvrBins" min="8" max="36" value="18" class="input mono" style="width:58px" /></label>
+          <label class="field-inline"><span>Width %</span><input type="number" id="csVpvrWidth" min="10" max="35" value="18" class="input mono" style="width:58px" /></label>
+          <input type="color" id="csPocColor" value="#eab308" class="cs-color" />
+        </div>
+        <div class="cs-ind-row">
+          <label class="field-inline" style="color:var(--fg);font-weight:700;cursor:pointer"><input type="checkbox" id="csShowOrb" /><span>15m Opening Range (ORB) &amp; Day H/L</span></label>
+          <input type="color" id="csOrbColor" value="#06b6d4" class="cs-color" />
+        </div>
+      </div>
+
+      <!-- PANE 3: LABELS & TEXT -->
+      <div id="csPane-labels" class="cs-pane hidden">
+        <div class="controls-group" style="gap:16px">
+          <label class="field-inline" style="color:var(--fg);font-weight:700;cursor:pointer"><input type="checkbox" id="csTextSelectMode" /><span>Live Selectable DOM Text Layer (drag cursor to select &amp; copy any text inside chart)</span></label>
+          <label class="field-inline" style="color:var(--fg);font-weight:700;cursor:pointer"><input type="checkbox" id="csShowIndTags" checked /><span>Show Selectable Indicator Name &amp; Value Tags on Lines (VWAP, EMA, ST, POC, ORB)</span></label>
+        </div>
+        <div class="cs-grid-2">
+          <label class="slider-field"><div class="top"><span>On-Chart Label &amp; Axis Font Scale</span><strong id="valCsFontScale" class="mono">100%</strong></div><input type="range" id="csFontScale" min="75" max="150" step="5" value="100" /></label>
+          <label class="slider-field"><div class="top"><span>Callout Badge Opacity</span><strong id="valCsBadgeOp" class="mono">94%</strong></div><input type="range" id="csBadgeOpacity" min="50" max="100" step="2" value="94" /></label>
+          <label class="field-stack"><span>Signal &amp; Smart Money Callout Detail</span>
+            <select id="csCalloutMode" class="select">
+              <option value="auto" selected>Auto Collision-Fit (2-Line → Compact)</option>
+              <option value="full">Prefer Full 2-Line Strikes &amp; Levels</option>
+              <option value="compact">Compact 1-Line Badges Only</option>
+            </select>
+          </label>
+          <div class="field-stack"><span>Moved / Hidden Chart Elements</span>
+            <button type="button" id="btnCsRestoreHidden" class="btn btn-sm">↺ Restore All Moved &amp; Hidden Labels/Lines</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- PANE 4: CANVAS & GRID -->
+      <div id="csPane-canvas" class="cs-pane hidden">
+        <div class="cs-grid-2">
+          <label class="field-stack"><span>Grid Lines</span>
+            <select id="csGridMode" class="select">
+              <option value="both" selected>Horizontal &amp; Vertical</option>
+              <option value="h">Horizontal Price Grid Only</option>
+              <option value="v">Vertical Time Grid Only</option>
+              <option value="none">Clean (No Grid)</option>
+            </select>
+          </label>
+          <label class="field-stack"><span>Crosshair Line Style</span>
+            <select id="csCrosshairStyle" class="select">
+              <option value="dashed" selected>Dashed</option>
+              <option value="solid">Solid</option>
+              <option value="dotted">Dotted</option>
+            </select>
+          </label>
+          <label class="slider-field"><div class="top"><span>Grid Line Opacity</span><strong id="valCsGridOp" class="mono">45%</strong></div><input type="range" id="csGridOpacity" min="8" max="85" step="3" value="45" /></label>
+          <label class="slider-field"><div class="top"><span>Watermark Opacity</span><strong id="valCsWmOp" class="mono">6%</strong></div><input type="range" id="csWatermarkOpacity" min="2" max="20" step="1" value="6" /></label>
+        </div>
+        <div class="controls-group" style="gap:16px">
+          <label class="field-inline" style="color:var(--fg);cursor:pointer"><input type="checkbox" id="csShowWatermark" checked /><span>Show Instrument &amp; Timeframe Watermark</span></label>
+          <label class="field-inline" style="color:var(--fg);cursor:pointer"><input type="checkbox" id="csShowSessBreaks" checked /><span>Show Session Date Break Dividers</span></label>
+        </div>
+      </div>
+
+      <div class="controls-group" style="justify-content:space-between;padding-top:8px;border-top:1px solid var(--border)">
+        <div class="controls-group">
+          <button id="btnSnapFromModal" type="button" class="btn btn-sm">📸 Download Chart PNG</button>
+          <button id="btnResetChartCfg" type="button" class="btn btn-sm">↺ Reset All Defaults</button>
+        </div>
+        <button id="btnDoneChartSettings" type="button" class="btn btn-primary btn-sm">Done</button>
+      </div>
+    </div>
+  </div>
+
   <div id="atmAlertStack" class="atm-alert-stack mono" aria-live="assertive"></div>
   <div id="toastBanner" class="toast-banner mono hidden" role="status" aria-live="polite"></div>
 
-  <script src="/assets/app.0e889f3b.js"></script>
+  <script src="/assets/app.fd64b925.js"></script>
 </body>
 </html>
