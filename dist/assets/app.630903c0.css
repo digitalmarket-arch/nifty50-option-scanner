@@ -1088,3 +1088,117 @@ tr.atm-row { background: var(--surface-hover); font-weight: 700; }
 .chart-refresh-spin { animation: chartSpin360 460ms cubic-bezier(0.22, 1, 0.36, 1); }
 @keyframes chartRefreshPulse { 0%, 100% { box-shadow: none; } 40% { box-shadow: 0 0 0 2px var(--accent), 0 0 16px color-mix(in srgb, var(--accent) 38%, transparent); } }
 .chart-refresh-flash { animation: chartRefreshPulse 600ms ease-out; }
+
+#mainChart.cursor-pointer, .atm-twin-wrap canvas.cursor-pointer { cursor: pointer; }
+#mainChart.cursor-move { cursor: move; }
+.chart-selectable-text, .chart-selectable-text *, .chart-tooltip, .chart-tooltip *, .mon-card, .mon-card * {
+  user-select: text;
+  -webkit-user-select: text;
+}
+.chart-dom-text-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 8;
+  pointer-events: none;
+  overflow: hidden;
+}
+.chart-dom-label {
+  position: absolute;
+  pointer-events: auto;
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: text;
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1.25;
+  white-space: nowrap;
+  color: #ffffff;
+  background: rgba(15, 23, 42, 0.88);
+  border: 1px solid var(--accent);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+  transition: box-shadow 100ms ease, transform 100ms ease;
+}
+.chart-dom-label:hover {
+  z-index: 12;
+  box-shadow: 0 0 0 2px var(--accent), 0 4px 12px rgba(0, 0, 0, 0.45);
+}
+.chart-dom-label::selection {
+  background: var(--accent);
+  color: #ffffff;
+}
+.chart-obj-inspector {
+  position: absolute;
+  top: 8px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 16;
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  max-width: calc(100% - 96px);
+  padding: 5px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--accent);
+  background: color-mix(in srgb, var(--surface) 95%, var(--bg));
+  backdrop-filter: blur(8px);
+  box-shadow: var(--shadow-md);
+  font-size: 11px;
+  pointer-events: auto;
+}
+.obj-insp-kind {
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--accent) 20%, transparent);
+  color: var(--accent);
+  font-weight: 800;
+  font-size: 10px;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+}
+.obj-insp-selectable {
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: text;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  color: var(--fg);
+  font-weight: 700;
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.obj-insp-input {
+  width: 132px;
+  padding: 2px 6px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--fg);
+  font-size: 11px;
+  font-family: var(--font-sans);
+}
+.obj-insp-color, .cs-color {
+  width: 24px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: transparent;
+  cursor: pointer;
+}
+.cs-modal-card { max-width: 640px; max-height: 90vh; overflow-y: auto; }
+.cs-tab-bar { display: flex; flex-wrap: wrap; gap: 4px; padding: 3px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg); }
+.cs-tab-btn { flex: 1; min-width: 110px; padding: 5px 8px; border-radius: 6px; border: 0; background: transparent; color: var(--fg-muted); font-size: 11.5px; font-weight: 700; cursor: pointer; }
+.cs-tab-btn.active { background: var(--accent); color: var(--accent-fg); }
+.cs-pane { display: flex; flex-direction: column; gap: 10px; padding-top: 2px; }
+.cs-grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+@media (max-width: 600px) { .cs-grid-2 { grid-template-columns: 1fr; } }
+.cs-ind-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 10px; border-radius: 7px; border: 1px solid var(--border); background: var(--surface-2); font-size: 12px; }
+#btnTextSelectMode.active { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }

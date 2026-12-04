@@ -10,6 +10,7 @@ import {
   resetCircuitBreaker,
 } from './api.js';
 import {
+  CHART_CFG_STORAGE_KEY,
   TF_OPTIONS,
   TWIN_BARS_DEFAULT,
   TWIN_BARS_MAX,
@@ -20,6 +21,7 @@ import {
   drawMainChart,
   drawOiWallChart,
   drawSubChart,
+  ensureChartCfg,
   findBarIdxForHover,
   fmtDateDow,
   fmtDateFull,
@@ -30,6 +32,8 @@ import {
   getOptionSpecForTf,
   getSpotSeriesForTf,
   getTwinViewport,
+  hitTestChartScene,
+  makeDefaultChartCfg,
 } from './chart.js';
 import { initCustomizer } from './customize.js';
 
@@ -55,6 +59,26 @@ const BROKER_CRED_SPEC = {
   ],
 };
 
+function loadInitialChartCfgWeb() {
+  const base = makeDefaultChartCfg();
+  try {
+    const raw = JSON.parse(localStorage.getItem(CHART_CFG_STORAGE_KEY) || 'null');
+    if (raw && typeof raw === 'object') {
+      Object.assign(base, raw);
+      for (const mk of ['lineStyles', 'labelStyles', 'labelOffsets', 'hiddenItems']) {
+        base[mk] = (raw[mk] && typeof raw[mk] === 'object') ? { ...raw[mk] } : {};
+      }
+    }
+  } catch (_) { /* ignore */ }
+  return base;
+}
+
+function saveChartCfgWeb() {
+  try {
+    localStorage.setItem(CHART_CFG_STORAGE_KEY, JSON.stringify(ensureChartCfg(ui)));
+  } catch (_) { /* ignore */ }
+}
+
 const ui = {
   visibleBars: 68,
   subBars: null,
@@ -76,9 +100,9 @@ const ui = {
   dragStartYPan: 0,
   yScaleMult: 1.0,
   yPanPrice: 0,
-  chartInstrument: 'spot', // 'spot' | 'ce_itm' | 'ce_atm' | 'ce_otm' | 'pe_itm' | 'pe_atm' | 'pe_otm'
-  chartStyle: 'candles',   // 'candles' | 'heikin' | 'hollow' | 'area'
-  ticketMoneyness: 'itm',  // 'itm' | 'atm' | 'otm'
+  chartInstrument: 'spot',
+  chartStyle: 'candles',
+  ticketMoneyness: 'itm',
   showVwap: true,
   showEma: true,
   showSt: true,
@@ -89,11 +113,18 @@ const ui = {
   showSmartMoney: true,
   smartFilter: 'all',
   lastSmartMoney: null,
-  activeTool: 'crosshair', // 'crosshair' | 'trendline' | 'hline' | 'fib' | 'measure' | 'rr_long' | 'rr_short'
+  activeTool: 'crosshair',
   magnet: false,
-  drawings: {},            // keyed by chartInstrument
+  drawings: {},
   draftDrawing: null,
   measureBox: null,
+  chartCfg: loadInitialChartCfgWeb(),
+  chartScene: {},
+  hoveredChartObj: null,
+  selectedChartObj: null,
+  dragObjState: null,
+  pendingLineClick: null,
+  emptyClickStart: null,
   isFullscreen: false,
   barCountdownText: '04:00',
   lastBarSeqBase: null,
@@ -111,14 +142,14 @@ const ui = {
   sliderBusy: false,
   btData: null,
   btSeed: 2026,
-  twinBars: 42,            // ATM CE/PE twin charts: bars shown (always pinned to live edge)
+  twinBars: 42,
   hoverKey: null,
   syncTf: true,
   chartTfs: { main: 5, sub: 5, ce_atm: 5, pe_atm: 5 },
   twinHoverKey: null,
   twinHoverY: -1,
   twinShowLevels: true,
-  chartFocus: false,       // pointer over chart panel => arrow-key navigation enabled
+  chartFocus: false,
   twinPinchDist: 0,
   twinPinchBars: 42,
 };
@@ -313,7 +344,7 @@ function renderHeader(data) {
   const c = active.candles[idx];
   const m = (active.meta || data.bar_meta || [])[idx] || {};
   const modeTag = $('chartModeTag');
-  const styleBadge = ui.chartStyle === 'heikin' ? ' · HA' : ui.chartStyle === 'hollow' ? ' · Hollow' : ui.chartStyle === 'area' ? ' · Area' : '';
+  const styleBadge = ui.chartStyle === 'heikin' ? ' · HA' : ui.chartStyle === 'hollow' ? ' · Hollow' : ui.chartStyle === 'bars' ? ' · OHLC' : ui.chartStyle === 'baseline' ? ' · Baseline' : ui.chartStyle === 'area' ? ' · Area' : ui.chartStyle === 'stepline' ? ' · Step' : '';
   const tfLbl = fmtTf(active.tfMin);
   if ($('chartStreamDate') && c) {
     const dStr = c.date || data.stream_date || '';
@@ -820,25 +851,107 @@ function updateToolUi() {
   });
   $('btnMagnet').classList.toggle('magnet-on', ui.magnet);
   $('btnJumpLive').classList.toggle('hidden', ui.panOffset <= 0);
+  const cfg = ensureChartCfg(ui);
+  if ($('btnTextSelectMode')) $('btnTextSelectMode').classList.toggle('active', Boolean(cfg.textSelectMode));
 
   const isManualY = Math.abs(ui.yScaleMult - 1.0) > 0.02 || Math.abs(ui.yPanPrice) > 0.01;
   $('btnAutoScale').classList.toggle('btn-primary', isManualY);
 
   const count = getInstDrawings().length;
   const hints = {
-    crosshair: 'Drag to pan · Scroll to zoom · Drag Y-axis to scale · Shift+Drag to measure',
+    crosshair: 'Click any label or indicator line to select/customize · Drag to pan · Scroll to zoom · Shift+Drag to measure',
     trendline: ui.draftDrawing ? 'Trendline: Click or release second anchor point (Esc to cancel)' : 'Trendline (T): Click or drag between 2 points',
     hline: 'Horizontal S/R Line (H): Click anywhere on chart to mark level',
     fib: ui.draftDrawing ? 'Fibonacci: Click or release swing end point (Esc to cancel)' : 'Fibonacci Retracement (F): Click or drag from swing high to swing low',
+    rect: ui.draftDrawing ? 'Price Zone Box: Click or release opposite corner (Esc to cancel)' : 'Price Zone Box (B): Click or drag to mark Supply/Demand rectangle',
+    text: 'Text Label (X): Click anywhere on chart to place an editable, draggable callout note',
     measure: ui.draftDrawing ? 'Measure Ruler: Click or release end point to pin measurement' : 'Measure Ruler (M): Click or drag to measure pts, %, bars & 1-Lot ₹ P&L',
     rr_long: 'Long Position R:R Box (R): Click entry price to drop 1:2 Target/SL zone',
     rr_short: 'Short Position R:R Box (S): Click entry price to drop 1:2 Target/SL zone',
   };
   const extras = [];
+  if (cfg.textSelectMode) extras.push('SELECTABLE TEXT ON');
   if (ui.magnet) extras.push('MAGNET ON');
+  if (cfg.scaleMode && cfg.scaleMode !== 'regular') extras.push(`${cfg.scaleMode.toUpperCase()} SCALE`);
   if (isManualY) extras.push(`Y ${ui.yScaleMult.toFixed(1)}x`);
   if (count > 0) extras.push(`${count} drawing${count > 1 ? 's' : ''}`);
   $('tvToolHint').textContent = extras.length ? `${hints[ui.activeTool] || hints.crosshair} · [${extras.join(' · ')}]` : (hints[ui.activeTool] || hints.crosshair);
+  renderChartObjInspectorWeb();
+}
+
+function normalizeHexColor(c, fallback = '#3b82f6') {
+  if (typeof c === 'string' && /^#[0-9a-fA-F]{6}$/.test(c.trim())) return c.trim();
+  if (typeof c === 'string' && /^#[0-9a-fA-F]{3}$/.test(c.trim())) {
+    const s = c.trim();
+    return `#${s[1]}${s[1]}${s[2]}${s[2]}${s[3]}${s[3]}`;
+  }
+  return fallback;
+}
+
+function getSelectedSceneItemWeb() {
+  if (!ui.selectedChartObj || !ui.chartScene) return null;
+  const sc = ui.chartScene[ui.selectedChartObj.chart];
+  if (!sc || !Array.isArray(sc.items)) return ui.selectedChartObj;
+  return sc.items.find(x => x.id === ui.selectedChartObj.id) || ui.selectedChartObj;
+}
+
+function renderChartObjInspectorWeb() {
+  const bar = $('chartObjInspector');
+  if (!bar) return;
+  const item = getSelectedSceneItemWeb();
+  if (!item) {
+    bar.classList.add('hidden');
+    return;
+  }
+  bar.classList.remove('hidden');
+  if ($('objInspKindBadge')) {
+    $('objInspKindBadge').textContent = item.kind === 'line' ? 'INDICATOR' : item.kind === 'drawing' ? (item.subKind || 'DRAWING').toUpperCase() : (item.isRefLine ? 'LEVEL' : 'LABEL');
+  }
+  if ($('objInspText')) {
+    $('objInspText').textContent = item.text || item.title || item.id;
+    $('objInspText').title = item.text || item.title || '';
+  }
+  const inTxt = $('objInspCustomText');
+  if (inTxt) {
+    const canText = item.kind === 'label' || item.kind === 'drawing';
+    inTxt.classList.toggle('hidden', !canText);
+    if (canText && document.activeElement !== inTxt) {
+      inTxt.value = item.customText || '';
+    }
+  }
+  if ($('objInspColor')) {
+    $('objInspColor').value = normalizeHexColor(item.color, '#3b82f6');
+  }
+  if ($('objInspSizeVal')) {
+    if (item.kind === 'line') {
+      $('objInspSizeVal').textContent = `${Number(item.width || 1.6).toFixed(1)}px`;
+    } else if (item.kind === 'drawing' && item.subKind !== 'text') {
+      $('objInspSizeVal').textContent = `${Number(item.width || 1.6).toFixed(1)}px`;
+    } else {
+      $('objInspSizeVal').textContent = `${Number(item.scale || 1.0).toFixed(2)}x`;
+    }
+  }
+  if ($('objInspDash')) {
+    const hasDash = item.kind === 'line' || item.isRefLine || (item.kind === 'drawing' && item.subKind !== 'text');
+    $('objInspDash').classList.toggle('hidden', !hasDash);
+    const dName = item.dash || 'solid';
+    $('objInspDash').textContent = dName === 'dashed' ? '- - -' : dName === 'dotted' ? '···' : '───';
+  }
+}
+
+function selectChartObjWeb(chartKey, hit, focusInput = false) {
+  if (!hit) {
+    ui.selectedChartObj = null;
+    renderChartObjInspectorWeb();
+    redrawCharts();
+    return;
+  }
+  ui.selectedChartObj = { chart: chartKey, ...hit };
+  redrawCharts();
+  renderChartObjInspectorWeb();
+  if (focusInput && $('objInspCustomText') && !$('objInspCustomText').classList.contains('hidden')) {
+    setTimeout(() => { $('objInspCustomText').focus(); $('objInspCustomText').select(); }, 15);
+  }
 }
 
 const TWIN_IDS = { ce_atm: 'atmCeChart', pe_atm: 'atmPeChart' };
@@ -1606,7 +1719,7 @@ function renderAll(data) {
   syncControlSelects(data);
   renderMoneynessStrip(data);
   renderAtmTwinHeaders(data);
-  if (!ui.isDragging && !ui.isDraggingY && !ui.isShiftMeasure) {
+  if (!ui.isDragging && !ui.isDraggingY && !ui.isShiftMeasure && !ui.dragObjState) {
     drawMainChart($('mainChart'), data, ui);
     drawSubChart($('subChart'), data, ui);
     updateToolUi();
@@ -1727,6 +1840,7 @@ document.querySelectorAll('.mon-pick-btn').forEach((b) => {
 // --- TradingView Chart Style, Auto Y, Jump Live, Fullscreen & Drawing Toolbar ---
 $('selChartStyle').addEventListener('change', (e) => {
   ui.chartStyle = e.target.value;
+  if ($('csChartStyleMirror')) $('csChartStyleMirror').value = ui.chartStyle;
   if (ui.latestData) {
     redrawCharts();
     renderHeader(ui.latestData);
@@ -1786,25 +1900,25 @@ $('btnDrawClear').addEventListener('click', () => {
 // --- Engine Controls ---
 $('btnPlayPause').addEventListener('click', () => {
   if (!ui.latestData) return;
-  postControl({ playing: !ui.latestData.playing }).then(renderAll);
+  postControl({ playing: !ui.latestData.playing }).then(renderAll).catch(() => {});
 });
-$('btnStepBar').addEventListener('click', () => postControl({ step_bar: true }).then(renderAll));
-$('selSpeed').addEventListener('change', (e) => postControl({ speed_ms: Number(e.target.value) }).then(renderAll));
-$('selRegime').addEventListener('change', (e) => postControl({ regime: e.target.value, step_bar: true }).then(renderAll));
+$('btnStepBar').addEventListener('click', () => postControl({ step_bar: true }).then(renderAll).catch(() => {}));
+$('selSpeed').addEventListener('change', (e) => postControl({ speed_ms: Number(e.target.value) }).then(renderAll).catch(() => {}));
+$('selRegime').addEventListener('change', (e) => postControl({ regime: e.target.value, step_bar: true }).then(renderAll).catch(() => {}));
 function setWebChartTimeframe(target, tfVal) {
   const tf = TF_OPTIONS.includes(Number(tfVal)) ? Number(tfVal) : 5;
   if (ui.syncTf || target === 'global') {
     ui.chartTfs = { main: tf, sub: tf, ce_atm: tf, pe_atm: tf };
     ui.panOffset = 0;
     saveTfPrefsWeb(tf);
-    postControl({ timeframe_min: tf }).then(renderAll);
+    postControl({ timeframe_min: tf }).then(renderAll).catch(() => {});
     return;
   }
   if (target === 'main') {
     ui.chartTfs.main = tf;
     ui.panOffset = 0;
     saveTfPrefsWeb(tf);
-    postControl({ timeframe_min: tf }).then(renderAll);
+    postControl({ timeframe_min: tf }).then(renderAll).catch(() => {});
     return;
   }
   if (target === 'sub') ui.chartTfs.sub = tf;
@@ -1822,7 +1936,7 @@ function toggleWebTfSync(anchor = 'main') {
     ui.panOffset = 0;
     saveTfPrefsWeb(refTf);
     showToast(`🔗 All charts synced to ${fmtTf(refTf)}`, 'ok');
-    postControl({ timeframe_min: refTf }).then(renderAll);
+    postControl({ timeframe_min: refTf }).then(renderAll).catch(() => {});
   } else {
     saveTfPrefsWeb(ui.latestData ? ui.latestData.timeframe_min : 5);
     if (ui.latestData) renderAll(ui.latestData);
@@ -1844,7 +1958,7 @@ $('selExpiry').addEventListener('change', (e) => {
     ui.yScaleMult = 1;
     ui.yPanPrice = 0;
   }
-  postControl({ expiry_iso: iso, dte_days: Number(dte) }).then(renderAll);
+  postControl({ expiry_iso: iso, dte_days: Number(dte) }).then(renderAll).catch(() => {});
 });
 $('btnExportCsv').addEventListener('click', () => { window.location.href = '/api/export/csv'; });
 
@@ -1866,6 +1980,21 @@ $('btnTheme').addEventListener('click', () => {
   if (!el) return;
   el.addEventListener('change', (e) => {
     ui[key] = e.target.checked;
+    if (ui.latestData) redrawCharts();
+  });
+});
+[
+  ['chkBb', 'showBb', 'csShowBb'],
+  ['chkVpvr', 'showVpvr', 'csShowVpvr'],
+  ['chkOrb', 'showOrb', 'csShowOrb'],
+].forEach(([id, cfgKey, modalId]) => {
+  const el = $(id);
+  if (!el) return;
+  el.checked = Boolean(ensureChartCfg(ui)[cfgKey]);
+  el.addEventListener('change', (e) => {
+    ensureChartCfg(ui)[cfgKey] = e.target.checked;
+    if ($(modalId)) $(modalId).checked = e.target.checked;
+    saveChartCfgWeb();
     if (ui.latestData) redrawCharts();
   });
 });
@@ -2345,6 +2474,8 @@ function setCanvasCursor(mode) {
   mainCanvas.classList.toggle('cursor-ns', mode === 'ns');
   mainCanvas.classList.toggle('cursor-grab', mode === 'grab');
   mainCanvas.classList.toggle('cursor-grabbing', mode === 'grabbing');
+  mainCanvas.classList.toggle('cursor-pointer', mode === 'pointer');
+  mainCanvas.classList.toggle('cursor-move', mode === 'move');
 }
 
 mainCanvas.addEventListener('mousemove', (e) => {
@@ -2363,6 +2494,50 @@ mainCanvas.addEventListener('mousemove', (e) => {
     setCanvasCursor('ns');
     redrawCharts();
     return;
+  }
+
+  // 1b. Dragging a selected chart text/label OR user drawing!
+  if (ui.dragObjState) {
+    const st = ui.dragObjState;
+    const dx = e.clientX - st.startClientX;
+    const dy = e.clientY - st.startClientY;
+    if (Math.hypot(dx, dy) > 3) st.moved = true;
+    if (st.moved) {
+      const cfg = ensureChartCfg(ui);
+      if (st.kind === 'label') {
+        cfg.labelOffsets[st.hit.id] = { dx: Math.round(st.origOffset.dx + dx), dy: Math.round(st.origOffset.dy + dy) };
+      } else if (st.kind === 'drawing' && st.drawingRef && st.origDrawing) {
+        const d = st.drawingRef;
+        const orig = st.origDrawing;
+        const barDelta = (dx / Math.max(vp.plotW, 1)) * vp.totalSlots;
+        const priceDelta = vp.priceFromY(st.startPy + dy) - vp.priceFromY(st.startPy);
+        if (st.activeHandle === 'p1' && d.p1) {
+          d.p1 = resolveChartPoint(vp, Math.max(vp.padL, Math.min(vp.w - vp.padR, px)), py);
+        } else if (st.activeHandle === 'p2' && d.p2) {
+          d.p2 = resolveChartPoint(vp, Math.max(vp.padL, Math.min(vp.w - vp.padR, px)), py);
+        } else if (d.type === 'hline') {
+          d.price = orig.price + priceDelta;
+        } else if (d.type === 'text' && orig.p1) {
+          d.p1 = { ...orig.p1, idx: Math.max(0, Math.min(vp.total - 1, Math.round(orig.p1.idx + barDelta))), price: orig.p1.price + priceDelta };
+        } else if (orig.p1 && orig.p2) {
+          const bShift = Math.round(barDelta);
+          d.p1 = { ...orig.p1, idx: Math.max(0, Math.min(vp.total + 12, orig.p1.idx + bShift)), price: orig.p1.price + priceDelta };
+          d.p2 = { ...orig.p2, idx: Math.max(0, Math.min(vp.total + 12, orig.p2.idx + bShift)), price: orig.p2.price + priceDelta };
+        } else if (d.type === 'rr_long' || d.type === 'rr_short') {
+          const bShift = Math.round(barDelta);
+          d.entryIdx = Math.max(0, orig.entryIdx + bShift);
+          d.endIdx = Math.max(d.entryIdx + 4, orig.endIdx + bShift);
+          d.entry = orig.entry + priceDelta;
+          d.sl = orig.sl + priceDelta;
+          d.target = orig.target + priceDelta;
+        }
+      }
+      setCanvasCursor('move');
+      tooltip.classList.add('hidden');
+      redrawCharts();
+      renderChartObjInspectorWeb();
+      return;
+    }
   }
 
   // 2. Shift+Drag instant Measure Ruler
@@ -2390,9 +2565,11 @@ mainCanvas.addEventListener('mousemove', (e) => {
     return;
   }
 
-  // 4. Cursor mode feedback (Y-axis zone vs Pan vs Drawing Tool)
+  // 4. Cursor mode feedback (Y-axis zone vs Selectable Label/Line vs Pan vs Drawing Tool)
   if (px >= vp.w - vp.padR) {
-    setCanvasCursor('ns');
+    const axisHit = hitTestChartScene(ui.chartScene.main, px, py);
+    ui.hoveredChartObj = axisHit ? { chart: 'main', ...axisHit } : null;
+    setCanvasCursor(axisHit ? 'pointer' : 'ns');
     tooltip.classList.add('hidden');
     ui.hoverIdx = -1;
     ui.hoverKey = null;
@@ -2401,7 +2578,18 @@ mainCanvas.addEventListener('mousemove', (e) => {
     redrawCharts();
     return;
   }
-  setCanvasCursor(ui.activeTool === 'crosshair' && !e.shiftKey ? 'grab' : 'crosshair');
+
+  let sceneHit = null;
+  if (ui.activeTool === 'crosshair' && !e.shiftKey && ui.chartScene.main) {
+    sceneHit = hitTestChartScene(ui.chartScene.main, px, py);
+  }
+  ui.hoveredChartObj = sceneHit ? { chart: 'main', ...sceneHit } : null;
+  if (sceneHit) {
+    const isSelDraggable = ui.selectedChartObj && ui.selectedChartObj.id === sceneHit.id && (sceneHit.kind === 'label' || sceneHit.kind === 'drawing');
+    setCanvasCursor(isSelDraggable ? 'move' : 'pointer');
+  } else {
+    setCanvasCursor(ui.activeTool === 'crosshair' && !e.shiftKey ? 'grab' : 'crosshair');
+  }
 
   // 5. Crosshair & Live Draft Drawing rubber-band preview
   const clampedX = Math.max(vp.padL, Math.min(vp.w - vp.padR, px));
@@ -2425,6 +2613,7 @@ mainCanvas.addEventListener('mousemove', (e) => {
 });
 
 mainCanvas.addEventListener('mousedown', (e) => {
+  if (e.button !== 0) return;
   const data = ui.latestData;
   if (!data || !data.candles.length) return;
   const vp = getChartViewport(mainCanvas, data, ui);
@@ -2433,8 +2622,10 @@ mainCanvas.addEventListener('mousedown', (e) => {
   const px = e.clientX - rect.left;
   const py = e.clientY - rect.top;
 
-  // Y-Axis drag scaling
+  // Y-Axis drag scaling (or selecting Live LTP pill on right axis)
   if (px >= vp.w - vp.padR) {
+    const axisHit = hitTestChartScene(ui.chartScene.main, px, py);
+    if (axisHit) selectChartObjWeb('main', axisHit, false);
     ui.isDraggingY = true;
     ui.dragStartY = e.clientY;
     ui.dragStartYScale = ui.yScaleMult;
@@ -2452,12 +2643,33 @@ mainCanvas.addEventListener('mousedown', (e) => {
     return;
   }
 
-  // Clear previous transient Shift+Drag measure box on plain click
   if (ui.measureBox && ui.activeTool === 'crosshair') {
     ui.measureBox = null;
   }
 
   if (ui.activeTool === 'crosshair') {
+    const hit = hitTestChartScene(ui.chartScene.main, px, py);
+    if (hit && (hit.kind === 'label' || hit.kind === 'drawing')) {
+      selectChartObjWeb('main', hit, false);
+      const cfg = ensureChartCfg(ui);
+      ui.dragObjState = {
+        kind: hit.kind,
+        hit,
+        activeHandle: hit.activeHandle || null,
+        startClientX: e.clientX,
+        startClientY: e.clientY,
+        startPx: px,
+        startPy: py,
+        moved: false,
+        origOffset: { ...(cfg.labelOffsets[hit.id] || { dx: 0, dy: 0 }) },
+        drawingRef: hit.drawingRef || null,
+        origDrawing: hit.drawingRef ? JSON.parse(JSON.stringify(hit.drawingRef)) : null,
+      };
+      setCanvasCursor('move');
+      return;
+    }
+    ui.pendingLineClick = hit ? { hit, x: e.clientX, y: e.clientY } : null;
+    ui.emptyClickStart = !hit ? { x: e.clientX, y: e.clientY } : null;
     ui.isDragging = true;
     ui.dragStartX = e.clientX;
     ui.dragStartY = e.clientY;
@@ -2467,21 +2679,37 @@ mainCanvas.addEventListener('mousedown', (e) => {
     return;
   }
 
-  // 1-Click Tools: Horizontal S/R Line & Long/Short R:R Boxes
-  if (ui.activeTool === 'hline') {
-    getInstDrawings().push({ type: 'hline', price: pt.price });
+  // 1-Click Tools: Text Label, Horizontal S/R Line & Long/Short R:R Boxes
+  if (ui.activeTool === 'text') {
+    const newId = `drw_txt_${Date.now()}`;
+    const pStr = vp.isOptionChart ? `₹${pt.price.toFixed(1)}` : Math.round(pt.price).toLocaleString('en-IN');
+    const newObj = { id: newId, type: 'text', p1: pt, text: `📌 Note @ ${pStr}`, color: '#3b82f6', scale: 1.0 };
+    getInstDrawings().push(newObj);
     setActiveTool('crosshair');
+    const createdHit = (ui.chartScene.main?.items || []).find(x => x.id === newId) || { id: newId, kind: 'drawing', subKind: 'text', text: newObj.text, customText: newObj.text, color: newObj.color, scale: 1.0, drawingRef: newObj };
+    selectChartObjWeb('main', createdHit, true);
+    return;
+  }
+  if (ui.activeTool === 'hline') {
+    const newId = `drw_hl_${Date.now()}`;
+    const newObj = { id: newId, type: 'hline', price: pt.price };
+    getInstDrawings().push(newObj);
+    setActiveTool('crosshair');
+    const createdHit = (ui.chartScene.main?.items || []).find(x => x.id === newId);
+    if (createdHit) selectChartObjWeb('main', createdHit, false);
     return;
   }
   if (ui.activeTool === 'rr_long' || ui.activeTool === 'rr_short') {
-    getInstDrawings().push(createRrBox(ui.activeTool, pt, vp, data));
+    const newObj = { id: `drw_rr_${Date.now()}`, ...createRrBox(ui.activeTool, pt, vp, data) };
+    getInstDrawings().push(newObj);
     setActiveTool('crosshair');
     return;
   }
 
-  // 2-Point Tools: Trendline, Fibonacci Retracement, Persistent Measure Ruler
+  // 2-Point Tools: Trendline, Fibonacci Retracement, Price Zone Box (rect), Persistent Measure Ruler
   if (!ui.draftDrawing) {
     ui.draftDrawing = {
+      id: `drw_${ui.activeTool}_${Date.now()}`,
       type: ui.activeTool,
       p1: pt,
       p2: pt,
@@ -2496,11 +2724,33 @@ mainCanvas.addEventListener('mousedown', (e) => {
     getInstDrawings().push(committed);
     ui.draftDrawing = null;
     setActiveTool('crosshair');
+    const createdHit = (ui.chartScene.main?.items || []).find(x => x.id === committed.id);
+    if (createdHit) selectChartObjWeb('main', createdHit, false);
   }
 });
 
 window.addEventListener('mouseup', (e) => {
   let didReleaseDrag = false;
+  if (ui.dragObjState) {
+    if (ui.dragObjState.moved) saveChartCfgWeb();
+    ui.dragObjState = null;
+    setCanvasCursor('pointer');
+    didReleaseDrag = true;
+  }
+  if (ui.pendingLineClick) {
+    const dist = Math.hypot(e.clientX - ui.pendingLineClick.x, e.clientY - ui.pendingLineClick.y);
+    if (dist <= 5) {
+      selectChartObjWeb('main', ui.pendingLineClick.hit, false);
+    }
+    ui.pendingLineClick = null;
+  }
+  if (ui.emptyClickStart) {
+    const dist = Math.hypot(e.clientX - ui.emptyClickStart.x, e.clientY - ui.emptyClickStart.y);
+    if (dist <= 4 && ui.selectedChartObj) {
+      selectChartObjWeb('main', null, false);
+    }
+    ui.emptyClickStart = null;
+  }
   if (ui.isDraggingY) {
     ui.isDraggingY = false;
     setCanvasCursor('crosshair');
@@ -2513,11 +2763,9 @@ window.addEventListener('mouseup', (e) => {
   }
   if (ui.isShiftMeasure) {
     ui.isShiftMeasure = false;
-    // Keep measureBox visible until next click or Esc so user can read the numbers!
     didReleaseDrag = true;
   }
   if (didReleaseDrag) redrawCharts();
-  // Support drag-release completion for 2-point drawing tools!
   if (ui.draftDrawing && ui.latestData) {
     const rect = mainCanvas.getBoundingClientRect();
     const px = e.clientX - rect.left;
@@ -2532,6 +2780,8 @@ window.addEventListener('mouseup', (e) => {
       getInstDrawings().push(committed);
       ui.draftDrawing = null;
       setActiveTool('crosshair');
+      const createdHit = (ui.chartScene.main?.items || []).find(x => x.id === committed.id);
+      if (createdHit) selectChartObjWeb('main', createdHit, false);
     }
   }
 });
@@ -2541,6 +2791,14 @@ mainCanvas.addEventListener('dblclick', (e) => {
   if (!vp) return;
   const rect = mainCanvas.getBoundingClientRect();
   const px = e.clientX - rect.left;
+  const py = e.clientY - rect.top;
+  if (px < vp.w - vp.padR) {
+    const hit = hitTestChartScene(ui.chartScene.main, px, py);
+    if (hit) {
+      selectChartObjWeb('main', hit, true);
+      return;
+    }
+  }
   if (px >= vp.w - vp.padR || ui.activeTool === 'crosshair') {
     ui.yScaleMult = 1.0;
     ui.yPanPrice = 0;
@@ -2553,6 +2811,7 @@ mainCanvas.addEventListener('mouseleave', () => {
   ui.hoverKey = null;
   ui.hoverX = -1;
   ui.hoverY = -1;
+  ui.hoveredChartObj = null;
   tooltip.classList.add('hidden');
   setCanvasCursor('crosshair');
   if (ui.latestData) {
@@ -2691,10 +2950,22 @@ window.addEventListener('keydown', (e) => {
     closeModal();
     return;
   }
+  if (k === 'escape' && $('chartSettingsModal') && !$('chartSettingsModal').classList.contains('hidden')) {
+    $('chartSettingsModal').classList.add('hidden');
+    return;
+  }
 
   const tag = (e.target && e.target.tagName) || '';
   if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
 
+  if ((e.ctrlKey || e.metaKey) && k === 'c' && ui.selectedChartObj) {
+    const domSel = window.getSelection ? String(window.getSelection().toString() || '').trim() : '';
+    if (!domSel && $('objInspCopy')) {
+      e.preventDefault();
+      $('objInspCopy').click();
+      return;
+    }
+  }
   if ((e.ctrlKey || e.metaKey) && k === 'z') {
     e.preventDefault();
     $('btnDrawUndo').click();
@@ -2707,11 +2978,19 @@ window.addEventListener('keydown', (e) => {
   }
   if (e.ctrlKey || e.metaKey || e.altKey) return;
 
+  if ((k === 'delete' || k === 'backspace') && ui.selectedChartObj && $('objInspHideDel')) {
+    e.preventDefault();
+    $('objInspHideDel').click();
+    return;
+  }
+
   if (k === 'escape') {
     if (ui.draftDrawing || ui.measureBox) {
       ui.draftDrawing = null;
       ui.measureBox = null;
       redrawCharts();
+    } else if (ui.selectedChartObj) {
+      selectChartObjWeb('main', null, false);
     } else if (ui.activeTool !== 'crosshair') {
       setActiveTool('crosshair');
     } else if (ui.isFullscreen) {
@@ -2743,6 +3022,10 @@ window.addEventListener('keydown', (e) => {
     setActiveTool('hline');
   } else if (k === 'f') {
     setActiveTool('fib');
+  } else if (k === 'b') {
+    setActiveTool('rect');
+  } else if (k === 'x') {
+    setActiveTool('text');
   } else if (k === 'm') {
     setActiveTool('measure');
   } else if (k === 'r') {
@@ -2766,7 +3049,7 @@ function refreshBarCountdown() {
       : `📅 ${fmtDateDow(sDate)} · ${timeStr} IST`;
   }
   ui.barCountdownText = countdownForTf(ui.latestData, getChartTf(ui.latestData, ui, 'main'));
-  if (ui.latestData && !ui.isDragging && !ui.isDraggingY) {
+  if (ui.latestData && !ui.isDragging && !ui.isDraggingY && !ui.dragObjState) {
     drawMainChart($('mainChart'), ui.latestData, ui);
     drawAtmTwins();
   }
@@ -2905,11 +3188,20 @@ Object.entries(TWIN_IDS).forEach(([key, id]) => {
     return Math.max(vp.startIdx, Math.min(vp.endIdx - 1, Math.round(vp.barFromX(px))));
   };
   cv.addEventListener('mousemove', (e) => {
+    const r = cv.getBoundingClientRect();
+    const px = e.clientX - r.left, py = e.clientY - r.top;
+    const tHit = ui.chartScene && ui.chartScene[key] ? hitTestChartScene(ui.chartScene[key], px, py) : null;
+    ui.hoveredChartObj = tHit ? { chart: key, ...tHit } : null;
+    cv.classList.toggle('cursor-pointer', Boolean(tHit));
     const idx = barAt(e.clientX);
-    if (idx === null) { if (ui.twinHoverKey === key) clearTwinHover(); return; }
-    syncHoverToBar(idx, key, e.clientY - cv.getBoundingClientRect().top);
+    if (idx === null) { if (ui.twinHoverKey === key) clearTwinHover(); else if (tHit) drawAtmTwinChart(cv, ui.latestData, ui, key); return; }
+    syncHoverToBar(idx, key, py);
   });
-  cv.addEventListener('mouseleave', clearTwinHover);
+  cv.addEventListener('mouseleave', () => {
+    ui.hoveredChartObj = null;
+    cv.classList.remove('cursor-pointer');
+    clearTwinHover();
+  });
   cv.addEventListener('wheel', (e) => {
     e.preventDefault();
     const curB = getTwinBarsForLegWeb(key);
@@ -2917,7 +3209,15 @@ Object.entries(TWIN_IDS).forEach(([key, id]) => {
     if (ui.twinLegBars && ui.twinLegBars[key] != null) setTwinLegBarsWeb(key, curB + (e.deltaY > 0 ? step : -step));
     else setTwinBars(curB + (e.deltaY > 0 ? step : -step));
   }, { passive: false });
-  cv.addEventListener('click', () => openInMainChart(key));
+  cv.addEventListener('click', (e) => {
+    const r = cv.getBoundingClientRect();
+    const tHit = ui.chartScene && ui.chartScene[key] ? hitTestChartScene(ui.chartScene[key], e.clientX - r.left, e.clientY - r.top) : null;
+    if (tHit) {
+      selectChartObjWeb(key, tHit, false);
+      return;
+    }
+    openInMainChart(key);
+  });
   cv.addEventListener('dblclick', (e) => { e.preventDefault(); if (ui.twinLegBars) ui.twinLegBars[key] = null; setTwinBars(TWIN_BARS_DEFAULT); });
   cv.addEventListener('touchstart', (e) => {
     if (e.touches.length === 2) {
@@ -3103,6 +3403,408 @@ window.addEventListener('keydown', (e) => {
   }
 });
 renderAtmAlertUiWeb();
+
+// --- Selectable Chart Objects Inspector, Live Selectable DOM Text Layer, PNG Snapshot & Chart Studio ---
+function cycleDashName(cur) {
+  return cur === 'solid' ? 'dashed' : cur === 'dashed' ? 'dotted' : 'solid';
+}
+
+if ($('objInspCopy')) {
+  $('objInspCopy').addEventListener('click', async () => {
+    const item = getSelectedSceneItemWeb();
+    const txt = (item && (item.text || item.title)) || ($('objInspText') && $('objInspText').textContent) || '';
+    if (!txt) return;
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(txt);
+      } else {
+        const ta = document.createElement('textarea');
+        ta.value = txt;
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        ta.remove();
+      }
+      showToast(`📋 Copied: ${txt.slice(0, 64)}${txt.length > 64 ? '…' : ''}`, 'ok');
+    } catch (_) {
+      showToast('Clipboard copy blocked — highlight text in inspector & press Ctrl+C', 'warn');
+    }
+  });
+}
+
+if ($('objInspCustomText')) {
+  $('objInspCustomText').addEventListener('input', (e) => {
+    const item = getSelectedSceneItemWeb();
+    if (!item) return;
+    const val = e.target.value;
+    const cfg = ensureChartCfg(ui);
+    if (item.kind === 'drawing' && item.drawingRef) {
+      item.drawingRef.text = val;
+    } else {
+      cfg.labelStyles[item.id] = { ...(cfg.labelStyles[item.id] || {}), customText: val };
+      saveChartCfgWeb();
+    }
+    redrawCharts();
+    renderChartObjInspectorWeb();
+  });
+}
+
+if ($('objInspColor')) {
+  $('objInspColor').addEventListener('input', (e) => {
+    const item = getSelectedSceneItemWeb();
+    if (!item) return;
+    const val = e.target.value;
+    const cfg = ensureChartCfg(ui);
+    if (item.kind === 'drawing' && item.drawingRef) {
+      item.drawingRef.color = val;
+    } else if (item.kind === 'line') {
+      const sKey = item.styleKey || item.id;
+      cfg.lineStyles[sKey] = { ...(cfg.lineStyles[sKey] || {}), color: val };
+      saveChartCfgWeb();
+    } else {
+      cfg.labelStyles[item.id] = { ...(cfg.labelStyles[item.id] || {}), color: val };
+      if (item.isRefLine && item.styleKey) {
+        cfg.lineStyles[item.styleKey] = { ...(cfg.lineStyles[item.styleKey] || {}), color: val };
+      }
+      saveChartCfgWeb();
+    }
+    redrawCharts();
+    renderChartObjInspectorWeb();
+  });
+}
+
+function stepSelectedObjSizeWeb(dir) {
+  const item = getSelectedSceneItemWeb();
+  if (!item) return;
+  const cfg = ensureChartCfg(ui);
+  if (item.kind === 'drawing' && item.drawingRef) {
+    if (item.subKind === 'text') {
+      const cur = Number(item.drawingRef.scale || 1.0);
+      item.drawingRef.scale = Math.max(0.65, Math.min(2.0, Number((cur + dir * 0.1).toFixed(2))));
+    } else {
+      const cur = Number(item.drawingRef.width || item.width || 1.6);
+      item.drawingRef.width = Math.max(0.8, Math.min(5.0, Number((cur + dir * 0.4).toFixed(1))));
+    }
+  } else if (item.kind === 'line') {
+    const sKey = item.styleKey || item.id;
+    const cur = Number(cfg.lineStyles[sKey]?.width || item.width || 1.6);
+    cfg.lineStyles[sKey] = { ...(cfg.lineStyles[sKey] || {}), width: Math.max(0.8, Math.min(5.0, Number((cur + dir * 0.4).toFixed(1)))) };
+    saveChartCfgWeb();
+  } else {
+    const cur = Number(cfg.labelStyles[item.id]?.scale || item.scale || 1.0);
+    cfg.labelStyles[item.id] = { ...(cfg.labelStyles[item.id] || {}), scale: Math.max(0.65, Math.min(1.85, Number((cur + dir * 0.1).toFixed(2)))) };
+    saveChartCfgWeb();
+  }
+  redrawCharts();
+  renderChartObjInspectorWeb();
+}
+if ($('objInspSizeDown')) $('objInspSizeDown').addEventListener('click', () => stepSelectedObjSizeWeb(-1));
+if ($('objInspSizeUp')) $('objInspSizeUp').addEventListener('click', () => stepSelectedObjSizeWeb(1));
+
+if ($('objInspDash')) {
+  $('objInspDash').addEventListener('click', () => {
+    const item = getSelectedSceneItemWeb();
+    if (!item) return;
+    const cfg = ensureChartCfg(ui);
+    const next = cycleDashName(item.dash || 'solid');
+    if (item.kind === 'drawing' && item.drawingRef) {
+      item.drawingRef.dash = next;
+    } else {
+      const sKey = item.styleKey || item.id;
+      cfg.lineStyles[sKey] = { ...(cfg.lineStyles[sKey] || {}), dash: next };
+      saveChartCfgWeb();
+    }
+    redrawCharts();
+    renderChartObjInspectorWeb();
+  });
+}
+
+if ($('objInspReset')) {
+  $('objInspReset').addEventListener('click', () => {
+    const item = getSelectedSceneItemWeb();
+    if (!item) return;
+    const cfg = ensureChartCfg(ui);
+    if (item.kind === 'drawing' && item.drawingRef) {
+      delete item.drawingRef.color;
+      delete item.drawingRef.width;
+      delete item.drawingRef.dash;
+      delete item.drawingRef.scale;
+      if (item.subKind !== 'text') delete item.drawingRef.text;
+    } else {
+      delete cfg.labelOffsets[item.id];
+      delete cfg.labelStyles[item.id];
+      if (item.styleKey) delete cfg.lineStyles[item.styleKey];
+      delete cfg.lineStyles[item.id];
+      saveChartCfgWeb();
+    }
+    redrawCharts();
+    renderChartObjInspectorWeb();
+    showToast('↺ Reset chart object style & position', 'ok');
+  });
+}
+
+if ($('objInspHideDel')) {
+  $('objInspHideDel').addEventListener('click', () => {
+    const item = getSelectedSceneItemWeb();
+    if (!item) return;
+    const cfg = ensureChartCfg(ui);
+    if (item.kind === 'drawing' && item.drawingRef) {
+      const arr = getInstDrawings();
+      const idx = arr.indexOf(item.drawingRef);
+      if (idx >= 0) arr.splice(idx, 1);
+      else {
+        const byId = arr.findIndex(x => x.id === item.id);
+        if (byId >= 0) arr.splice(byId, 1);
+      }
+      selectChartObjWeb('main', null, false);
+      showToast('🗑 Deleted drawing object', 'ok');
+    } else {
+      cfg.hiddenItems[item.id] = true;
+      saveChartCfgWeb();
+      selectChartObjWeb(item.chart || 'main', null, false);
+      showToast('🙈 Hidden element (restore anytime via ⚙ Studio → Labels & Text)', 'ok');
+    }
+  });
+}
+
+if ($('objInspClose')) {
+  $('objInspClose').addEventListener('click', () => selectChartObjWeb('main', null, false));
+}
+
+['chartDomTextLayer', 'atmCeTextLayer', 'atmPeTextLayer'].forEach((layerId) => {
+  const layer = $(layerId);
+  if (!layer) return;
+  layer.addEventListener('click', (e) => {
+    const selTxt = window.getSelection ? String(window.getSelection().toString() || '').trim() : '';
+    if (selTxt) return; // User highlighted text with cursor — preserve native text selection!
+    const chip = e.target.closest('[data-scene-id]');
+    if (!chip) return;
+    const cKey = chip.dataset.sceneChart || 'main';
+    const sId = chip.dataset.sceneId;
+    const hit = (ui.chartScene?.[cKey]?.items || []).find(x => x.id === sId);
+    if (hit) selectChartObjWeb(cKey, hit, false);
+  });
+});
+
+function setTextSelectModeWeb(on) {
+  const cfg = ensureChartCfg(ui);
+  cfg.textSelectMode = Boolean(on);
+  if ($('csTextSelectMode')) $('csTextSelectMode').checked = cfg.textSelectMode;
+  saveChartCfgWeb();
+  redrawCharts();
+  drawAtmTwins();
+  updateToolUi();
+  showToast(cfg.textSelectMode
+    ? '𝗜 Selectable Text Layer ON — drag cursor over any chart label to highlight & copy, or click to customize'
+    : '𝗜 Selectable Text Layer OFF — click any chart label or indicator line directly on canvas to select/drag', 'ok');
+}
+if ($('btnTextSelectMode')) {
+  $('btnTextSelectMode').addEventListener('click', () => setTextSelectModeWeb(!ensureChartCfg(ui).textSelectMode));
+}
+
+function downloadChartSnapshotWeb() {
+  const cv = $('mainChart');
+  if (!cv) return;
+  try {
+    const url = cv.toDataURL('image/png');
+    const a = document.createElement('a');
+    const inst = (ui.chartInstrument || 'nifty50_spot').replace(/[^a-z0-9_-]/gi, '_');
+    const dStr = (ui.latestData && ui.latestData.stream_date) || new Date().toISOString().slice(0, 10);
+    a.href = url;
+    a.download = `${inst}_${fmtTf(getChartTf(ui.latestData, ui, 'main'))}_${dStr}.png`;
+    a.click();
+    showToast('📸 Downloaded High-DPI Chart PNG snapshot', 'ok');
+  } catch (err) {
+    showToast(`Snapshot failed: ${err.message || err}`, 'err');
+  }
+}
+if ($('btnChartSnap')) $('btnChartSnap').addEventListener('click', downloadChartSnapshotWeb);
+if ($('btnSnapFromModal')) $('btnSnapFromModal').addEventListener('click', downloadChartSnapshotWeb);
+
+function syncChartSettingsModalUiWeb() {
+  const cfg = ensureChartCfg(ui);
+  const col = getComputedStyle(document.documentElement);
+  const defBull = normalizeHexColor((col.getPropertyValue('--bull') || '').trim(), '#24ba74');
+  const defBear = normalizeHexColor((col.getPropertyValue('--bear') || '').trim(), '#e83e49');
+  const defAcc = normalizeHexColor((col.getPropertyValue('--accent') || '').trim(), '#3b9eff');
+  if ($('csScaleMode')) $('csScaleMode').value = cfg.scaleMode || 'regular';
+  if ($('csChartStyleMirror')) $('csChartStyleMirror').value = ui.chartStyle || 'candles';
+  if ($('csUpColor')) $('csUpColor').value = normalizeHexColor(cfg.upColor, defBull);
+  if ($('csDownColor')) $('csDownColor').value = normalizeHexColor(cfg.downColor, defBear);
+  if ($('csBodyWidth')) { $('csBodyWidth').value = cfg.bodyWidthPct ?? 66; if ($('valCsBodyW')) $('valCsBodyW').textContent = `${cfg.bodyWidthPct ?? 66}%`; }
+  if ($('csRightMargin')) { $('csRightMargin').value = cfg.rightMarginBars ?? 4; if ($('valCsRightM')) $('valCsRightM').textContent = `${cfg.rightMarginBars ?? 4} bars`; }
+  if ($('csShowWicks')) $('csShowWicks').checked = cfg.showWicks !== false;
+  if ($('csShowBorders')) $('csShowBorders').checked = cfg.showBorders !== false;
+
+  if ($('csVwapBand')) $('csVwapBand').value = String(cfg.vwapBandMult ?? 1);
+  if ($('csVwapColor')) $('csVwapColor').value = normalizeHexColor(cfg.vwapColor, defAcc);
+  if ($('csEma1P')) $('csEma1P').value = cfg.ema1Period || 9;
+  if ($('csEma2P')) $('csEma2P').value = cfg.ema2Period || 21;
+  if ($('csEma3P')) $('csEma3P').value = cfg.ema3Period || 50;
+  if ($('csEma1Color')) $('csEma1Color').value = normalizeHexColor(cfg.ema1Color, '#14b8a6');
+  if ($('csEma2Color')) $('csEma2Color').value = normalizeHexColor(cfg.ema2Color, '#f59e0b');
+  if ($('csEma3Color')) $('csEma3Color').value = normalizeHexColor(cfg.ema3Color, '#94a3b8');
+  if ($('csStPeriod')) $('csStPeriod').value = cfg.stPeriod || 10;
+  if ($('csStMult')) $('csStMult').value = cfg.stMult || 3.0;
+  if ($('csShowBb')) $('csShowBb').checked = Boolean(cfg.showBb);
+  if ($('csBbPeriod')) $('csBbPeriod').value = cfg.bbPeriod || 20;
+  if ($('csBbStd')) $('csBbStd').value = cfg.bbStd || 2.0;
+  if ($('csBbColor')) $('csBbColor').value = normalizeHexColor(cfg.bbColor, '#a855f7');
+  if ($('csShowVpvr')) $('csShowVpvr').checked = Boolean(cfg.showVpvr);
+  if ($('csVpvrBins')) $('csVpvrBins').value = cfg.vpvrBins || 18;
+  if ($('csVpvrWidth')) $('csVpvrWidth').value = cfg.vpvrWidthPct || 18;
+  if ($('csPocColor')) $('csPocColor').value = normalizeHexColor(cfg.pocColor, '#eab308');
+  if ($('csShowOrb')) $('csShowOrb').checked = Boolean(cfg.showOrb);
+  if ($('csOrbColor')) $('csOrbColor').value = normalizeHexColor(cfg.orbColor, '#06b6d4');
+
+  if ($('csTextSelectMode')) $('csTextSelectMode').checked = Boolean(cfg.textSelectMode);
+  if ($('csShowIndTags')) $('csShowIndTags').checked = cfg.showIndTags !== false;
+  const fsPct = Math.round((cfg.fontScale || 1) * 100);
+  if ($('csFontScale')) { $('csFontScale').value = fsPct; if ($('valCsFontScale')) $('valCsFontScale').textContent = `${fsPct}%`; }
+  const bOp = Math.round((cfg.badgeOpacity ?? 0.94) * 100);
+  if ($('csBadgeOpacity')) { $('csBadgeOpacity').value = bOp; if ($('valCsBadgeOp')) $('valCsBadgeOp').textContent = `${bOp}%`; }
+  if ($('csCalloutMode')) $('csCalloutMode').value = cfg.calloutMode || 'auto';
+
+  if ($('csGridMode')) $('csGridMode').value = cfg.gridMode || 'both';
+  if ($('csCrosshairStyle')) $('csCrosshairStyle').value = cfg.crosshairStyle || 'dashed';
+  const gOp = Math.round((cfg.gridOpacity ?? 0.45) * 100);
+  if ($('csGridOpacity')) { $('csGridOpacity').value = gOp; if ($('valCsGridOp')) $('valCsGridOp').textContent = `${gOp}%`; }
+  const wmOp = Math.round((cfg.watermarkOpacity ?? 0.055) * 100);
+  if ($('csWatermarkOpacity')) { $('csWatermarkOpacity').value = wmOp; if ($('valCsWmOp')) $('valCsWmOp').textContent = `${wmOp}%`; }
+  if ($('csShowWatermark')) $('csShowWatermark').checked = cfg.showWatermark !== false;
+  if ($('csShowSessBreaks')) $('csShowSessBreaks').checked = cfg.showSessionBreaks !== false;
+
+  if ($('chkBb')) $('chkBb').checked = Boolean(cfg.showBb);
+  if ($('chkVpvr')) $('chkVpvr').checked = Boolean(cfg.showVpvr);
+  if ($('chkOrb')) $('chkOrb').checked = Boolean(cfg.showOrb);
+}
+
+function openChartSettingsModalWeb() {
+  syncChartSettingsModalUiWeb();
+  if ($('chartSettingsModal')) $('chartSettingsModal').classList.remove('hidden');
+}
+function closeChartSettingsModalWeb() {
+  if ($('chartSettingsModal')) $('chartSettingsModal').classList.add('hidden');
+}
+if ($('btnChartSettings')) $('btnChartSettings').addEventListener('click', openChartSettingsModalWeb);
+if ($('btnCloseChartSettings')) $('btnCloseChartSettings').addEventListener('click', closeChartSettingsModalWeb);
+if ($('btnDoneChartSettings')) $('btnDoneChartSettings').addEventListener('click', closeChartSettingsModalWeb);
+if ($('chartSettingsModal')) $('chartSettingsModal').addEventListener('click', (e) => { if (e.target === $('chartSettingsModal')) closeChartSettingsModalWeb(); });
+
+document.querySelectorAll('[data-cs-tab]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const t = btn.dataset.csTab;
+    document.querySelectorAll('[data-cs-tab]').forEach(x => x.classList.toggle('active', x.dataset.csTab === t));
+    ['candles', 'indicators', 'labels', 'canvas'].forEach(p => {
+      const el = $(`csPane-${p}`);
+      if (el) el.classList.toggle('hidden', p !== t);
+    });
+  });
+});
+
+function applyCfgPatchWeb(mutator) {
+  const cfg = ensureChartCfg(ui);
+  mutator(cfg);
+  saveChartCfgWeb();
+  if ($('chkBb')) $('chkBb').checked = Boolean(cfg.showBb);
+  if ($('chkVpvr')) $('chkVpvr').checked = Boolean(cfg.showVpvr);
+  if ($('chkOrb')) $('chkOrb').checked = Boolean(cfg.showOrb);
+  redrawCharts();
+  drawAtmTwins();
+  updateToolUi();
+}
+
+if ($('csScaleMode')) $('csScaleMode').addEventListener('change', (e) => applyCfgPatchWeb(c => { c.scaleMode = e.target.value; }));
+if ($('csChartStyleMirror')) $('csChartStyleMirror').addEventListener('change', (e) => {
+  ui.chartStyle = e.target.value;
+  if ($('selChartStyle')) $('selChartStyle').value = ui.chartStyle;
+  redrawCharts();
+  if (ui.latestData) renderHeader(ui.latestData);
+});
+if ($('csUpColor')) $('csUpColor').addEventListener('input', (e) => applyCfgPatchWeb(c => { c.upColor = e.target.value; }));
+if ($('csDownColor')) $('csDownColor').addEventListener('input', (e) => applyCfgPatchWeb(c => { c.downColor = e.target.value; }));
+if ($('btnCsResetColors')) $('btnCsResetColors').addEventListener('click', () => {
+  applyCfgPatchWeb(c => { c.upColor = ''; c.downColor = ''; });
+  syncChartSettingsModalUiWeb();
+});
+if ($('csBodyWidth')) $('csBodyWidth').addEventListener('input', (e) => {
+  const v = Number(e.target.value) || 66;
+  if ($('valCsBodyW')) $('valCsBodyW').textContent = `${v}%`;
+  applyCfgPatchWeb(c => { c.bodyWidthPct = v; });
+});
+if ($('csRightMargin')) $('csRightMargin').addEventListener('input', (e) => {
+  const v = Number(e.target.value) || 4;
+  if ($('valCsRightM')) $('valCsRightM').textContent = `${v} bars`;
+  applyCfgPatchWeb(c => { c.rightMarginBars = v; });
+});
+if ($('csShowWicks')) $('csShowWicks').addEventListener('change', (e) => applyCfgPatchWeb(c => { c.showWicks = e.target.checked; }));
+if ($('csShowBorders')) $('csShowBorders').addEventListener('change', (e) => applyCfgPatchWeb(c => { c.showBorders = e.target.checked; }));
+
+if ($('csVwapBand')) $('csVwapBand').addEventListener('change', (e) => applyCfgPatchWeb(c => { c.vwapBandMult = Number(e.target.value); }));
+if ($('csVwapColor')) $('csVwapColor').addEventListener('input', (e) => applyCfgPatchWeb(c => { c.vwapColor = e.target.value; delete c.lineStyles['ind:vwap']; }));
+if ($('csEma1P')) $('csEma1P').addEventListener('input', (e) => applyCfgPatchWeb(c => { c.ema1Period = Math.max(2, Math.min(200, Number(e.target.value) || 9)); }));
+if ($('csEma2P')) $('csEma2P').addEventListener('input', (e) => applyCfgPatchWeb(c => { c.ema2Period = Math.max(2, Math.min(200, Number(e.target.value) || 21)); }));
+if ($('csEma3P')) $('csEma3P').addEventListener('input', (e) => applyCfgPatchWeb(c => { c.ema3Period = Math.max(3, Math.min(250, Number(e.target.value) || 50)); }));
+if ($('csEma1Color')) $('csEma1Color').addEventListener('input', (e) => applyCfgPatchWeb(c => { c.ema1Color = e.target.value; delete c.lineStyles['ind:ema1']; }));
+if ($('csEma2Color')) $('csEma2Color').addEventListener('input', (e) => applyCfgPatchWeb(c => { c.ema2Color = e.target.value; delete c.lineStyles['ind:ema2']; }));
+if ($('csEma3Color')) $('csEma3Color').addEventListener('input', (e) => applyCfgPatchWeb(c => { c.ema3Color = e.target.value; delete c.lineStyles['ind:ema3']; }));
+if ($('csStPeriod')) $('csStPeriod').addEventListener('input', (e) => applyCfgPatchWeb(c => { c.stPeriod = Math.max(2, Math.min(50, Number(e.target.value) || 10)); }));
+if ($('csStMult')) $('csStMult').addEventListener('input', (e) => applyCfgPatchWeb(c => { c.stMult = Math.max(0.5, Math.min(8, Number(e.target.value) || 3)); }));
+if ($('csShowBb')) $('csShowBb').addEventListener('change', (e) => applyCfgPatchWeb(c => { c.showBb = e.target.checked; }));
+if ($('csBbPeriod')) $('csBbPeriod').addEventListener('input', (e) => applyCfgPatchWeb(c => { c.bbPeriod = Math.max(5, Math.min(100, Number(e.target.value) || 20)); }));
+if ($('csBbStd')) $('csBbStd').addEventListener('input', (e) => applyCfgPatchWeb(c => { c.bbStd = Math.max(0.5, Math.min(4, Number(e.target.value) || 2)); }));
+if ($('csBbColor')) $('csBbColor').addEventListener('input', (e) => applyCfgPatchWeb(c => { c.bbColor = e.target.value; delete c.lineStyles['ind:bb']; }));
+if ($('csShowVpvr')) $('csShowVpvr').addEventListener('change', (e) => applyCfgPatchWeb(c => { c.showVpvr = e.target.checked; }));
+if ($('csVpvrBins')) $('csVpvrBins').addEventListener('input', (e) => applyCfgPatchWeb(c => { c.vpvrBins = Math.max(6, Math.min(40, Number(e.target.value) || 18)); }));
+if ($('csVpvrWidth')) $('csVpvrWidth').addEventListener('input', (e) => applyCfgPatchWeb(c => { c.vpvrWidthPct = Math.max(8, Math.min(35, Number(e.target.value) || 18)); }));
+if ($('csPocColor')) $('csPocColor').addEventListener('input', (e) => applyCfgPatchWeb(c => { c.pocColor = e.target.value; delete c.lineStyles['ind:poc']; }));
+if ($('csShowOrb')) $('csShowOrb').addEventListener('change', (e) => applyCfgPatchWeb(c => { c.showOrb = e.target.checked; }));
+if ($('csOrbColor')) $('csOrbColor').addEventListener('input', (e) => applyCfgPatchWeb(c => { c.orbColor = e.target.value; delete c.lineStyles['ind:orb']; }));
+
+if ($('csTextSelectMode')) $('csTextSelectMode').addEventListener('change', (e) => setTextSelectModeWeb(e.target.checked));
+if ($('csShowIndTags')) $('csShowIndTags').addEventListener('change', (e) => applyCfgPatchWeb(c => { c.showIndTags = e.target.checked; }));
+if ($('csFontScale')) $('csFontScale').addEventListener('input', (e) => {
+  const v = Number(e.target.value) || 100;
+  if ($('valCsFontScale')) $('valCsFontScale').textContent = `${v}%`;
+  applyCfgPatchWeb(c => { c.fontScale = v / 100; });
+});
+if ($('csBadgeOpacity')) $('csBadgeOpacity').addEventListener('input', (e) => {
+  const v = Number(e.target.value) || 94;
+  if ($('valCsBadgeOp')) $('valCsBadgeOp').textContent = `${v}%`;
+  applyCfgPatchWeb(c => { c.badgeOpacity = v / 100; });
+});
+if ($('csCalloutMode')) $('csCalloutMode').addEventListener('change', (e) => applyCfgPatchWeb(c => { c.calloutMode = e.target.value; }));
+if ($('btnCsRestoreHidden')) $('btnCsRestoreHidden').addEventListener('click', () => {
+  applyCfgPatchWeb(c => { c.hiddenItems = {}; c.labelOffsets = {}; c.labelStyles = {}; c.lineStyles = {}; });
+  showToast('↺ Restored all moved, customized & hidden chart labels/lines', 'ok');
+});
+
+if ($('csGridMode')) $('csGridMode').addEventListener('change', (e) => applyCfgPatchWeb(c => { c.gridMode = e.target.value; }));
+if ($('csCrosshairStyle')) $('csCrosshairStyle').addEventListener('change', (e) => applyCfgPatchWeb(c => { c.crosshairStyle = e.target.value; }));
+if ($('csGridOpacity')) $('csGridOpacity').addEventListener('input', (e) => {
+  const v = Number(e.target.value) || 45;
+  if ($('valCsGridOp')) $('valCsGridOp').textContent = `${v}%`;
+  applyCfgPatchWeb(c => { c.gridOpacity = v / 100; });
+});
+if ($('csWatermarkOpacity')) $('csWatermarkOpacity').addEventListener('input', (e) => {
+  const v = Number(e.target.value) || 6;
+  if ($('valCsWmOp')) $('valCsWmOp').textContent = `${v}%`;
+  applyCfgPatchWeb(c => { c.watermarkOpacity = v / 100; });
+});
+if ($('csShowWatermark')) $('csShowWatermark').addEventListener('change', (e) => applyCfgPatchWeb(c => { c.showWatermark = e.target.checked; }));
+if ($('csShowSessBreaks')) $('csShowSessBreaks').addEventListener('change', (e) => applyCfgPatchWeb(c => { c.showSessionBreaks = e.target.checked; }));
+
+if ($('btnResetChartCfg')) $('btnResetChartCfg').addEventListener('click', () => {
+  ui.chartCfg = makeDefaultChartCfg();
+  saveChartCfgWeb();
+  syncChartSettingsModalUiWeb();
+  selectChartObjWeb('main', null, false);
+  redrawCharts();
+  drawAtmTwins();
+  updateToolUi();
+  showToast('↺ Reset all chart & indicator settings to defaults', 'ok');
+});
+syncChartSettingsModalUiWeb();
 
 fetchSnapshot().then(renderAll).catch(() => {});
 connectLiveStream(
