@@ -760,6 +760,640 @@ function drawUserDrawings(ctx, vp, col, drawings, draft, tfMin) {
   }
 }
 
+// =========================================================================
+// SENIOR INSTITUTIONAL TRADER & TRADING PSYCHOLOGIST ORDER-FLOW ENGINE
+// =========================================================================
+export function analyzeSmartMoneyAndPsych(candles, opts = {}) {
+  const isOpt = !!opts.isOpt;
+  const n = Array.isArray(candles) ? candles.length : 0;
+  const empty = {
+    consolidationZones: [], orderBlocks: [], fvgs: [], events: [], byBar: {},
+    counts: { bulk: 0, consolidation: 0, sl_hunt: 0, traps: 0 },
+    livePsych: { bg: 'rgba(59,158,255,0.16)', fg: 'var(--accent)', tag: '🧠 PSYCH & FLOW', text: 'Waiting for sufficient intraday bars...' },
+  };
+  if (n < 6) return empty;
+
+  const pFmt = (v) => isOpt ? `₹${Number(v).toFixed(1)}` : Math.round(v).toLocaleString('en-IN');
+  const sessBreak = new Array(n).fill(false);
+  const ranges = new Array(n).fill(0);
+  const bodies = new Array(n).fill(0);
+  const atrs = new Array(n).fill(0);
+  const rvols = new Array(n).fill(1);
+  const volZs = new Array(n).fill(0);
+  let prevDate = '', prevMins = -1;
+
+  for (let i = 0; i < n; i++) {
+    const c = candles[i];
+    const cDate = c.date || '';
+    const curMins = hhmmToMins(c.timestamp);
+    if (i > 0 && ((prevDate && cDate && cDate !== prevDate) || (prevMins >= 0 && curMins >= 0 && curMins < prevMins))) {
+      sessBreak[i] = true;
+    }
+    if (cDate) prevDate = cDate;
+    if (curMins >= 0) prevMins = curMins;
+    const rng = Math.max(c.high - c.low, isOpt ? 0.15 : 0.5);
+    ranges[i] = rng;
+    bodies[i] = Math.abs(c.close - c.open);
+    const tr = (i === 0 || sessBreak[i])
+      ? rng
+      : Math.max(rng, Math.abs(c.high - candles[i - 1].close), Math.abs(c.low - candles[i - 1].close));
+    atrs[i] = i === 0 ? tr : (atrs[i - 1] * 13 + tr) / 14;
+
+    const vStart = Math.max(0, i - 16);
+    let vSum = 0, vCnt = 0;
+    for (let j = vStart; j < i; j++) { vSum += Math.max(candles[j].volume || 0, 0); vCnt++; }
+    const meanV = vCnt > 0 ? vSum / vCnt : Math.max(c.volume || 0, 1);
+    let varSum = 0;
+    for (let j = vStart; j < i; j++) { const dv = (candles[j].volume || 0) - meanV; varSum += dv * dv; }
+    const stdV = vCnt > 1 ? Math.sqrt(varSum / vCnt) : 0;
+    const curV = Math.max(c.volume || 0, 0);
+    rvols[i] = meanV > 0 ? curV / meanV : 1;
+    volZs[i] = stdV > meanV * 0.06 ? (curV - meanV) / stdV : 0;
+  }
+
+  const { vwap, std } = vwapStdSeries(candles, isOpt ? 4 : 12);
+  const chartMeanAtr = Math.max(atrs.reduce((a, b) => a + b, 0) / n, isOpt ? 1.0 : 4.0);
+  const byBar = {};
+  const ensureBar = (idx) => {
+    if (!byBar[idx]) byBar[idx] = { zone: null, events: [] };
+    return byBar[idx];
+  };
+
+  // 1. CONSOLIDATION / VOLATILITY COMPRESSION / THETA-CHOP ZONES
+  const consolidationZones = [];
+  let s = 0;
+  while (s <= n - 6) {
+    let bestEnd = -1, bestHi = -Infinity, bestLo = Infinity;
+    for (let e = s + 5; e < Math.min(n, s + 22); e++) {
+      let hasBrk = false;
+      for (let k = s + 1; k <= e; k++) { if (sessBreak[k]) { hasBrk = true; break; } }
+      if (hasBrk) break;
+      let hi = -Infinity, lo = Infinity, sumRng = 0, maxBody = 0;
+      for (let k = s; k <= e; k++) {
+        hi = Math.max(hi, candles[k].high);
+        lo = Math.min(lo, candles[k].low);
+        sumRng += ranges[k];
+        maxBody = Math.max(maxBody, bodies[k]);
+      }
+      const span = Math.max(hi - lo, 1e-6);
+      const refAtr = Math.max(atrs[e], chartMeanAtr * 0.88);
+      const netDisp = Math.abs(candles[e].close - candles[s].open);
+      const chopRatio = sumRng / span;
+      if (span <= refAtr * 2.18 && netDisp / span <= 0.48 && chopRatio >= 2.38 && maxBody <= refAtr * 1.18) {
+        bestEnd = e; bestHi = hi; bestLo = lo;
+      } else if (bestEnd >= 0 && e > bestEnd + 1) {
+        break;
+      }
+    }
+    if (bestEnd >= s + 5) {
+      const refAtr = Math.max(atrs[bestEnd], chartMeanAtr * 0.85);
+      let status = bestEnd >= n - 2 ? 'ACTIVE_COIL' : 'RANGE';
+      let breakIdx = null;
+      if (bestEnd + 1 < n && !sessBreak[bestEnd + 1]) {
+        const nxt = candles[bestEnd + 1];
+        if (nxt.close > bestHi + refAtr * 0.08) { status = 'BREAKOUT_UP'; breakIdx = bestEnd + 1; }
+        else if (nxt.close < bestLo - refAtr * 0.08) { status = 'BREAKDOWN_DN'; breakIdx = bestEnd + 1; }
+      }
+      const barsCnt = bestEnd - s + 1;
+      const spanVal = bestHi - bestLo;
+      const spanTxt = isOpt ? `₹${spanVal.toFixed(1)}` : `${Math.round(spanVal)}pt`;
+      const lbl = status === 'BREAKOUT_UP'
+        ? `📦 CONSOLIDATION (${barsCnt}b · ${spanTxt}) → ⚡ BREAKOUT ▲`
+        : status === 'BREAKDOWN_DN'
+          ? `📦 CONSOLIDATION (${barsCnt}b · ${spanTxt}) → ⚡ BREAKDOWN ▼`
+          : status === 'ACTIVE_COIL'
+            ? `📦 CONSOLIDATION COIL (${barsCnt}b · ${spanTxt}) · THETA CHOP`
+            : `📦 CONSOLIDATION (${barsCnt}b · ${spanTxt})`;
+      const psych = status === 'ACTIVE_COIL'
+        ? `Consolidation / Theta-Chop Box (${pFmt(bestLo)}–${pFmt(bestHi)}, ${barsCnt} bars): Option buyers bleed Theta inside tight coils. Resist boredom trades — wait for a strong body close outside the box!`
+        : status === 'BREAKOUT_UP'
+          ? `Volatility Expansion UP out of ${barsCnt}-bar Consolidation (${pFmt(bestHi)} cleared): Institutions absorbed overhead supply. Ride momentum or buy pullback to ${pFmt(bestHi)}; avoid fighting the breakout.`
+          : status === 'BREAKDOWN_DN'
+            ? `Breakdown ▼ out of ${barsCnt}-bar Consolidation (${pFmt(bestLo)} lost): Trapped range longs liquidating. Favor PE / never average down losing Calls below a broken base.`
+            : `${barsCnt}-bar Consolidation balance zone (${pFmt(bestLo)}–${pFmt(bestHi)}): Institutional accumulation/distribution balance before expansion.`;
+      const zObj = { startIdx: s, endIdx: bestEnd, high: bestHi, low: bestLo, bars: barsCnt, span: spanVal, status, breakIdx, label: lbl, shortLabel: `📦 CHOP (${barsCnt}b)`, psych };
+      consolidationZones.push(zObj);
+      for (let k = s; k <= bestEnd; k++) ensureBar(k).zone = zObj;
+      s = bestEnd + 1;
+    } else {
+      s++;
+    }
+  }
+
+  const events = [];
+  const orderBlocks = [];
+  const fvgs = [];
+  let lastHuntBull = -10, lastHuntBear = -10;
+  let lastBulkBuy = -10, lastBulkSell = -10;
+  let lastTrap = -10;
+  let sessStart = 0;
+
+  for (let i = 0; i < n; i++) {
+    if (sessBreak[i]) sessStart = i;
+    const c = candles[i];
+    const rng = ranges[i];
+    const body = bodies[i];
+    const bodyRatio = body / rng;
+    const upWick = c.high - Math.max(c.open, c.close);
+    const loWick = Math.min(c.open, c.close) - c.low;
+    const refAtr = Math.max(atrs[i], chartMeanAtr * 0.75);
+    const barsInSess = i - sessStart;
+
+    // 2. STOPLOSS HUNTING / LIQUIDITY SWEEP (Bull Trap & Bear Trap)
+    if (barsInSess >= 5) {
+      const lbStart = Math.max(sessStart, i - 16);
+      let pLow = Infinity, pLowIdx = -1, pHigh = -Infinity, pHighIdx = -1;
+      for (let j = lbStart; j <= i - 2; j++) {
+        if (candles[j].low < pLow) { pLow = candles[j].low; pLowIdx = j; }
+        if (candles[j].high > pHigh) { pHigh = candles[j].high; pHighIdx = j; }
+      }
+      const prev = candles[i - 1];
+      if (pLowIdx >= 0) {
+        const priorMin = Math.min(...candles.slice(lbStart, i).map(x => x.low));
+        const wickSweepBull = c.low < priorMin - refAtr * 0.04 && c.close > priorMin && (loWick / rng >= 0.34 || (c.close > c.open && loWick / rng >= 0.24));
+        const twoBarReclaimBull = i - 1 > lbStart && (() => {
+          const baseMin = Math.min(...candles.slice(lbStart, i - 1).map(x => x.low));
+          return prev.low < baseMin - refAtr * 0.04 && prev.close <= baseMin && c.close > baseMin && c.close > c.open && body >= refAtr * 0.45;
+        })();
+        if ((wickSweepBull || twoBarReclaimBull) && i - lastHuntBull >= 7) {
+          const sweptLvl = wickSweepBull ? priorMin : Math.min(...candles.slice(lbStart, i - 1).map(x => x.low));
+          let piv = lbStart;
+          for (let j = lbStart; j < i; j++) { if (Math.abs(candles[j].low - sweptLvl) < 1e-4) { piv = j; break; } }
+          lastHuntBull = i;
+          const evObj = {
+            idx: i, category: 'sl_hunt', kind: 'SL_HUNT_BULL', side: 'bull', priority: 1,
+            badgeBg: '#6d28d9',
+            line1: '🎯 SL HUNT ▲ · Bear Trap',
+            line2: `Swept ${pFmt(sweptLvl)} Stops → Reclaimed`,
+            short1: '🎯 SL HUNT ▲',
+            sweptLevel: sweptLvl, pivotIdx: piv,
+            psychTitle: 'Stoploss Hunt ▲ (Retail Long Stops Swept)',
+            psychNote: `Price pierced ${pFmt(sweptLvl)} support to trigger retail stoplosses & lure breakdown shorts, then snapped back above! Smart money absorbed panic sellers — high-conviction reversal zone; do NOT revenge-short.`,
+          };
+          events.push(evObj);
+          ensureBar(i).events.push(evObj);
+        }
+      }
+      if (pHighIdx >= 0) {
+        const priorMax = Math.max(...candles.slice(lbStart, i).map(x => x.high));
+        const wickSweepBear = c.high > priorMax + refAtr * 0.04 && c.close < priorMax && (upWick / rng >= 0.34 || (c.close < c.open && upWick / rng >= 0.24));
+        const twoBarRejectBear = i - 1 > lbStart && (() => {
+          const baseMax = Math.max(...candles.slice(lbStart, i - 1).map(x => x.high));
+          return prev.high > baseMax + refAtr * 0.04 && prev.close >= baseMax && c.close < baseMax && c.close < c.open && body >= refAtr * 0.45;
+        })();
+        if ((wickSweepBear || twoBarRejectBear) && i - lastHuntBear >= 7 && lastHuntBull !== i) {
+          const sweptLvl = wickSweepBear ? priorMax : Math.max(...candles.slice(lbStart, i - 1).map(x => x.high));
+          let piv = lbStart;
+          for (let j = lbStart; j < i; j++) { if (Math.abs(candles[j].high - sweptLvl) < 1e-4) { piv = j; break; } }
+          lastHuntBear = i;
+          const evObj = {
+            idx: i, category: 'sl_hunt', kind: 'SL_HUNT_BEAR', side: 'bear', priority: 1,
+            badgeBg: '#9333ea',
+            line1: '🎯 SL HUNT ▼ · Bull Trap',
+            line2: `Swept ${pFmt(sweptLvl)} High → Rejected`,
+            short1: '🎯 SL HUNT ▼',
+            sweptLevel: sweptLvl, pivotIdx: piv,
+            psychTitle: 'Stoploss Hunt ▼ (Breakout FOMO Bull Trap)',
+            psychNote: `Price spiked above ${pFmt(sweptLvl)} to hunt short stops & trap FOMO breakout Call buyers, then slammed back below! Cut trapped longs immediately — hope-holding a failed breakout destroys capital.`,
+          };
+          events.push(evObj);
+          ensureBar(i).events.push(evObj);
+        }
+      }
+    }
+
+    // 3. INSTITUTIONAL BULK BUYING & BULK SELLING (+ Demand / Supply Order Blocks)
+    if (i >= 2) {
+      const prev = candles[i - 1];
+      const rv = rvols[i], vz = volZs[i];
+      const strongVol = rv >= 1.15 || vz >= 0.68;
+      const singleImpulse = body >= refAtr * 0.56 && bodyRatio >= 0.45 && (strongVol || body >= refAtr * 0.80);
+      const twoBarBull = !sessBreak[i] && c.close > c.open && prev.close > prev.open && (c.close - prev.open) >= refAtr * 0.96 && bodyRatio >= 0.40 && (rv >= 1.02 || rvols[i - 1] >= 1.12);
+      const twoBarBear = !sessBreak[i] && c.close < c.open && prev.close < prev.open && (prev.open - c.close) >= refAtr * 0.96 && bodyRatio >= 0.40 && (rv >= 1.02 || rvols[i - 1] >= 1.12);
+      const threeBarBull = i >= 3 && !sessBreak[i] && !sessBreak[i - 1] && c.close > c.open && prev.close > prev.open && candles[i - 2].close > candles[i - 2].open && (c.close - candles[i - 2].open) >= refAtr * 1.24 && bodyRatio >= 0.38;
+      const threeBarBear = i >= 3 && !sessBreak[i] && !sessBreak[i - 1] && c.close < c.open && prev.close < prev.open && candles[i - 2].close < candles[i - 2].open && (candles[i - 2].open - c.close) >= refAtr * 1.24 && bodyRatio >= 0.38;
+
+      if ((singleImpulse || twoBarBull || threeBarBull) && c.close > c.open && upWick / rng <= 0.36 && i - lastBulkBuy >= 7) {
+        lastBulkBuy = i;
+        const obBaseCandle = (twoBarBull || threeBarBull) && prev.low < c.low ? prev : c;
+        const zBot = obBaseCandle.low;
+        const zTop = Math.max(zBot + rng * 0.35, Math.min(c.open, zBot + refAtr * 0.58));
+        let endOb = n - 1, mitigated = false;
+        for (let f = i + 1; f < n; f++) {
+          if (candles[f].close < zBot) { endOb = f; mitigated = true; break; }
+        }
+        orderBlocks.push({ kind: 'DEMAND', startIdx: i, endIdx: endOb, top: zTop, bot: zBot, rvol: rv, mitigated });
+        const rLbl = rv >= 1.12 ? `${rv.toFixed(1)}x Vol` : `${((threeBarBull ? (c.close - candles[i - 2].open) : twoBarBull ? (c.close - prev.open) : body) / refAtr).toFixed(1)}x ATR`;
+        const evObj = {
+          idx: i, category: 'bulk', kind: 'BULK_BUY', side: 'bull', priority: 1,
+          badgeBg: '#047857',
+          line1: `🐋 BULK BUY · ${rLbl}`,
+          line2: `Demand ${pFmt(zBot)}–${pFmt(zTop)}`,
+          short1: '🐋 BULK ▲',
+          sweptLevel: null, pivotIdx: null,
+          psychTitle: `Institutional Bulk Buying (${rLbl})`,
+          psychNote: `Heavy institutional buying displacement left an unmitigated Demand Zone at ${pFmt(zBot)}–${pFmt(zTop)}. Psychology rule: Don't FOMO-chase extended green candles — stalk controlled pullbacks into Demand / VWAP.`,
+        };
+        events.push(evObj);
+        ensureBar(i).events.push(evObj);
+      } else if ((singleImpulse || twoBarBear || threeBarBear) && c.close < c.open && loWick / rng <= 0.36 && i - lastBulkSell >= 7) {
+        lastBulkSell = i;
+        const obTopCandle = (twoBarBear || threeBarBear) && prev.high > c.high ? prev : c;
+        const zTop = obTopCandle.high;
+        const zBot = Math.min(zTop - rng * 0.35, Math.max(c.open, zTop - refAtr * 0.58));
+        let endOb = n - 1, mitigated = false;
+        for (let f = i + 1; f < n; f++) {
+          if (candles[f].close > zTop) { endOb = f; mitigated = true; break; }
+        }
+        orderBlocks.push({ kind: 'SUPPLY', startIdx: i, endIdx: endOb, top: zTop, bot: zBot, rvol: rv, mitigated });
+        const rLbl = rv >= 1.12 ? `${rv.toFixed(1)}x Vol` : `${((threeBarBear ? (candles[i - 2].open - c.close) : twoBarBear ? (prev.open - c.close) : body) / refAtr).toFixed(1)}x ATR`;
+        const evObj = {
+          idx: i, category: 'bulk', kind: 'BULK_SELL', side: 'bear', priority: 1,
+          badgeBg: '#be123c',
+          line1: `🐋 BULK SELL · ${rLbl}`,
+          line2: `Supply ${pFmt(zBot)}–${pFmt(zTop)}`,
+          short1: '🐋 BULK ▼',
+          sweptLevel: null, pivotIdx: null,
+          psychTitle: `Institutional Bulk Selling (${rLbl})`,
+          psychNote: `Aggressive institutional distribution created overhead Supply at ${pFmt(zBot)}–${pFmt(zTop)}. Psychology rule: Never try to catch a falling knife in Calls — wait for Supply retest rejection to join Puts.`,
+        };
+        events.push(evObj);
+        ensureBar(i).events.push(evObj);
+      }
+
+      // Unfilled 3-Bar Fair Value Gap (FVG Imbalance)
+      if (!sessBreak[i] && !sessBreak[i - 1]) {
+        const c0 = candles[i - 2];
+        if (c.low > c0.high + refAtr * 0.12 && candles[i - 1].close > candles[i - 1].open) {
+          let filled = false;
+          for (let f = i + 1; f < n; f++) { if (candles[f].low <= c0.high) { filled = true; break; } }
+          if (!filled) fvgs.push({ kind: 'BULL_FVG', startIdx: i - 1, endIdx: n - 1, top: c.low, bot: c0.high });
+        } else if (c.high < c0.low - refAtr * 0.12 && candles[i - 1].close < candles[i - 1].open) {
+          let filled = false;
+          for (let f = i + 1; f < n; f++) { if (candles[f].high >= c0.low) { filled = true; break; } }
+          if (!filled) fvgs.push({ kind: 'BEAR_FVG', startIdx: i - 1, endIdx: n - 1, top: c0.low, bot: c.high });
+        }
+      }
+    }
+
+    // 4. TRADING PSYCHOLOGY EXTREMES: FOMO CLIMAX, PANIC CAPITULATION & VWAP ABSORPTION
+    if (barsInSess >= 4 && i - lastTrap >= 7 && ensureBar(i).events.length === 0) {
+      const vw = vwap[i] || c.close, sd = Math.max(std[i] || refAtr, refAtr * 0.8);
+      const zUp = (c.high - vw) / sd;
+      const zDn = (vw - c.low) / sd;
+      const runUp = i >= 3 && candles[i - 1].close > candles[i - 1].open && candles[i - 2].close > candles[i - 2].open && candles[i - 3].close > candles[i - 3].open;
+      const runDn = i >= 3 && candles[i - 1].close < candles[i - 1].open && candles[i - 2].close < candles[i - 2].open && candles[i - 3].close < candles[i - 3].open;
+
+      if ((zUp >= 1.75 || runUp) && (upWick / rng >= 0.42 || (zUp >= 2.0 && c.close < c.open))) {
+        lastTrap = i;
+        const evObj = {
+          idx: i, category: 'traps', kind: 'FOMO_TOP', side: 'bear', priority: 3,
+          badgeBg: '#b45309',
+          line1: '⚠️ FOMO EXHAUSTION',
+          line2: `+${zUp.toFixed(1)}σ VWAP Stretch`,
+          short1: '⚠️ FOMO TOP',
+          sweptLevel: null, pivotIdx: null,
+          psychTitle: 'FOMO Climax Warning (+VWAP Overextension)',
+          psychNote: `Price stretched +${zUp.toFixed(1)}σ above VWAP with upper-wick supply rejection. 80% of retail losses happen buying the 4th green bar out of FOMO — trail stops & book partial profits instead of chasing!`,
+        };
+        events.push(evObj);
+        ensureBar(i).events.push(evObj);
+      } else if ((zDn >= 1.75 || runDn) && (loWick / rng >= 0.42 || (zDn >= 2.0 && c.close > c.open))) {
+        lastTrap = i;
+        const evObj = {
+          idx: i, category: 'traps', kind: 'PANIC_BOT', side: 'bull', priority: 3,
+          badgeBg: '#0369a1',
+          line1: '⚠️ PANIC EXHAUSTION',
+          line2: `−${zDn.toFixed(1)}σ Capitulation`,
+          short1: '⚠️ PANIC BOT',
+          sweptLevel: null, pivotIdx: null,
+          psychTitle: 'Panic Capitulation Absorption (−VWAP Stretch)',
+          psychNote: `Emotional panic selling stretched −${zDn.toFixed(1)}σ below VWAP into institutional limit bids. Avoid buying late Puts at the hole — snapback short-covering rallies are violent here.`,
+        };
+        events.push(evObj);
+        ensureBar(i).events.push(evObj);
+      } else if (loWick / rng >= 0.56 && c.low <= vw && c.close > vw && rvols[i] >= 1.12) {
+        lastTrap = i;
+        const evObj = {
+          idx: i, category: 'traps', kind: 'ABSORPTION_BULL', side: 'bull', priority: 3,
+          badgeBg: '#0f766e',
+          line1: '🛡️ VWAP ABSORPTION',
+          line2: `Passive Bids @ ${pFmt(vw)}`,
+          short1: '🛡️ ABSORB ▲',
+          sweptLevel: null, pivotIdx: null,
+          psychTitle: 'Institutional Passive Bid Absorption at VWAP',
+          psychNote: `Sellers slammed into intraday VWAP (${pFmt(vw)}) and were completely absorbed (56%+ lower wick). Disciplined institutional pullback entry spot with tight risk below wick.`,
+        };
+        events.push(evObj);
+        ensureBar(i).events.push(evObj);
+      } else if (upWick / rng >= 0.56 && c.high >= vw && c.close < vw && rvols[i] >= 1.12) {
+        lastTrap = i;
+        const evObj = {
+          idx: i, category: 'traps', kind: 'ABSORPTION_BEAR', side: 'bear', priority: 3,
+          badgeBg: '#9f1239',
+          line1: '🛡️ VWAP REJECTION',
+          line2: `Passive Offers @ ${pFmt(vw)}`,
+          short1: '🛡️ ABSORB ▼',
+          sweptLevel: null, pivotIdx: null,
+          psychTitle: 'Institutional Passive Offer Defense at VWAP',
+          psychNote: `Buyers tested VWAP (${pFmt(vw)}) from below and hit a wall of institutional limit offers. High-R:R trend continuation setup; avoid hoping for a V-recovery.`,
+        };
+        events.push(evObj);
+        ensureBar(i).events.push(evObj);
+      }
+    }
+  }
+
+  const counts = {
+    bulk: events.filter(e => e.category === 'bulk').length,
+    consolidation: consolidationZones.length,
+    sl_hunt: events.filter(e => e.category === 'sl_hunt').length,
+    traps: events.filter(e => e.category === 'traps').length + fvgs.length,
+  };
+
+  const lastIdx = n - 1;
+  const activeZone = byBar[lastIdx]?.zone || (byBar[lastIdx - 1]?.zone?.status === 'ACTIVE_COIL' ? byBar[lastIdx - 1].zone : null);
+  const recentEv = [...events].reverse().find(e => lastIdx - e.idx <= 3);
+  const lastC = candles[lastIdx];
+  const lastVw = vwap[lastIdx] || lastC.close;
+  const lastSd = Math.max(std[lastIdx] || chartMeanAtr, chartMeanAtr * 0.8);
+  const stretchZ = (lastC.close - lastVw) / lastSd;
+
+  let livePsych;
+  if (recentEv && recentEv.category === 'sl_hunt') {
+    livePsych = {
+      bg: 'rgba(139, 92, 246, 0.20)', fg: '#c4b5fd',
+      tag: recentEv.side === 'bull' ? '🎯 SL HUNT REVERSAL ▲' : '🎯 BULL TRAP ALERT ▼',
+      text: recentEv.psychNote,
+    };
+  } else if (activeZone && activeZone.status === 'ACTIVE_COIL') {
+    livePsych = {
+      bg: 'rgba(245, 166, 35, 0.18)', fg: 'var(--warn)',
+      tag: '📦 CONSOLIDATION · HANDS OFF',
+      text: activeZone.psych,
+    };
+  } else if (recentEv && recentEv.category === 'bulk') {
+    livePsych = {
+      bg: recentEv.side === 'bull' ? 'rgba(36, 186, 116, 0.18)' : 'rgba(232, 62, 73, 0.18)',
+      fg: recentEv.side === 'bull' ? 'var(--bull)' : 'var(--bear)',
+      tag: recentEv.side === 'bull' ? '🐋 BULK BUY SPONSORSHIP' : '🐋 BULK SELL DISTRIBUTION',
+      text: recentEv.psychNote,
+    };
+  } else if (Math.abs(stretchZ) >= 1.85) {
+    livePsych = {
+      bg: 'rgba(245, 166, 35, 0.18)', fg: 'var(--warn)',
+      tag: stretchZ > 0 ? `⚠️ FOMO DANGER (+${stretchZ.toFixed(1)}σ)` : `⚠️ PANIC STRETCH (${stretchZ.toFixed(1)}σ)`,
+      text: stretchZ > 0
+        ? `Price is +${stretchZ.toFixed(1)}σ extended above VWAP (${pFmt(lastVw)}). Do NOT FOMO-buy late Calls at the top — trail stops on existing longs or wait for VWAP/Demand pullback.`
+        : `Price is ${stretchZ.toFixed(1)}σ stretched below VWAP (${pFmt(lastVw)}). Avoid chasing late Puts into oversold liquidity — wait for a bounce rejection.`,
+    };
+  } else {
+    const lastOb = [...orderBlocks].reverse().find(ob => !ob.mitigated);
+    livePsych = {
+      bg: 'rgba(59, 158, 255, 0.16)', fg: 'var(--accent)',
+      tag: '⚖️ DISCIPLINED EXECUTION',
+      text: lastOb
+        ? `Active institutional ${lastOb.kind === 'DEMAND' ? 'Demand' : 'Supply'} zone at ${pFmt(lastOb.bot)}–${pFmt(lastOb.top)} | VWAP ${pFmt(lastVw)}. Wait for A+ confluence at key levels — zero impulse trades.`
+        : `Price trading near fair value (VWAP ${pFmt(lastVw)}). Patience pays: let Bulk Flow or an SL-Hunt Sweep confirm institutional intent before risking capital.`,
+    };
+  }
+
+  return { consolidationZones, orderBlocks, fvgs, events, byBar, counts, livePsych };
+}
+
+function drawSmartMoneyZones(ctx, vp, col, sm, filter) {
+  if (!sm) return;
+  const { padL, padR, w, startIdx, endIdx, xOfBar, yOf, isOptionChart } = vp;
+  const barHalf = Math.max(3, (vp.plotW / vp.totalSlots) * 0.42);
+  const pFmt = (v) => isOptionChart ? `₹${Number(v).toFixed(1)}` : Math.round(v).toLocaleString('en-IN');
+
+  if (filter === 'all' || filter === 'bulk') {
+    const visObs = sm.orderBlocks.filter(ob => ob.endIdx >= startIdx && ob.startIdx < endIdx && !ob.mitigated).slice(-3);
+    for (const ob of visObs) {
+      const x1 = xOfBar(Math.max(startIdx, ob.startIdx)) - barHalf;
+      const x2 = ob.endIdx >= endIdx - 1 ? (w - padR - 2) : (xOfBar(Math.min(endIdx - 1, ob.endIdx)) + barHalf);
+      if (x2 <= x1 + 6) continue;
+      const yT = yOf(ob.top), yB = yOf(ob.bot);
+      const boxH = Math.max(3, yB - yT);
+      const clr = ob.kind === 'DEMAND' ? col.bull : col.bear;
+      ctx.save();
+      ctx.fillStyle = clr;
+      ctx.globalAlpha = 0.095;
+      ctx.fillRect(x1, yT, x2 - x1, boxH);
+      ctx.globalAlpha = 0.55;
+      ctx.strokeStyle = clr;
+      ctx.lineWidth = 1;
+      ctx.setLineDash([3, 3]);
+      ctx.beginPath();
+      ctx.moveTo(x1, ob.kind === 'DEMAND' ? yT : yB);
+      ctx.lineTo(x2, ob.kind === 'DEMAND' ? yT : yB);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.globalAlpha = 0.85;
+      ctx.font = '700 9.5px ui-monospace, monospace';
+      ctx.fillStyle = clr;
+      ctx.textAlign = 'right';
+      ctx.fillText(ob.kind === 'DEMAND' ? `🐋 DEMAND ${pFmt(ob.bot)}–${pFmt(ob.top)}` : `🐋 SUPPLY ${pFmt(ob.bot)}–${pFmt(ob.top)}`, x2 - 4, ob.kind === 'DEMAND' ? yB - 3 : yT + 10);
+      ctx.restore();
+    }
+  }
+
+  if (filter === 'all' || filter === 'traps') {
+    const visFvgs = sm.fvgs.filter(g => g.endIdx >= startIdx && g.startIdx < endIdx).slice(-2);
+    for (const g of visFvgs) {
+      const x1 = xOfBar(Math.max(startIdx, g.startIdx));
+      const x2 = w - padR - 2;
+      if (x2 <= x1 + 8) continue;
+      const yT = yOf(g.top), yB = yOf(g.bot);
+      ctx.save();
+      ctx.fillStyle = '#06b6d4';
+      ctx.globalAlpha = 0.08;
+      ctx.fillRect(x1, yT, x2 - x1, Math.max(2, yB - yT));
+      ctx.globalAlpha = 0.65;
+      ctx.fillStyle = '#06b6d4';
+      ctx.font = '700 9px ui-monospace, monospace';
+      ctx.textAlign = 'right';
+      ctx.fillText(g.kind === 'BULL_FVG' ? '⚡ BULL FVG' : '⚡ BEAR FVG', x2 - 4, (yT + yB) / 2 + 3);
+      ctx.restore();
+    }
+  }
+
+  if (filter === 'all' || filter === 'consolidation') {
+    for (const z of sm.consolidationZones) {
+      if (z.endIdx < startIdx || z.startIdx >= endIdx) continue;
+      const x1 = Math.max(padL + 1, xOfBar(Math.max(startIdx, z.startIdx)) - barHalf);
+      const x2 = Math.min(w - padR - 2, xOfBar(Math.min(endIdx - 1, z.endIdx)) + barHalf);
+      if (x2 <= x1 + 8) continue;
+      const yT = yOf(z.high), yB = yOf(z.low);
+      const bdrClr = z.status === 'BREAKOUT_UP' ? col.bull : z.status === 'BREAKDOWN_DN' ? col.bear : '#f59e0b';
+      ctx.save();
+      ctx.fillStyle = '#f59e0b';
+      ctx.globalAlpha = z.status === 'ACTIVE_COIL' ? 0.11 : 0.075;
+      ctx.fillRect(x1, yT, x2 - x1, Math.max(4, yB - yT));
+      ctx.globalAlpha = 0.82;
+      ctx.strokeStyle = bdrClr;
+      ctx.lineWidth = 1.3;
+      ctx.setLineDash([5, 3]);
+      ctx.strokeRect(Math.round(x1) + 0.5, Math.round(yT) + 0.5, Math.max(4, Math.round(x2 - x1)), Math.max(4, Math.round(yB - yT)));
+      ctx.setLineDash([]);
+      ctx.font = '700 9.5px ui-monospace, monospace';
+      const txt = (x2 - x1) > 205 ? z.label : z.shortLabel;
+      const fullTw = ctx.measureText(txt).width + 10;
+      if (w - padR - 4 - x1 >= fullTw) {
+        const hy = Math.max(vp.padT + 2, yT - 15);
+        ctx.globalAlpha = 0.94;
+        ctx.fillStyle = col.surface;
+        ctx.beginPath(); ctx.roundRect(x1, hy, fullTw, 14, 3); ctx.fill();
+        ctx.strokeStyle = bdrClr; ctx.lineWidth = 1; ctx.stroke();
+        ctx.fillStyle = bdrClr;
+        ctx.textAlign = 'left';
+        ctx.fillText(txt, x1 + 5, hy + 10);
+      }
+      ctx.restore();
+    }
+  }
+
+  if (filter === 'all' || filter === 'sl_hunt') {
+    for (const ev of sm.events) {
+      if (ev.category !== 'sl_hunt' || ev.idx < startIdx || ev.idx >= endIdx) continue;
+      const xSweep = xOfBar(ev.idx);
+      const xPiv = ev.pivotIdx != null ? xOfBar(Math.max(startIdx, ev.pivotIdx)) : Math.max(padL, xSweep - 40);
+      const yLvl = yOf(ev.sweptLevel);
+      const c = vp.displayCandles[ev.idx];
+      const yTip = ev.side === 'bull' ? yOf(c.low) : yOf(c.high);
+      ctx.save();
+      ctx.strokeStyle = '#a855f7';
+      ctx.lineWidth = 1.25;
+      ctx.setLineDash([2, 3]);
+      ctx.beginPath();
+      ctx.moveTo(xPiv, yLvl);
+      ctx.lineTo(xSweep, yLvl);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.strokeStyle = '#e879f9';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.arc(xSweep, yTip, 4.5, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+}
+
+function drawSmartMoneyCallouts(ctx, vp, col, sm, placedBoxes, boxHits, plotTop, plotBottom, filter) {
+  if (!sm || !sm.events.length) return;
+  const { padL, padR, w, startIdx, endIdx, displayCandles, xOfBar, yOf } = vp;
+  const visEvents = sm.events
+    .filter(ev => ev.idx >= startIdx && ev.idx < endIdx && (filter === 'all' || ev.category === filter))
+    .sort((a, b) => (a.priority - b.priority) || (b.idx - a.idx))
+    .slice(0, filter === 'all' ? 10 : 14);
+
+  for (const ev of visEvents) {
+    const c = displayCandles[ev.idx];
+    if (!c) continue;
+    const x = xOfBar(ev.idx);
+    const below = ev.side === 'bull';
+    const anchorY = below ? yOf(c.low) + 9 : yOf(c.high) - 9;
+
+    ctx.save();
+    const variants = [];
+    ctx.font = '700 10px sans-serif';
+    const w1 = ctx.measureText(ev.line1).width;
+    ctx.font = '600 9.5px ui-monospace, monospace';
+    const w2 = ev.line2 ? ctx.measureText(ev.line2).width : 0;
+    if (filter !== 'all' || ev.priority <= 2) {
+      variants.push({ t1: ev.line1, t2: ev.line2, bw: Math.max(w1, w2) + 12, bh: ev.line2 ? 27 : 17 });
+    }
+    ctx.font = '700 10px sans-serif';
+    variants.push({ t1: ev.short1, t2: '', bw: ctx.measureText(ev.short1).width + 10, bh: 16 });
+
+    let fit = null;
+    for (const v of variants) {
+      const bx = Math.max(padL + 2, Math.min(w - padR - v.bw - 2, x - v.bw / 2));
+      for (let k = 0; k < 6 && !fit; k++) {
+        const raw = below ? anchorY + k * (v.bh + 4) : anchorY - v.bh - k * (v.bh + 4);
+        const by = Math.max(plotTop, Math.min(plotBottom - v.bh, raw));
+        if (!boxHits(bx, by, v.bw, v.bh)) fit = { ...v, bx, by };
+      }
+      if (fit) break;
+    }
+
+    if (fit) {
+      placedBoxes.push({ x: fit.bx, y: fit.by, w: fit.bw, h: fit.bh });
+      const tipY = below ? yOf(c.low) + 3 : yOf(c.high) - 3;
+      const joinY = below ? fit.by : fit.by + fit.bh;
+      const legX = Math.max(fit.bx + 4, Math.min(fit.bx + fit.bw - 4, x));
+      ctx.strokeStyle = ev.badgeBg;
+      ctx.lineWidth = 1.1;
+      ctx.globalAlpha = 0.82;
+      ctx.beginPath(); ctx.moveTo(x, tipY); ctx.lineTo(legX, joinY); ctx.stroke();
+      ctx.globalAlpha = 0.93;
+      ctx.fillStyle = ev.badgeBg;
+      ctx.beginPath(); ctx.roundRect(fit.bx, fit.by, fit.bw, fit.bh, 4); ctx.fill();
+      ctx.strokeStyle = 'rgba(255,255,255,0.22)';
+      ctx.lineWidth = 0.8;
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = '#ffffff';
+      ctx.textAlign = 'center';
+      ctx.font = '700 10px sans-serif';
+      ctx.fillText(fit.t1, fit.bx + fit.bw / 2, fit.by + (fit.t2 ? 11 : fit.bh / 2 + 3.5));
+      if (fit.t2) {
+        ctx.fillStyle = 'rgba(255,255,255,0.88)';
+        ctx.font = '600 9.5px ui-monospace, monospace';
+        ctx.fillText(fit.t2, fit.bx + fit.bw / 2, fit.by + 22.5);
+      }
+    }
+    ctx.restore();
+  }
+}
+
+function renderPsychCoachBar(ui, sm, focusIdx, candles) {
+  if (typeof document === 'undefined') return;
+  const barEl = document.getElementById('psychCoachBar');
+  if (!barEl) return;
+  barEl.classList.toggle('hidden', ui.showSmartMoney === false);
+  if (ui.showSmartMoney === false || !sm) return;
+
+  const setTxt = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = String(v); };
+  setTxt('smCntBulk', sm.counts.bulk);
+  setTxt('smCntConsol', sm.counts.consolidation);
+  setTxt('smCntHunt', sm.counts.sl_hunt);
+  setTxt('smCntTraps', sm.counts.traps);
+  document.querySelectorAll('#smFilterGroup [data-sm-filter]').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.smFilter === (ui.smartFilter || 'all'));
+  });
+
+  const chip = document.getElementById('psychStateChip');
+  const txt = document.getElementById('psychCoachText');
+  if (!chip || !txt) return;
+
+  const barInfo = sm.byBar[focusIdx];
+  const isHovering = (ui.hoverIdx >= 0 || !!ui.hoverKey) && focusIdx >= 0 && focusIdx < candles.length;
+  if (isHovering && barInfo && (barInfo.events.length || barInfo.zone)) {
+    const c = candles[focusIdx];
+    if (barInfo.events.length) {
+      const ev = barInfo.events[0];
+      chip.style.background = ev.badgeBg;
+      chip.style.color = '#ffffff';
+      chip.textContent = `${c.timestamp} · ${ev.short1}`;
+      txt.textContent = ev.psychNote;
+      return;
+    }
+    if (barInfo.zone) {
+      chip.style.background = 'rgba(245, 166, 35, 0.22)';
+      chip.style.color = 'var(--warn)';
+      chip.textContent = `${c.timestamp} · 📦 CONSOLIDATION`;
+      txt.textContent = barInfo.zone.psych;
+      return;
+    }
+  }
+  chip.style.background = sm.livePsych.bg;
+  chip.style.color = sm.livePsych.fg;
+  chip.textContent = sm.livePsych.tag;
+  txt.textContent = sm.livePsych.text;
+}
+
 export function drawMainChart(canvas, data, ui) {
   const vp = getChartViewport(canvas, data, ui);
   if (!vp) return;
@@ -840,6 +1474,8 @@ export function drawMainChart(canvas, data, ui) {
   const ema21 = emaSeries(closes, 21);
   const ema50 = emaSeries(closes, 50);
   const { vwap, std } = vwapStdSeries(rawCandles, isOptionChart ? 4 : 12);
+  const sm = analyzeSmartMoneyAndPsych(rawCandles, { isOpt: isOptionChart });
+  ui.lastSmartMoney = sm;
 
   // Clip main plot area for overlays & price series
   ctx.save();
@@ -864,6 +1500,11 @@ export function drawMainChart(canvas, data, ui) {
       ctx.fillRect(xOfBar(i) - bw / 2, h - padB - vh, bw, vh);
     }
     ctx.globalAlpha = 1;
+  }
+
+  // Smart Money Background Zones (Consolidation Boxes, Demand/Supply Order Blocks, Swept Stops & FVGs)
+  if (ui.showSmartMoney !== false) {
+    drawSmartMoneyZones(ctx, vp, col, sm, ui.smartFilter || 'all');
   }
 
   // Option Mode: Horizontal SL / Target 1 / Target 2 Lines
@@ -1185,6 +1826,10 @@ export function drawMainChart(canvas, data, ui) {
     ctx.restore();
   }
 
+  if (ui.showSmartMoney !== false) {
+    drawSmartMoneyCallouts(ctx, vp, col, sm, placedBoxes, boxHits, plotTop, plotBottom, ui.smartFilter || 'all');
+  }
+
   ctx.restore(); // end main plot clip
 
   // Persistent & Draft TradingView Drawings (per chart instrument)
@@ -1297,6 +1942,8 @@ export function drawMainChart(canvas, data, ui) {
     }
     ctx.restore();
   }
+
+  renderPsychCoachBar(ui, sm, mHoverIdx >= 0 ? mHoverIdx : rawCandles.length - 1, rawCandles);
 }
 
 export function drawSubChart(canvas, data, ui) {
@@ -1607,19 +2254,59 @@ export function drawAtmTwinChart(canvas, data, ui, key) {
     const isBrk = twinBreaks.has(i);
     const isTick = ((i - startIdx) % tStep === 0) || i === endIdx - 1;
     if (!isBrk && !isTick) continue;
+    if (!isBrk && (twinBreaks.has(i + 1) || twinBreaks.has(i + 2))) continue;
     const showD = (i === startIdx || isBrk) && cs[i].date;
     const lbl = showD ? `${fmtDateShort(cs[i].date)} ${cs[i].timestamp}` : cs[i].timestamp;
     ctx.font = showD ? '700 10px ui-monospace, monospace' : '600 10px ui-monospace, monospace';
     const hw = Math.ceil(ctx.measureText(lbl).width / 2) + 3;
     const cx = Math.max(padL + hw, Math.min(w - padR - hw, xOfBar(i)));
-    if (!isBrk && cx - prevX < 54) continue;
+    if (cx - prevX < (isBrk ? 48 : 54)) continue;
     ctx.fillStyle = showD ? col.accent : col.muted;
     ctx.fillText(lbl, cx, h - 6);
     prevX = cx;
   }
 
+  const twinSm = ui.showSmartMoney !== false ? analyzeSmartMoneyAndPsych(cs, { isOpt: true }) : null;
+  const smFlt = ui.smartFilter || 'all';
+  const smShow = (cat) => smFlt === 'all' || smFlt === cat;
+
   ctx.save();
   ctx.beginPath(); ctx.rect(padL, padT, plotW, vp.plotH); ctx.clip();
+
+  if (twinSm) {
+    const bwHalf = Math.max(2, (plotW / vp.totalSlots) * 0.42);
+    if (smShow('consolidation')) {
+      for (const z of twinSm.consolidationZones) {
+        if (z.endIdx < startIdx || z.startIdx >= endIdx) continue;
+        const x1 = Math.max(padL, xOfBar(Math.max(startIdx, z.startIdx)) - bwHalf);
+        const x2 = Math.min(w - padR, xOfBar(Math.min(endIdx - 1, z.endIdx)) + bwHalf);
+        const yTop = Math.max(padT + 2, yOf(z.high)), yBot = Math.min(plotBottom - 2, yOf(z.low));
+        if (x2 - x1 < 8 || yBot - yTop < 4) continue;
+        const bdrClr = z.status === 'BREAKOUT_UP' ? col.bull : z.status === 'BREAKDOWN_DN' ? col.bear : col.warn;
+        ctx.save();
+        ctx.fillStyle = col.warn; ctx.globalAlpha = 0.085; ctx.fillRect(x1, yTop, x2 - x1, yBot - yTop);
+        ctx.strokeStyle = bdrClr; ctx.globalAlpha = 0.72; ctx.lineWidth = 1.15; ctx.setLineDash([4, 3]);
+        ctx.strokeRect(Math.round(x1) + 0.5, Math.round(yTop) + 0.5, Math.round(x2 - x1), Math.round(yBot - yTop));
+        ctx.setLineDash([]); ctx.globalAlpha = 0.92; ctx.fillStyle = bdrClr; ctx.font = '700 8.5px ui-monospace, monospace'; ctx.textAlign = 'left';
+        if (x2 - x1 >= 42) ctx.fillText(z.shortLabel, x1 + 3, Math.max(padT + 10, yTop - 3));
+        ctx.restore();
+      }
+    }
+    if (smShow('sl_hunt')) {
+      for (const ev of twinSm.events) {
+        if (ev.category !== 'sl_hunt' || ev.idx < startIdx || ev.idx >= endIdx || ev.sweptLevel == null) continue;
+        const x1 = xOfBar(Math.max(startIdx, ev.pivotIdx ?? Math.max(0, ev.idx - 5))), x2 = xOfBar(ev.idx), yS = yOf(ev.sweptLevel);
+        ctx.save();
+        ctx.strokeStyle = '#a855f7'; ctx.globalAlpha = 0.8; ctx.lineWidth = 1.15; ctx.setLineDash([2, 2]);
+        ctx.beginPath(); ctx.moveTo(x1, yS); ctx.lineTo(x2, yS); ctx.stroke(); ctx.setLineDash([]);
+        const wy = ev.side === 'bull' ? yOf(dispCs[ev.idx].low) : yOf(dispCs[ev.idx].high);
+        ctx.strokeStyle = '#e879f9'; ctx.lineWidth = 1.5;
+        ctx.beginPath(); ctx.arc(x2, wy, 4.2, 0, Math.PI * 2); ctx.stroke();
+        ctx.restore();
+      }
+    }
+  }
+
   const style = ui.chartStyle || 'candles';
   ctx.beginPath();
   for (let i = startIdx; i < endIdx; i++) {
@@ -1669,6 +2356,8 @@ export function drawAtmTwinChart(canvas, data, ui, key) {
     ctx.setLineDash([]);
   }
 
+  const twinPlaced = [];
+  const twinHit = (bx, by, bw2, bh2) => twinPlaced.some(p => !(bx + bw2 + 3 < p.x || bx - 3 > p.x + p.w || by + bh2 + 2 < p.y || by - 2 > p.y + p.h));
   ctx.font = '700 9px sans-serif'; ctx.textAlign = 'center';
   for (let i = startIdx; i < endIdx; i++) {
     const m = meta[i];
@@ -1680,11 +2369,43 @@ export function drawAtmTwinChart(canvas, data, ui, key) {
       const y = yOf(cs[i].low) + 4;
       ctx.fillStyle = sideClr; ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x - 5, y + 8); ctx.lineTo(x + 5, y + 8); ctx.closePath(); ctx.fill();
       ctx.fillText(m.signal.startsWith('STRONG') ? 'S.BUY' : 'BUY', x, Math.min(plotBottom - 2, y + 18));
+      twinPlaced.push({ x: x - 18, y: y, w: 36, h: 20 });
     } else {
       const y = yOf(cs[i].high) - 6;
       ctx.strokeStyle = col.warn; ctx.lineWidth = 1.6;
       ctx.beginPath(); ctx.moveTo(x - 4, y - 4); ctx.lineTo(x + 4, y + 4); ctx.moveTo(x + 4, y - 4); ctx.lineTo(x - 4, y + 4); ctx.stroke();
       ctx.lineWidth = 1; ctx.fillStyle = col.warn; ctx.fillText('EXIT', x, Math.max(padT + 8, y - 7));
+      twinPlaced.push({ x: x - 16, y: Math.max(padT, y - 16), w: 32, h: 20 });
+    }
+  }
+
+  if (twinSm) {
+    const visEv = twinSm.events
+      .filter(ev => ev.idx >= startIdx && ev.idx < endIdx && smShow(ev.category))
+      .sort((a, b) => (a.priority - b.priority) || (b.idx - a.idx))
+      .slice(0, smFlt === 'all' ? 5 : 8);
+    ctx.font = '700 8.5px ui-monospace, monospace';
+    for (const ev of visEv) {
+      const c = dispCs[ev.idx], x = xOfBar(ev.idx);
+      const tag = ev.short1;
+      const bw2 = Math.ceil(ctx.measureText(tag).width) + 8, bh2 = 13;
+      const bx = Math.max(padL + 2, Math.min(w - padR - bw2 - 2, x - bw2 / 2));
+      const below = ev.side === 'bull';
+      const anchorY = below ? yOf(c.low) : yOf(c.high);
+      let chosenY = null;
+      for (let step = 0; step < 3; step++) {
+        const candY = below ? anchorY + 5 + step * 14 : anchorY - bh2 - 5 - step * 14;
+        if (candY < padT + 2 || candY + bh2 > plotBottom - 2) continue;
+        if (!twinHit(bx, candY, bw2, bh2)) { chosenY = candY; break; }
+      }
+      if (chosenY == null) continue;
+      twinPlaced.push({ x: bx, y: chosenY, w: bw2, h: bh2 });
+      ctx.save();
+      ctx.fillStyle = ev.badgeBg; ctx.globalAlpha = 0.92;
+      ctx.beginPath(); ctx.roundRect(bx, chosenY, bw2, bh2, 3); ctx.fill();
+      ctx.globalAlpha = 1; ctx.fillStyle = '#ffffff'; ctx.textAlign = 'center';
+      ctx.fillText(tag, bx + bw2 / 2, chosenY + 9.5);
+      ctx.restore();
     }
   }
   ctx.restore();
@@ -1736,9 +2457,14 @@ export function drawAtmTwinChart(canvas, data, ui, key) {
   ctx.save();
   ctx.font = '600 10px ui-monospace, monospace'; ctx.textAlign = 'left';
   let lx = padL + 4;
-  const seg = (t, clr) => { ctx.fillStyle = clr; ctx.fillText(t, lx, 14); lx += ctx.measureText(t).width + 6; };
+  const seg = (t, clr) => { if (lx + ctx.measureText(t).width > w - padR - 2) return; ctx.fillStyle = clr; ctx.fillText(t, lx, 14); lx += ctx.measureText(t).width + 6; };
   seg(`${c.date ? fmtDateShort(c.date) + ' ' : ''}${c.timestamp} (${fmtTf(vp.tfMin)})${hovering ? '' : ' LIVE'}`, hovering ? col.fg : sideClr);
   seg(`O ${c.open.toFixed(1)}`, col.muted); seg(`H ${c.high.toFixed(1)}`, col.muted); seg(`L ${c.low.toFixed(1)}`, col.muted);
   seg(`C ${c.close.toFixed(1)}`, col.fg); seg(`${chg >= 0 ? '+' : ''}${chg.toFixed(1)}%`, chg >= 0 ? col.bull : col.bear);
+  if (twinSm && twinSm.byBar[li]) {
+    const tb = twinSm.byBar[li];
+    if (tb.events && tb.events.length) seg(`[${tb.events[0].short1}]`, tb.events[0].side === 'bull' ? col.bull : col.bear);
+    else if (tb.zone) seg(`[${tb.zone.shortLabel}]`, col.warn);
+  }
   ctx.restore();
 }

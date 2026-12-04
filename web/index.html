@@ -120,6 +120,7 @@
           <label><input type="checkbox" id="chkCpr" /><span>CPR / PDH</span></label>
           <label><input type="checkbox" id="chkVol" checked /><span>Volume</span></label>
           <label><input type="checkbox" id="chkSignals" checked /><span>Signals</span></label>
+          <label title="Annotate Institutional Bulk Buying/Selling, Consolidation Coils, Stoploss Hunting &amp; Trader Psychology Traps"><input type="checkbox" id="chkSmartMoney" checked /><span>Smart Money &amp; Psych</span></label>
         </div>
       </div>
 
@@ -164,6 +165,21 @@
             <span class="muted"><span id="legStLbl">ST</span> <b id="legSt">--</b></span>
           </div>
           <span id="chartModeTag" class="status-pill warn-bg mono">SPOT + CE/PE SIGNALS</span>
+        </div>
+
+        <!-- SENIOR TRADER ORDER-FLOW & TRADING PSYCHOLOGY LIVE COACH BAR -->
+        <div id="psychCoachBar" class="psych-coach-bar" aria-label="Senior Trader Order-Flow and Trading Psychology Coach">
+          <div class="psych-coach-left">
+            <span id="psychStateChip" class="psych-state-chip mono" style="background:rgba(59,130,246,0.16);color:var(--accent)">🧠 PSYCH &amp; FLOW</span>
+            <span id="psychCoachText">Analyzing institutional Bulk Buying/Selling, Consolidation coils &amp; Stoploss Hunting traps...</span>
+          </div>
+          <div id="smFilterGroup" class="sm-filter-bar mono" role="group" aria-label="Smart Money annotation filter">
+            <button type="button" data-sm-filter="all" class="sm-filter-pill active" title="Show all Institutional &amp; Psychology annotations">All</button>
+            <button type="button" data-sm-filter="bulk" class="sm-filter-pill" title="Highlight Institutional Bulk Buying &amp; Bulk Selling footprints + Demand/Supply Order Blocks">🐋 Bulk <span id="smCntBulk">0</span></button>
+            <button type="button" data-sm-filter="consolidation" class="sm-filter-pill" title="Highlight Consolidation / Volatility Compression &amp; Theta-Chop boxes">📦 Consol <span id="smCntConsol">0</span></button>
+            <button type="button" data-sm-filter="sl_hunt" class="sm-filter-pill" title="Highlight Stoploss Hunting / Liquidity Sweeps &amp; Bull/Bear Traps">🎯 SL Hunt <span id="smCntHunt">0</span></button>
+            <button type="button" data-sm-filter="traps" class="sm-filter-pill" title="Highlight FOMO Climax, Panic Exhaustion, VWAP Absorption &amp; Fair Value Gaps">⚠️ Psych/FVG <span id="smCntTraps">0</span></button>
+          </div>
         </div>
 
         <!-- TRADINGVIEW-STYLE DRAWING RAIL + INTERACTIVE MAIN CHART -->
