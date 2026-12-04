@@ -1569,13 +1569,15 @@ function drawMainChart(canvas, data, ui) {
     }
   }
   ctx.textAlign = 'center';
-  let lastLblX = -999;
+  const firstBrk = [...dateBreaks][0];
+  const skipStartForBrk = firstBrk !== undefined && (xOfBar(firstBrk) - xOfBar(startIdx)) < 98;
+  let lastRightX = -999;
   for (let i = startIdx; i < endIdx; i++) {
     const isBrk = dateBreaks.has(i);
     const isTick = ((i - startIdx) % stepT === 0);
     if (!isBrk && !isTick) continue;
+    if (i === startIdx && !isBrk && skipStartForBrk) continue;
     const x = Math.round(xOfBar(i)) + 0.5;
-    if (!isBrk && x - lastLblX < 58) continue;
     if (!isBrk) {
       ctx.strokeStyle = col.border; ctx.globalAlpha = 0.35;
       ctx.beginPath(); ctx.moveTo(x, padT); ctx.lineTo(x, h - padB); ctx.stroke(); ctx.globalAlpha = 1;
@@ -1586,8 +1588,9 @@ function drawMainChart(canvas, data, ui) {
     ctx.fillStyle = showDate ? col.accent : col.muted;
     const hw = Math.ceil(ctx.measureText(lbl).width / 2) + 3;
     const cxClamp = Math.max(padL + hw, Math.min(w - padR - hw, x));
+    if (cxClamp - hw < lastRightX + 8) continue;
     ctx.fillText(lbl, cxClamp, h - 10);
-    lastLblX = cxClamp;
+    lastRightX = cxClamp + hw;
   }
 
   // Indicators computed on real rawCandles so VWAP/EMA stay accurate even in Heikin-Ashi mode
@@ -2085,8 +2088,13 @@ function drawSubChart(canvas, data, ui) {
   const plotW = w - padL - padR;
   const plotH = h - padT - padB;
   const total = meta.length;
-  const count = Math.min(Math.max(14, Math.round(ui.visibleBars || 68)), total);
-  const panOffset = subTf === mainTf ? Math.max(0, Math.min(Math.max(0, total - count), Math.round(ui.panOffset || 0))) : 0;
+  const targetBars = ui.subBars != null ? ui.subBars : (ui.visibleBars || 68);
+  const count = Math.min(Math.max(14, Math.round(targetBars)), total);
+  if (typeof document !== 'undefined') {
+    const lbl = document.getElementById('subBarsLbl');
+    if (lbl) lbl.textContent = `${count}b`;
+  }
+  const panOffset = (ui.subBars == null && subTf === mainTf) ? Math.max(0, Math.min(Math.max(0, total - count), Math.round(ui.panOffset || 0))) : 0;
   const endIdx = Math.max(count, total - panOffset);
   const startIdx = Math.max(0, endIdx - count);
   const len = Math.max(1, endIdx - startIdx);
@@ -2186,11 +2194,28 @@ function drawSubChart(canvas, data, ui) {
   }
 }
 
-function drawOiWallChart(canvas, data) {
-  if (!data || !data.option_chain || !data.option_chain.length) return;
+function drawOiWallChart(canvas, data, ui = {}) {
+  if (!canvas || !data || !data.option_chain || !data.option_chain.length) return;
   const { ctx, w, h } = prepCanvas(canvas);
   const col = readColors();
-  const chain = data.option_chain;
+  const fullChain = data.option_chain;
+  const atm = data.evaluation ? data.evaluation.atm_strike : 0;
+  let chain = fullChain;
+  if (ui && ui.oiVisibleStrikes != null && ui.oiVisibleStrikes < fullChain.length) {
+    const keep = Math.max(6, Math.round(ui.oiVisibleStrikes));
+    let atmIdx = fullChain.findIndex(r => r.strike === atm);
+    if (atmIdx < 0) atmIdx = Math.floor(fullChain.length / 2);
+    const sIdx = Math.max(0, Math.min(fullChain.length - keep, atmIdx - Math.floor(keep / 2)));
+    chain = fullChain.slice(sIdx, sIdx + keep);
+  }
+  if (typeof document !== 'undefined') {
+    const lbl = document.getElementById('oiZoomLbl');
+    if (lbl) {
+      lbl.textContent = chain.length < fullChain.length
+        ? `${chain.length} Strikes (${chain[0].strike}–${chain[chain.length - 1].strike})`
+        : `All ${chain.length} Strikes`;
+    }
+  }
 
   ctx.clearRect(0, 0, w, h);
   ctx.fillStyle = col.bg;
@@ -2201,7 +2226,7 @@ function drawOiWallChart(canvas, data) {
   const plotH = h - padT - padB;
   const maxOi = Math.max(...chain.map(r => Math.max(r.ce_oi, r.pe_oi)), 1);
   const groupW = plotW / chain.length;
-  const bw = Math.max(5, Math.min(18, groupW * 0.36));
+  const bw = Math.max(5, Math.min(26, groupW * 0.36));
 
   ctx.font = '12px sans-serif';
   ctx.textAlign = 'left';
@@ -2210,7 +2235,6 @@ function drawOiWallChart(canvas, data) {
   ctx.fillStyle = col.bull; ctx.fillRect(padL + 150, 7, 10, 10);
   ctx.fillStyle = col.fg; ctx.fillText('Put OI (Support)', padL + 164, 16);
 
-  const atm = data.evaluation ? data.evaluation.atm_strike : 0;
   chain.forEach((r, i) => {
     const cx = padL + (i + 0.5) * groupW;
     const ceH = (r.ce_oi / maxOi) * plotH;
@@ -2220,7 +2244,7 @@ function drawOiWallChart(canvas, data) {
     ctx.fillStyle = col.bull;
     ctx.fillRect(cx + 1, padT + plotH - peH, bw, peH);
 
-    if (i % 2 === 0 || r.strike === atm) {
+    if (chain.length <= 12 || i % 2 === 0 || r.strike === atm) {
       ctx.fillStyle = r.strike === atm ? col.accent : col.muted;
       ctx.font = `${r.strike === atm ? '700' : '400'} 12px ui-monospace, monospace`;
       ctx.textAlign = 'center';
@@ -2229,13 +2253,27 @@ function drawOiWallChart(canvas, data) {
   });
 }
 
-function drawBacktestEquityChart(canvas, bt) {
-  if (!bt || !bt.v2_baseline || !bt.v3_upgraded) return;
+function drawBacktestEquityChart(canvas, bt, ui = {}) {
+  if (!canvas || !bt || !bt.v2_baseline || !bt.v3_upgraded) return;
   const { ctx, w, h } = prepCanvas(canvas);
   const col = readColors();
-  const c2 = bt.v2_baseline.equity_curve || [0];
-  const c3 = bt.v3_upgraded.equity_curve || [0];
-  const c4 = (bt.v4_pro && bt.v4_pro.equity_curve) || null;
+  const full2 = bt.v2_baseline.equity_curve || [0];
+  const full3 = bt.v3_upgraded.equity_curve || [0];
+  const full4 = (bt.v4_pro && bt.v4_pro.equity_curve) || null;
+  const totalPts = Math.max((full4 || full3).length, 2);
+  const frac = Math.max(0.2, Math.min(1.0, Number(ui && ui.btZoomFrac) || 1.0));
+  const keepPts = frac >= 0.99 ? totalPts : Math.max(Math.min(3, totalPts), Math.min(totalPts - 1, Math.round(totalPts * frac)));
+  const startPt = Math.max(0, totalPts - keepPts);
+  const c2 = full2.slice(startPt);
+  const c3 = full3.slice(startPt);
+  const c4 = full4 ? full4.slice(startPt) : null;
+  if (typeof document !== 'undefined') {
+    const lbl = document.getElementById('btZoomLbl');
+    if (lbl) {
+      const shown = (c4 || c3).length;
+      lbl.textContent = startPt > 0 ? `Last ${shown} / ${totalPts} Pts (${Math.round(frac * 100)}%)` : `All ${totalPts} Pts (100%)`;
+    }
+  }
 
   ctx.clearRect(0, 0, w, h);
   ctx.fillStyle = col.bg;
@@ -2269,14 +2307,19 @@ function drawBacktestEquityChart(canvas, bt) {
   }
 
   const y0 = Math.round(yOf(0)) + 0.5;
-  ctx.strokeStyle = col.border;
-  ctx.lineWidth = 1;
-  ctx.beginPath(); ctx.moveTo(padL, y0); ctx.lineTo(w - padR, y0); ctx.stroke();
+  if (y0 >= padT && y0 <= h - padB) {
+    ctx.strokeStyle = col.border;
+    ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(padL, y0); ctx.lineTo(w - padR, y0); ctx.stroke();
+    ctx.font = '12px ui-monospace, monospace';
+    ctx.fillStyle = col.muted;
+    ctx.textAlign = 'left';
+    ctx.fillText('₹0', w - padR + 6, y0 + 4);
+  }
   ctx.font = '12px ui-monospace, monospace';
   ctx.fillStyle = col.muted;
   ctx.textAlign = 'left';
   ctx.fillText(`₹${Math.round(maxV).toLocaleString('en-IN')}`, w - padR + 6, padT + 6);
-  ctx.fillText('₹0', w - padR + 6, y0 + 4);
   ctx.fillText(`₹${Math.round(minV).toLocaleString('en-IN')}`, w - padR + 6, h - padB);
 
   const drawCurve = (arr, color, lw, dashed) => {
@@ -2319,7 +2362,8 @@ function getTwinViewport(canvas, data, ui, key) {
   const rawCs = spec.candles;
   const dispCs = ui.chartStyle === 'heikin' ? toHeikinAshi(rawCs) : rawCs;
   const total = dispCs.length;
-  const count = Math.min(total, Math.max(TWIN_BARS_MIN, Math.round(ui.twinBars || TWIN_BARS_DEFAULT)));
+  const legBars = (ui.twinLegBars && ui.twinLegBars[key]) || ui.twinBars || TWIN_BARS_DEFAULT;
+  const count = Math.min(total, Math.max(TWIN_BARS_MIN, Math.round(legBars)));
   const startIdx = total - count;
   const endIdx = total;
   const padL = 6, padR = 64, padT = 22, padB = 20;
@@ -3255,6 +3299,10 @@ const BROKER_CRED_SPEC = {
 
 const ui = {
   visibleBars: 68,
+  subBars: null,
+  twinLegBars: { ce_atm: null, pe_atm: null },
+  oiVisibleStrikes: null,
+  btZoomFrac: 1.0,
   panOffset: 0,
   hoverIdx: -1,
   hoverX: -1,
@@ -3809,7 +3857,7 @@ function renderActiveTab(data) {
           <td>${(r.pe_oi / 1e5).toFixed(1)}</td>
         </tr>`;
     }).join('');
-    drawOiWallChart($('oiChart'), data);
+    drawOiWallChart($('oiChart'), data, ui);
   }
 
   if (ui.activeTab === 'macro') {
@@ -3962,14 +4010,28 @@ function renderBacktestView(bt) {
       <td>${row.chop_traps_avoided}</td>
     </tr>`;
   }).join('');
-  drawBacktestEquityChart($('btChart'), bt);
+  drawBacktestEquityChart($('btChart'), bt, ui);
 }
 
+let btInflightPromise = null;
+let btInflightSeed = null;
 async function loadAndRenderBacktest(seed) {
-  try {
-    ui.btData = await fetchBacktest(seed, 5);
-    if (ui.activeTab === 'backtest') renderBacktestView(ui.btData);
-  } catch (_) {}
+  if (btInflightPromise && btInflightSeed === seed) {
+    await btInflightPromise;
+    if (ui.btData && ui.activeTab === 'backtest') renderBacktestView(ui.btData);
+    return;
+  }
+  btInflightSeed = seed;
+  btInflightPromise = (async () => {
+    try {
+      ui.btData = await fetchBacktest(seed, 5);
+      if (ui.activeTab === 'backtest') renderBacktestView(ui.btData);
+    } catch (_) {
+    } finally {
+      btInflightPromise = null;
+    }
+  })();
+  await btInflightPromise;
 }
 
 function renderSizer(data) {
@@ -4067,6 +4129,7 @@ function renderAtmTwinHeaders(data) {
   for (const [leg, hdrId, cardId] of [[ce, 'atmCeHdr', 'atmCeCard'], [pe, 'atmPeHdr', 'atmPeCard']]) {
     const isCe = leg.option_type === 'CE';
     const side = isCe ? 'bull' : 'bear';
+    const legBars = Math.round((ui.twinLegBars && ui.twinLegBars[leg.key]) || ui.twinBars || TWIN_BARS_DEFAULT);
     $(cardId).classList.toggle('selected', ui.chartInstrument === leg.key);
     $(hdrId).innerHTML = `
       <strong class="${side}">${leg.contract}${leg.optimal ? ' <span style="color:var(--warn)" title="Optimal strike">★</span>' : ''}</strong>
@@ -4078,7 +4141,15 @@ function renderAtmTwinHeaders(data) {
           <button type="button" data-twin-buy="${leg.key}" class="twin-btn ${isCe ? 'buy-ce' : 'buy-pe'}" title="Open a 1-click paper trade on this ATM ${leg.option_type}">Paper Buy ${leg.option_type} @ ₹${Number(leg.ltp).toFixed(1)}</button>
           <button type="button" data-twin-open="${leg.key}" class="twin-btn" title="Load this ATM ${leg.option_type} into the main chart with drawing tools">⤢ Main Chart</button>
         </span>
-        <span class="tf-pill-bar" role="group" aria-label="ATM ${leg.option_type} timeframe">${TF_OPTIONS.map(tf => `<button type="button" data-tf-target="${leg.key}" data-tf-val="${tf}" class="tf-pill ${getChartTf(data, ui, leg.key) === tf ? 'active' : ''}">${fmtTf(tf)}</button>`).join('')}</span>
+        <span style="display:inline-flex;align-items:center;gap:4px;flex-wrap:wrap">
+          <span class="tf-pill-bar" role="group" aria-label="ATM ${leg.option_type} timeframe">${TF_OPTIONS.map(tf => `<button type="button" data-tf-target="${leg.key}" data-tf-val="${tf}" class="tf-pill ${getChartTf(data, ui, leg.key) === tf ? 'active' : ''}">${fmtTf(tf)}</button>`).join('')}</span>
+          <span class="chart-ctrl-grp" role="group" aria-label="ATM ${leg.option_type} zoom and refresh">
+            <button type="button" data-twin-zoom="${leg.key}:out" class="chart-ctrl-btn" title="Zoom Out ${leg.option_type} chart (−)">−</button>
+            <span class="muted" style="font-size:10px;padding:0 3px">${legBars}b</span>
+            <button type="button" data-twin-zoom="${leg.key}:in" class="chart-ctrl-btn" title="Zoom In ${leg.option_type} chart (+)">+</button>
+            <button type="button" data-twin-refresh="${leg.key}" class="chart-ctrl-btn" title="Refresh ${leg.option_type} chart &amp; reset zoom (↻)">↻</button>
+          </span>
+        </span>
       </div>`;
   }
 }
@@ -5799,6 +5870,18 @@ subCanvas.addEventListener('mouseleave', () => {
   redrawCharts();
   if (ui.latestData) renderHeader(ui.latestData);
 });
+subCanvas.addEventListener('wheel', (e) => {
+  e.preventDefault();
+  const cur = ui.subBars != null ? ui.subBars : ui.visibleBars;
+  const step = Math.max(3, Math.round(cur * 0.14));
+  ui.subBars = Math.max(14, Math.min(180, Math.round(cur + (e.deltaY > 0 ? step : -step))));
+  if (ui.latestData) drawSubChart($('subChart'), ui.latestData, ui);
+}, { passive: false });
+subCanvas.addEventListener('dblclick', (e) => {
+  e.preventDefault();
+  ui.subBars = null;
+  if (ui.latestData) drawSubChart($('subChart'), ui.latestData, ui);
+});
 
 // Touch Pan & Two-Finger Pinch-to-Zoom
 mainCanvas.addEventListener('touchstart', (e) => {
@@ -5939,8 +6022,8 @@ const ro = new ResizeObserver(() => {
   drawMainChart($('mainChart'), ui.latestData, ui);
   drawSubChart($('subChart'), ui.latestData, ui);
   drawAtmTwins();
-  if (ui.activeTab === 'chain') drawOiWallChart($('oiChart'), ui.latestData);
-  if (ui.activeTab === 'backtest' && ui.btData) drawBacktestEquityChart($('btChart'), ui.btData);
+  if (ui.activeTab === 'chain') drawOiWallChart($('oiChart'), ui.latestData, ui);
+  if (ui.activeTab === 'backtest' && ui.btData) drawBacktestEquityChart($('btChart'), ui.btData, ui);
 });
 ro.observe($('mainChartWrap'));
 ro.observe($('subChartWrap'));
@@ -5967,10 +6050,85 @@ function clearTwinHover() {
   redrawCharts();
   if (ui.latestData) renderHeader(ui.latestData);
 }
+function getTwinBarsForLegWeb(key) {
+  return (ui.twinLegBars && ui.twinLegBars[key]) || ui.twinBars || TWIN_BARS_DEFAULT;
+}
 function setTwinBars(n) {
   ui.twinBars = Math.max(TWIN_BARS_MIN, Math.min(TWIN_BARS_MAX, Math.round(n)));
-  $('atmTwinBarsLbl').textContent = `${ui.twinBars} bars`;
+  ui.twinLegBars = { ce_atm: null, pe_atm: null };
+  if ($('atmTwinBarsLbl')) $('atmTwinBarsLbl').textContent = `${ui.twinBars} bars`;
+  if (ui.latestData) renderAtmTwinHeaders(ui.latestData);
   drawAtmTwins();
+}
+function setTwinLegBarsWeb(key, n) {
+  if (!ui.twinLegBars) ui.twinLegBars = { ce_atm: null, pe_atm: null };
+  ui.twinLegBars[key] = Math.max(TWIN_BARS_MIN, Math.min(TWIN_BARS_MAX, Math.round(n)));
+  if (ui.latestData) {
+    renderAtmTwinHeaders(ui.latestData);
+    drawAtmTwinChart($(TWIN_IDS[key]), ui.latestData, ui, key);
+  }
+}
+function animateChartRefreshWeb(btnEl, wrapEl) {
+  if (btnEl) {
+    btnEl.classList.remove('chart-refresh-spin');
+    void btnEl.offsetWidth;
+    btnEl.classList.add('chart-refresh-spin');
+    setTimeout(() => btnEl.classList.remove('chart-refresh-spin'), 520);
+  }
+  if (wrapEl) {
+    wrapEl.classList.remove('chart-refresh-flash');
+    void wrapEl.offsetWidth;
+    wrapEl.classList.add('chart-refresh-flash');
+    setTimeout(() => wrapEl.classList.remove('chart-refresh-flash'), 650);
+  }
+}
+async function refreshChartTargetWeb(target, btnEl) {
+  ui.hoverIdx = -1; ui.hoverKey = null; ui.hoverX = -1; ui.hoverY = -1; ui.twinHoverKey = null;
+  if ($('hoverTooltip')) $('hoverTooltip').classList.add('hidden');
+  if (target === 'main') {
+    ui.panOffset = 0; ui.yScaleMult = 1.0; ui.yPanPrice = 0; ui.draftDrawing = null; ui.measureBox = null;
+    animateChartRefreshWeb(btnEl, $('mainChartWrap'));
+    redrawCharts();
+    try { renderAll(await fetchSnapshot()); } catch (_) {}
+    showToast('↻ Main Chart refreshed & synced to live edge', 'ok');
+  } else if (target === 'sub') {
+    ui.subBars = null;
+    animateChartRefreshWeb(btnEl, $('subChartWrap'));
+    if (ui.latestData) drawSubChart($('subChart'), ui.latestData, ui);
+    try { renderAll(await fetchSnapshot()); } catch (_) {}
+    showToast('↻ Sub-Chart refreshed & synced', 'ok');
+  } else if (target === 'twins') {
+    ui.twinBars = TWIN_BARS_DEFAULT;
+    ui.twinLegBars = { ce_atm: null, pe_atm: null };
+    if ($('atmTwinBarsLbl')) $('atmTwinBarsLbl').textContent = `${ui.twinBars} bars`;
+    animateChartRefreshWeb(btnEl, $('atmTwinGrid'));
+    if (ui.latestData) renderAtmTwinHeaders(ui.latestData);
+    drawAtmTwins();
+    try { renderAll(await fetchSnapshot()); } catch (_) {}
+    showToast('↻ ATM Call & Put Twin Charts refreshed', 'ok');
+  } else if (target === 'ce_atm' || target === 'pe_atm') {
+    if (!ui.twinLegBars) ui.twinLegBars = { ce_atm: null, pe_atm: null };
+    ui.twinLegBars[target] = null;
+    animateChartRefreshWeb(btnEl, $(target === 'ce_atm' ? 'atmCeCard' : 'atmPeCard'));
+    if (ui.latestData) {
+      renderAtmTwinHeaders(ui.latestData);
+      drawAtmTwinChart($(TWIN_IDS[target]), ui.latestData, ui, target);
+    }
+    try { renderAll(await fetchSnapshot()); } catch (_) {}
+    showToast(`↻ ATM ${target === 'ce_atm' ? 'CE' : 'PE'} Chart refreshed`, 'ok');
+  } else if (target === 'oi') {
+    ui.oiVisibleStrikes = null;
+    animateChartRefreshWeb(btnEl, $('oiChartWrap'));
+    if (ui.latestData) drawOiWallChart($('oiChart'), ui.latestData, ui);
+    try { renderAll(await fetchSnapshot()); } catch (_) {}
+    showToast('↻ Option Chain OI Chart refreshed', 'ok');
+  } else if (target === 'bt') {
+    ui.btZoomFrac = 1.0;
+    animateChartRefreshWeb(btnEl, $('btChartWrap'));
+    if (ui.btData) drawBacktestEquityChart($('btChart'), ui.btData, ui);
+    await loadAndRenderBacktest(ui.btSeed);
+    showToast('↻ Backtest Equity Chart refreshed', 'ok');
+  }
 }
 function openInMainChart(key) {
   ui.chartInstrument = key;
@@ -5996,15 +6154,17 @@ Object.entries(TWIN_IDS).forEach(([key, id]) => {
   cv.addEventListener('mouseleave', clearTwinHover);
   cv.addEventListener('wheel', (e) => {
     e.preventDefault();
-    const step = Math.max(2, Math.round(ui.twinBars * 0.14));
-    setTwinBars(ui.twinBars + (e.deltaY > 0 ? step : -step));
+    const curB = getTwinBarsForLegWeb(key);
+    const step = Math.max(2, Math.round(curB * 0.14));
+    if (ui.twinLegBars && ui.twinLegBars[key] != null) setTwinLegBarsWeb(key, curB + (e.deltaY > 0 ? step : -step));
+    else setTwinBars(curB + (e.deltaY > 0 ? step : -step));
   }, { passive: false });
   cv.addEventListener('click', () => openInMainChart(key));
-  cv.addEventListener('dblclick', (e) => { e.preventDefault(); setTwinBars(TWIN_BARS_DEFAULT); });
+  cv.addEventListener('dblclick', (e) => { e.preventDefault(); if (ui.twinLegBars) ui.twinLegBars[key] = null; setTwinBars(TWIN_BARS_DEFAULT); });
   cv.addEventListener('touchstart', (e) => {
     if (e.touches.length === 2) {
       ui.twinPinchDist = Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY);
-      ui.twinPinchBars = ui.twinBars;
+      ui.twinPinchBars = getTwinBarsForLegWeb(key);
     }
   }, { passive: true });
   cv.addEventListener('touchmove', (e) => {
@@ -6020,6 +6180,20 @@ Object.entries(TWIN_IDS).forEach(([key, id]) => {
   cv.addEventListener('touchend', () => { ui.twinPinchDist = 0; clearTwinHover(); });
 });
 $('atmTwinGrid').addEventListener('click', async (e) => {
+  const zBtn = e.target.closest('[data-twin-zoom]');
+  if (zBtn) {
+    e.stopPropagation();
+    const [k, dir] = zBtn.dataset.twinZoom.split(':');
+    const cur = getTwinBarsForLegWeb(k);
+    setTwinLegBarsWeb(k, dir === 'in' ? cur * 0.8 : cur * 1.25);
+    return;
+  }
+  const rBtn = e.target.closest('[data-twin-refresh]');
+  if (rBtn) {
+    e.stopPropagation();
+    refreshChartTargetWeb(rBtn.dataset.twinRefresh, rBtn);
+    return;
+  }
   const buy = e.target.closest('[data-twin-buy]');
   if (buy) {
     const optType = buy.dataset.twinBuy.startsWith('ce') ? 'CE' : 'PE';
@@ -6038,16 +6212,55 @@ $('atmTwinGrid').addEventListener('click', async (e) => {
 });
 $('btnTwinZoomIn').addEventListener('click', () => setTwinBars(ui.twinBars * 0.8));
 $('btnTwinZoomOut').addEventListener('click', () => setTwinBars(ui.twinBars * 1.25));
+if ($('btnTwinRefresh')) $('btnTwinRefresh').addEventListener('click', (e) => refreshChartTargetWeb('twins', e.currentTarget));
+if ($('btnRefreshMain')) $('btnRefreshMain').addEventListener('click', (e) => refreshChartTargetWeb('main', e.currentTarget));
 $('chkTwinLevels').addEventListener('change', (e) => { ui.twinShowLevels = e.target.checked; drawAtmTwins(); });
 $('chartPanel').addEventListener('mouseenter', () => { ui.chartFocus = true; });
 $('chartPanel').addEventListener('mouseleave', () => { ui.chartFocus = false; });
+
+function setSubBarsWeb(n) {
+  ui.subBars = Math.max(14, Math.min(180, Math.round(n)));
+  if (ui.latestData) drawSubChart($('subChart'), ui.latestData, ui);
+}
+if ($('btnSubZoomIn')) $('btnSubZoomIn').addEventListener('click', () => setSubBarsWeb((ui.subBars != null ? ui.subBars : ui.visibleBars) * 0.8));
+if ($('btnSubZoomOut')) $('btnSubZoomOut').addEventListener('click', () => setSubBarsWeb((ui.subBars != null ? ui.subBars : ui.visibleBars) * 1.25));
+if ($('btnSubRefresh')) $('btnSubRefresh').addEventListener('click', (e) => refreshChartTargetWeb('sub', e.currentTarget));
+
+function stepOiZoomWeb(dir) {
+  const total = Math.max(6, (ui.latestData && ui.latestData.option_chain && ui.latestData.option_chain.length) || 21);
+  const cur = ui.oiVisibleStrikes != null ? ui.oiVisibleStrikes : total;
+  const next = dir === 'in' ? Math.max(6, cur - 4) : Math.min(total, cur + 4);
+  ui.oiVisibleStrikes = next >= total ? null : next;
+  if (ui.latestData) drawOiWallChart($('oiChart'), ui.latestData, ui);
+}
+if ($('btnOiZoomIn')) $('btnOiZoomIn').addEventListener('click', () => stepOiZoomWeb('in'));
+if ($('btnOiZoomOut')) $('btnOiZoomOut').addEventListener('click', () => stepOiZoomWeb('out'));
+if ($('btnOiRefresh')) $('btnOiRefresh').addEventListener('click', (e) => refreshChartTargetWeb('oi', e.currentTarget));
+if ($('oiChart')) {
+  $('oiChart').addEventListener('wheel', (e) => { e.preventDefault(); stepOiZoomWeb(e.deltaY < 0 ? 'in' : 'out'); }, { passive: false });
+  $('oiChart').addEventListener('dblclick', () => { ui.oiVisibleStrikes = null; if (ui.latestData) drawOiWallChart($('oiChart'), ui.latestData, ui); });
+}
+
+async function stepBtZoomWeb(dir) {
+  const cur = ui.btZoomFrac || 1.0;
+  ui.btZoomFrac = dir === 'in' ? Math.max(0.2, +(cur * 0.8).toFixed(3)) : Math.min(1.0, +(cur * 1.25).toFixed(3));
+  if (!ui.btData) await loadAndRenderBacktest(ui.btSeed);
+  else drawBacktestEquityChart($('btChart'), ui.btData, ui);
+}
+if ($('btnBtZoomIn')) $('btnBtZoomIn').addEventListener('click', () => stepBtZoomWeb('in'));
+if ($('btnBtZoomOut')) $('btnBtZoomOut').addEventListener('click', () => stepBtZoomWeb('out'));
+if ($('btnBtRefresh')) $('btnBtRefresh').addEventListener('click', (e) => refreshChartTargetWeb('bt', e.currentTarget));
+if ($('btChart')) {
+  $('btChart').addEventListener('wheel', (e) => { e.preventDefault(); stepBtZoomWeb(e.deltaY < 0 ? 'in' : 'out'); }, { passive: false });
+  $('btChart').addEventListener('dblclick', () => { ui.btZoomFrac = 1.0; if (ui.btData) drawBacktestEquityChart($('btChart'), ui.btData, ui); });
+}
 
 // Display customizer: full screen panels, enlarge, contrast, colours, layout & edit mode (shared with the Pages build)
 window.addEventListener('themechange', () => {
   if (!ui.latestData) return;
   redrawCharts();
-  if (ui.activeTab === 'chain') drawOiWallChart($('oiChart'), ui.latestData);
-  if (ui.activeTab === 'backtest' && ui.btData) drawBacktestEquityChart($('btChart'), ui.btData);
+  if (ui.activeTab === 'chain') drawOiWallChart($('oiChart'), ui.latestData, ui);
+  if (ui.activeTab === 'backtest' && ui.btData) drawBacktestEquityChart($('btChart'), ui.btData, ui);
 });
 initCustomizer({
   storageKey: 'nifty_ui_prefs_v1',

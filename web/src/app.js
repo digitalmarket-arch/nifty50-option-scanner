@@ -57,6 +57,10 @@ const BROKER_CRED_SPEC = {
 
 const ui = {
   visibleBars: 68,
+  subBars: null,
+  twinLegBars: { ce_atm: null, pe_atm: null },
+  oiVisibleStrikes: null,
+  btZoomFrac: 1.0,
   panOffset: 0,
   hoverIdx: -1,
   hoverX: -1,
@@ -611,7 +615,7 @@ function renderActiveTab(data) {
           <td>${(r.pe_oi / 1e5).toFixed(1)}</td>
         </tr>`;
     }).join('');
-    drawOiWallChart($('oiChart'), data);
+    drawOiWallChart($('oiChart'), data, ui);
   }
 
   if (ui.activeTab === 'macro') {
@@ -764,14 +768,28 @@ function renderBacktestView(bt) {
       <td>${row.chop_traps_avoided}</td>
     </tr>`;
   }).join('');
-  drawBacktestEquityChart($('btChart'), bt);
+  drawBacktestEquityChart($('btChart'), bt, ui);
 }
 
+let btInflightPromise = null;
+let btInflightSeed = null;
 async function loadAndRenderBacktest(seed) {
-  try {
-    ui.btData = await fetchBacktest(seed, 5);
-    if (ui.activeTab === 'backtest') renderBacktestView(ui.btData);
-  } catch (_) {}
+  if (btInflightPromise && btInflightSeed === seed) {
+    await btInflightPromise;
+    if (ui.btData && ui.activeTab === 'backtest') renderBacktestView(ui.btData);
+    return;
+  }
+  btInflightSeed = seed;
+  btInflightPromise = (async () => {
+    try {
+      ui.btData = await fetchBacktest(seed, 5);
+      if (ui.activeTab === 'backtest') renderBacktestView(ui.btData);
+    } catch (_) {
+    } finally {
+      btInflightPromise = null;
+    }
+  })();
+  await btInflightPromise;
 }
 
 function renderSizer(data) {
@@ -869,6 +887,7 @@ function renderAtmTwinHeaders(data) {
   for (const [leg, hdrId, cardId] of [[ce, 'atmCeHdr', 'atmCeCard'], [pe, 'atmPeHdr', 'atmPeCard']]) {
     const isCe = leg.option_type === 'CE';
     const side = isCe ? 'bull' : 'bear';
+    const legBars = Math.round((ui.twinLegBars && ui.twinLegBars[leg.key]) || ui.twinBars || TWIN_BARS_DEFAULT);
     $(cardId).classList.toggle('selected', ui.chartInstrument === leg.key);
     $(hdrId).innerHTML = `
       <strong class="${side}">${leg.contract}${leg.optimal ? ' <span style="color:var(--warn)" title="Optimal strike">★</span>' : ''}</strong>
@@ -880,7 +899,15 @@ function renderAtmTwinHeaders(data) {
           <button type="button" data-twin-buy="${leg.key}" class="twin-btn ${isCe ? 'buy-ce' : 'buy-pe'}" title="Open a 1-click paper trade on this ATM ${leg.option_type}">Paper Buy ${leg.option_type} @ ₹${Number(leg.ltp).toFixed(1)}</button>
           <button type="button" data-twin-open="${leg.key}" class="twin-btn" title="Load this ATM ${leg.option_type} into the main chart with drawing tools">⤢ Main Chart</button>
         </span>
-        <span class="tf-pill-bar" role="group" aria-label="ATM ${leg.option_type} timeframe">${TF_OPTIONS.map(tf => `<button type="button" data-tf-target="${leg.key}" data-tf-val="${tf}" class="tf-pill ${getChartTf(data, ui, leg.key) === tf ? 'active' : ''}">${fmtTf(tf)}</button>`).join('')}</span>
+        <span style="display:inline-flex;align-items:center;gap:4px;flex-wrap:wrap">
+          <span class="tf-pill-bar" role="group" aria-label="ATM ${leg.option_type} timeframe">${TF_OPTIONS.map(tf => `<button type="button" data-tf-target="${leg.key}" data-tf-val="${tf}" class="tf-pill ${getChartTf(data, ui, leg.key) === tf ? 'active' : ''}">${fmtTf(tf)}</button>`).join('')}</span>
+          <span class="chart-ctrl-grp" role="group" aria-label="ATM ${leg.option_type} zoom and refresh">
+            <button type="button" data-twin-zoom="${leg.key}:out" class="chart-ctrl-btn" title="Zoom Out ${leg.option_type} chart (−)">−</button>
+            <span class="muted" style="font-size:10px;padding:0 3px">${legBars}b</span>
+            <button type="button" data-twin-zoom="${leg.key}:in" class="chart-ctrl-btn" title="Zoom In ${leg.option_type} chart (+)">+</button>
+            <button type="button" data-twin-refresh="${leg.key}" class="chart-ctrl-btn" title="Refresh ${leg.option_type} chart &amp; reset zoom (↻)">↻</button>
+          </span>
+        </span>
       </div>`;
   }
 }
@@ -2601,6 +2628,18 @@ subCanvas.addEventListener('mouseleave', () => {
   redrawCharts();
   if (ui.latestData) renderHeader(ui.latestData);
 });
+subCanvas.addEventListener('wheel', (e) => {
+  e.preventDefault();
+  const cur = ui.subBars != null ? ui.subBars : ui.visibleBars;
+  const step = Math.max(3, Math.round(cur * 0.14));
+  ui.subBars = Math.max(14, Math.min(180, Math.round(cur + (e.deltaY > 0 ? step : -step))));
+  if (ui.latestData) drawSubChart($('subChart'), ui.latestData, ui);
+}, { passive: false });
+subCanvas.addEventListener('dblclick', (e) => {
+  e.preventDefault();
+  ui.subBars = null;
+  if (ui.latestData) drawSubChart($('subChart'), ui.latestData, ui);
+});
 
 // Touch Pan & Two-Finger Pinch-to-Zoom
 mainCanvas.addEventListener('touchstart', (e) => {
@@ -2741,8 +2780,8 @@ const ro = new ResizeObserver(() => {
   drawMainChart($('mainChart'), ui.latestData, ui);
   drawSubChart($('subChart'), ui.latestData, ui);
   drawAtmTwins();
-  if (ui.activeTab === 'chain') drawOiWallChart($('oiChart'), ui.latestData);
-  if (ui.activeTab === 'backtest' && ui.btData) drawBacktestEquityChart($('btChart'), ui.btData);
+  if (ui.activeTab === 'chain') drawOiWallChart($('oiChart'), ui.latestData, ui);
+  if (ui.activeTab === 'backtest' && ui.btData) drawBacktestEquityChart($('btChart'), ui.btData, ui);
 });
 ro.observe($('mainChartWrap'));
 ro.observe($('subChartWrap'));
@@ -2769,10 +2808,85 @@ function clearTwinHover() {
   redrawCharts();
   if (ui.latestData) renderHeader(ui.latestData);
 }
+function getTwinBarsForLegWeb(key) {
+  return (ui.twinLegBars && ui.twinLegBars[key]) || ui.twinBars || TWIN_BARS_DEFAULT;
+}
 function setTwinBars(n) {
   ui.twinBars = Math.max(TWIN_BARS_MIN, Math.min(TWIN_BARS_MAX, Math.round(n)));
-  $('atmTwinBarsLbl').textContent = `${ui.twinBars} bars`;
+  ui.twinLegBars = { ce_atm: null, pe_atm: null };
+  if ($('atmTwinBarsLbl')) $('atmTwinBarsLbl').textContent = `${ui.twinBars} bars`;
+  if (ui.latestData) renderAtmTwinHeaders(ui.latestData);
   drawAtmTwins();
+}
+function setTwinLegBarsWeb(key, n) {
+  if (!ui.twinLegBars) ui.twinLegBars = { ce_atm: null, pe_atm: null };
+  ui.twinLegBars[key] = Math.max(TWIN_BARS_MIN, Math.min(TWIN_BARS_MAX, Math.round(n)));
+  if (ui.latestData) {
+    renderAtmTwinHeaders(ui.latestData);
+    drawAtmTwinChart($(TWIN_IDS[key]), ui.latestData, ui, key);
+  }
+}
+function animateChartRefreshWeb(btnEl, wrapEl) {
+  if (btnEl) {
+    btnEl.classList.remove('chart-refresh-spin');
+    void btnEl.offsetWidth;
+    btnEl.classList.add('chart-refresh-spin');
+    setTimeout(() => btnEl.classList.remove('chart-refresh-spin'), 520);
+  }
+  if (wrapEl) {
+    wrapEl.classList.remove('chart-refresh-flash');
+    void wrapEl.offsetWidth;
+    wrapEl.classList.add('chart-refresh-flash');
+    setTimeout(() => wrapEl.classList.remove('chart-refresh-flash'), 650);
+  }
+}
+async function refreshChartTargetWeb(target, btnEl) {
+  ui.hoverIdx = -1; ui.hoverKey = null; ui.hoverX = -1; ui.hoverY = -1; ui.twinHoverKey = null;
+  if ($('hoverTooltip')) $('hoverTooltip').classList.add('hidden');
+  if (target === 'main') {
+    ui.panOffset = 0; ui.yScaleMult = 1.0; ui.yPanPrice = 0; ui.draftDrawing = null; ui.measureBox = null;
+    animateChartRefreshWeb(btnEl, $('mainChartWrap'));
+    redrawCharts();
+    try { renderAll(await fetchSnapshot()); } catch (_) {}
+    showToast('↻ Main Chart refreshed & synced to live edge', 'ok');
+  } else if (target === 'sub') {
+    ui.subBars = null;
+    animateChartRefreshWeb(btnEl, $('subChartWrap'));
+    if (ui.latestData) drawSubChart($('subChart'), ui.latestData, ui);
+    try { renderAll(await fetchSnapshot()); } catch (_) {}
+    showToast('↻ Sub-Chart refreshed & synced', 'ok');
+  } else if (target === 'twins') {
+    ui.twinBars = TWIN_BARS_DEFAULT;
+    ui.twinLegBars = { ce_atm: null, pe_atm: null };
+    if ($('atmTwinBarsLbl')) $('atmTwinBarsLbl').textContent = `${ui.twinBars} bars`;
+    animateChartRefreshWeb(btnEl, $('atmTwinGrid'));
+    if (ui.latestData) renderAtmTwinHeaders(ui.latestData);
+    drawAtmTwins();
+    try { renderAll(await fetchSnapshot()); } catch (_) {}
+    showToast('↻ ATM Call & Put Twin Charts refreshed', 'ok');
+  } else if (target === 'ce_atm' || target === 'pe_atm') {
+    if (!ui.twinLegBars) ui.twinLegBars = { ce_atm: null, pe_atm: null };
+    ui.twinLegBars[target] = null;
+    animateChartRefreshWeb(btnEl, $(target === 'ce_atm' ? 'atmCeCard' : 'atmPeCard'));
+    if (ui.latestData) {
+      renderAtmTwinHeaders(ui.latestData);
+      drawAtmTwinChart($(TWIN_IDS[target]), ui.latestData, ui, target);
+    }
+    try { renderAll(await fetchSnapshot()); } catch (_) {}
+    showToast(`↻ ATM ${target === 'ce_atm' ? 'CE' : 'PE'} Chart refreshed`, 'ok');
+  } else if (target === 'oi') {
+    ui.oiVisibleStrikes = null;
+    animateChartRefreshWeb(btnEl, $('oiChartWrap'));
+    if (ui.latestData) drawOiWallChart($('oiChart'), ui.latestData, ui);
+    try { renderAll(await fetchSnapshot()); } catch (_) {}
+    showToast('↻ Option Chain OI Chart refreshed', 'ok');
+  } else if (target === 'bt') {
+    ui.btZoomFrac = 1.0;
+    animateChartRefreshWeb(btnEl, $('btChartWrap'));
+    if (ui.btData) drawBacktestEquityChart($('btChart'), ui.btData, ui);
+    await loadAndRenderBacktest(ui.btSeed);
+    showToast('↻ Backtest Equity Chart refreshed', 'ok');
+  }
 }
 function openInMainChart(key) {
   ui.chartInstrument = key;
@@ -2798,15 +2912,17 @@ Object.entries(TWIN_IDS).forEach(([key, id]) => {
   cv.addEventListener('mouseleave', clearTwinHover);
   cv.addEventListener('wheel', (e) => {
     e.preventDefault();
-    const step = Math.max(2, Math.round(ui.twinBars * 0.14));
-    setTwinBars(ui.twinBars + (e.deltaY > 0 ? step : -step));
+    const curB = getTwinBarsForLegWeb(key);
+    const step = Math.max(2, Math.round(curB * 0.14));
+    if (ui.twinLegBars && ui.twinLegBars[key] != null) setTwinLegBarsWeb(key, curB + (e.deltaY > 0 ? step : -step));
+    else setTwinBars(curB + (e.deltaY > 0 ? step : -step));
   }, { passive: false });
   cv.addEventListener('click', () => openInMainChart(key));
-  cv.addEventListener('dblclick', (e) => { e.preventDefault(); setTwinBars(TWIN_BARS_DEFAULT); });
+  cv.addEventListener('dblclick', (e) => { e.preventDefault(); if (ui.twinLegBars) ui.twinLegBars[key] = null; setTwinBars(TWIN_BARS_DEFAULT); });
   cv.addEventListener('touchstart', (e) => {
     if (e.touches.length === 2) {
       ui.twinPinchDist = Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY);
-      ui.twinPinchBars = ui.twinBars;
+      ui.twinPinchBars = getTwinBarsForLegWeb(key);
     }
   }, { passive: true });
   cv.addEventListener('touchmove', (e) => {
@@ -2822,6 +2938,20 @@ Object.entries(TWIN_IDS).forEach(([key, id]) => {
   cv.addEventListener('touchend', () => { ui.twinPinchDist = 0; clearTwinHover(); });
 });
 $('atmTwinGrid').addEventListener('click', async (e) => {
+  const zBtn = e.target.closest('[data-twin-zoom]');
+  if (zBtn) {
+    e.stopPropagation();
+    const [k, dir] = zBtn.dataset.twinZoom.split(':');
+    const cur = getTwinBarsForLegWeb(k);
+    setTwinLegBarsWeb(k, dir === 'in' ? cur * 0.8 : cur * 1.25);
+    return;
+  }
+  const rBtn = e.target.closest('[data-twin-refresh]');
+  if (rBtn) {
+    e.stopPropagation();
+    refreshChartTargetWeb(rBtn.dataset.twinRefresh, rBtn);
+    return;
+  }
   const buy = e.target.closest('[data-twin-buy]');
   if (buy) {
     const optType = buy.dataset.twinBuy.startsWith('ce') ? 'CE' : 'PE';
@@ -2840,16 +2970,55 @@ $('atmTwinGrid').addEventListener('click', async (e) => {
 });
 $('btnTwinZoomIn').addEventListener('click', () => setTwinBars(ui.twinBars * 0.8));
 $('btnTwinZoomOut').addEventListener('click', () => setTwinBars(ui.twinBars * 1.25));
+if ($('btnTwinRefresh')) $('btnTwinRefresh').addEventListener('click', (e) => refreshChartTargetWeb('twins', e.currentTarget));
+if ($('btnRefreshMain')) $('btnRefreshMain').addEventListener('click', (e) => refreshChartTargetWeb('main', e.currentTarget));
 $('chkTwinLevels').addEventListener('change', (e) => { ui.twinShowLevels = e.target.checked; drawAtmTwins(); });
 $('chartPanel').addEventListener('mouseenter', () => { ui.chartFocus = true; });
 $('chartPanel').addEventListener('mouseleave', () => { ui.chartFocus = false; });
+
+function setSubBarsWeb(n) {
+  ui.subBars = Math.max(14, Math.min(180, Math.round(n)));
+  if (ui.latestData) drawSubChart($('subChart'), ui.latestData, ui);
+}
+if ($('btnSubZoomIn')) $('btnSubZoomIn').addEventListener('click', () => setSubBarsWeb((ui.subBars != null ? ui.subBars : ui.visibleBars) * 0.8));
+if ($('btnSubZoomOut')) $('btnSubZoomOut').addEventListener('click', () => setSubBarsWeb((ui.subBars != null ? ui.subBars : ui.visibleBars) * 1.25));
+if ($('btnSubRefresh')) $('btnSubRefresh').addEventListener('click', (e) => refreshChartTargetWeb('sub', e.currentTarget));
+
+function stepOiZoomWeb(dir) {
+  const total = Math.max(6, (ui.latestData && ui.latestData.option_chain && ui.latestData.option_chain.length) || 21);
+  const cur = ui.oiVisibleStrikes != null ? ui.oiVisibleStrikes : total;
+  const next = dir === 'in' ? Math.max(6, cur - 4) : Math.min(total, cur + 4);
+  ui.oiVisibleStrikes = next >= total ? null : next;
+  if (ui.latestData) drawOiWallChart($('oiChart'), ui.latestData, ui);
+}
+if ($('btnOiZoomIn')) $('btnOiZoomIn').addEventListener('click', () => stepOiZoomWeb('in'));
+if ($('btnOiZoomOut')) $('btnOiZoomOut').addEventListener('click', () => stepOiZoomWeb('out'));
+if ($('btnOiRefresh')) $('btnOiRefresh').addEventListener('click', (e) => refreshChartTargetWeb('oi', e.currentTarget));
+if ($('oiChart')) {
+  $('oiChart').addEventListener('wheel', (e) => { e.preventDefault(); stepOiZoomWeb(e.deltaY < 0 ? 'in' : 'out'); }, { passive: false });
+  $('oiChart').addEventListener('dblclick', () => { ui.oiVisibleStrikes = null; if (ui.latestData) drawOiWallChart($('oiChart'), ui.latestData, ui); });
+}
+
+async function stepBtZoomWeb(dir) {
+  const cur = ui.btZoomFrac || 1.0;
+  ui.btZoomFrac = dir === 'in' ? Math.max(0.2, +(cur * 0.8).toFixed(3)) : Math.min(1.0, +(cur * 1.25).toFixed(3));
+  if (!ui.btData) await loadAndRenderBacktest(ui.btSeed);
+  else drawBacktestEquityChart($('btChart'), ui.btData, ui);
+}
+if ($('btnBtZoomIn')) $('btnBtZoomIn').addEventListener('click', () => stepBtZoomWeb('in'));
+if ($('btnBtZoomOut')) $('btnBtZoomOut').addEventListener('click', () => stepBtZoomWeb('out'));
+if ($('btnBtRefresh')) $('btnBtRefresh').addEventListener('click', (e) => refreshChartTargetWeb('bt', e.currentTarget));
+if ($('btChart')) {
+  $('btChart').addEventListener('wheel', (e) => { e.preventDefault(); stepBtZoomWeb(e.deltaY < 0 ? 'in' : 'out'); }, { passive: false });
+  $('btChart').addEventListener('dblclick', () => { ui.btZoomFrac = 1.0; if (ui.btData) drawBacktestEquityChart($('btChart'), ui.btData, ui); });
+}
 
 // Display customizer: full screen panels, enlarge, contrast, colours, layout & edit mode (shared with the Pages build)
 window.addEventListener('themechange', () => {
   if (!ui.latestData) return;
   redrawCharts();
-  if (ui.activeTab === 'chain') drawOiWallChart($('oiChart'), ui.latestData);
-  if (ui.activeTab === 'backtest' && ui.btData) drawBacktestEquityChart($('btChart'), ui.btData);
+  if (ui.activeTab === 'chain') drawOiWallChart($('oiChart'), ui.latestData, ui);
+  if (ui.activeTab === 'backtest' && ui.btData) drawBacktestEquityChart($('btChart'), ui.btData, ui);
 });
 initCustomizer({
   storageKey: 'nifty_ui_prefs_v1',
