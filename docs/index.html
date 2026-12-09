@@ -45,12 +45,50 @@
     #mainChart.cursor-ns { cursor: ns-resize; }
     #hoverTooltip { background: color-mix(in srgb, var(--card) 96%, var(--background)); backdrop-filter: blur(8px); box-shadow: 0 10px 28px rgba(0, 0, 0, 0.5); }
     #hoverTooltip.align-right { left: auto; right: 86px; }
+    .atm-twin-panel.twin-collapsed #atmTwinGrid,
+    .atm-twin-panel.twin-collapsed #atmTwinResizeBar,
+    .atm-twin-panel.twin-collapsed .atm-twin-help { display: none !important; }
+    .twin-sync-btn.on { border-color: var(--primary) !important; background: color-mix(in srgb, var(--primary) 16%, var(--secondary)) !important; color: var(--primary) !important; }
+    .atm-twin-grid { display: grid; grid-template-columns: minmax(0, var(--twin-left, 50fr)) 8px minmax(0, var(--twin-right, 50fr)); column-gap: 2px; row-gap: 8px; align-items: stretch; }
+    .atm-twin-grid.twin-stacked,
+    .atm-twin-grid.cz-twin-stack,
+    .atm-twin-grid.cz-one-card { grid-template-columns: minmax(0, 1fr) !important; }
+    .atm-twin-grid.twin-stacked #atmTwinSplitter,
+    .atm-twin-grid.cz-twin-stack #atmTwinSplitter,
+    .atm-twin-grid.cz-one-card #atmTwinSplitter { display: none !important; }
+    @media (max-width: 767px) {
+      .atm-twin-grid { grid-template-columns: minmax(0, 1fr); }
+      .atm-twin-splitter { display: none !important; }
+    }
+    .atm-twin-splitter { position: relative; cursor: col-resize; display: flex; align-items: center; justify-content: center; touch-action: none; user-select: none; border-radius: 4px; }
+    .atm-twin-splitter::before { content: ''; width: 3px; height: 42px; border-radius: 999px; background: var(--border); transition: background 120ms ease, height 120ms ease, width 120ms ease; }
+    .atm-twin-splitter:hover::before, .atm-twin-splitter.dragging::before { background: var(--primary); height: 78px; width: 4px; }
+    .atm-twin-resize-bar { position: relative; height: 18px; margin-top: -2px; cursor: ns-resize; display: flex; align-items: center; justify-content: center; gap: 8px; touch-action: none; user-select: none; border-radius: 6px; border: 1px dashed transparent; transition: background 120ms ease, border-color 120ms ease; }
+    .atm-twin-resize-bar:hover, .atm-twin-resize-bar.dragging { background: color-mix(in srgb, var(--primary) 10%, transparent); border-color: color-mix(in srgb, var(--primary) 45%, transparent); }
+    .atm-twin-resize-grip { width: 52px; height: 4px; border-radius: 999px; background: var(--border); transition: width 120ms ease, background 120ms ease; }
+    .atm-twin-resize-bar:hover .atm-twin-resize-grip, .atm-twin-resize-bar.dragging .atm-twin-resize-grip { width: 84px; background: var(--primary); }
+    .atm-twin-resize-tip { font-size: 10px; color: var(--muted-foreground); opacity: 0.72; transition: opacity 120ms ease, color 120ms ease; }
+    .atm-twin-resize-bar:hover .atm-twin-resize-tip, .atm-twin-resize-bar.dragging .atm-twin-resize-tip { opacity: 1; color: var(--primary); }
+    #atmTwinPanel.cz-max #atmTwinResizeBar { display: none !important; }
     .atm-twin-card { transition: border-color 140ms ease, box-shadow 140ms ease; }
     .atm-twin-card.selected { border-color: var(--primary) !important; box-shadow: 0 0 0 1px var(--primary); }
-    .atm-twin-wrap { position: relative; width: 100%; height: 205px; overflow: hidden; }
-    .atm-twin-wrap canvas { cursor: crosshair; }
+    .atm-twin-wrap { position: relative; width: 100%; height: var(--twin-h, 230px); overflow: hidden; transition: height 90ms ease-out; }
+    .atm-twin-panel.twin-resizing .atm-twin-wrap { transition: none; }
+    .atm-twin-wrap canvas { cursor: grab; touch-action: none; }
+    .atm-twin-wrap canvas.cursor-grab { cursor: grab !important; }
+    .atm-twin-wrap canvas.cursor-grabbing { cursor: grabbing !important; }
+    .atm-twin-wrap canvas.cursor-ns { cursor: ns-resize !important; }
+    .atm-twin-wrap canvas.cursor-ew { cursor: ew-resize !important; }
+    .atm-twin-wrap canvas.cursor-crosshair { cursor: crosshair !important; }
+    .atm-twin-wrap canvas.cursor-move { cursor: move !important; }
+    .twin-float-pill { position: absolute; z-index: 10; padding: 2px 7px; border-radius: 6px; font-size: 10px; font-weight: 700; cursor: pointer; border: 1px solid var(--primary); background: color-mix(in srgb, var(--card) 92%, #000); color: var(--primary); box-shadow: 0 4px 12px rgba(0,0,0,0.42); transition: background 110ms ease, color 110ms ease; }
+    .twin-float-pill:hover { background: var(--primary); color: var(--primary-foreground); }
+    .twin-live-pill { right: 70px; bottom: 26px; }
+    .twin-autoy-pill { right: 70px; top: 24px; border-color: var(--warning); color: var(--warning); }
+    .twin-autoy-pill:hover { background: var(--warning); color: #000; }
     .twin-btn { padding: 2px 8px; border-radius: 6px; font-size: 0.6875rem; font-weight: 700; cursor: pointer; border: 1px solid var(--border); background: var(--secondary); color: var(--foreground); }
     .twin-btn:hover { border-color: var(--primary); }
+    .twin-btn.active { border-color: var(--primary); background: color-mix(in srgb, var(--primary) 18%, transparent); color: var(--primary); }
     .twin-btn.buy-ce { background: color-mix(in srgb, var(--success) 18%, transparent); border-color: var(--success); color: var(--success); }
     .twin-btn.buy-pe { background: color-mix(in srgb, var(--error) 18%, transparent); border-color: var(--error); color: var(--error); }
     @keyframes livePulse { 0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--success) 55%, transparent); } 100% { box-shadow: 0 0 0 7px transparent; } }
@@ -361,8 +399,8 @@
         </div>
         </div>
 
-        <!-- ATM CALL vs ATM PUT · ALWAYS-LIVE SIDE-BY-SIDE PREMIUM CHARTS -->
-        <div id="atmTwinPanel" data-panel="twins" data-panel-label="ATM CE vs PE charts" class="space-y-1.5 pt-1">
+        <!-- ATM CALL vs ATM PUT · INTERACTIVE LIVE PREMIUM CHARTS -->
+        <div id="atmTwinPanel" data-panel="twins" data-panel-label="ATM CE vs PE charts" class="atm-twin-panel space-y-1.5 pt-1">
           <div class="chart-selectable-text flex flex-wrap items-center justify-between gap-2 text-xs mono">
             <div class="flex flex-wrap items-center gap-2">
               <span id="atmTwinDot" class="live-dot pulse"></span>
@@ -370,33 +408,56 @@
               <span id="atmTwinDate" class="stream-date-pill text-[var(--primary)]" title="Streaming session date">--</span>
               <span id="atmTwinStrike" class="px-1.5 py-0.5 rounded border border-[var(--border)] text-[var(--muted-foreground)]">ATM --</span>
             </div>
-            <div class="flex flex-wrap items-center gap-2">
+            <div class="flex flex-wrap items-center gap-1.5">
               <div id="twinTfGroup" class="tf-pill-bar mono" role="group" aria-label="ATM Call and Put timeframe"></div>
               <span class="text-[var(--muted-foreground)]" title="ATM Straddle = CE + PE premium">Straddle <b id="atmStraddle" class="text-[var(--foreground)]">--</b></span>
               <span class="text-[var(--muted-foreground)]" title="CE premium minus PE premium">CE−PE <b id="atmSkew">--</b></span>
               <span class="text-[var(--muted-foreground)]" title="Which side's premium is gaining faster">Momentum <b id="atmMomentum">--</b></span>
               <label class="flex items-center gap-1 cursor-pointer text-[var(--muted-foreground)]"><input type="checkbox" id="chkTwinLevels" checked> SL/T1</label>
-              <span class="flex items-center gap-0.5">
-                <button type="button" id="btnTwinZoomOut" class="px-1.5 rounded-md bg-[var(--secondary)] border border-[var(--border)] cursor-pointer" title="Show more bars (scroll down on chart)">−</button>
-                <span id="atmTwinBarsLbl" class="px-1 text-[var(--muted-foreground)]">42 bars</span>
-                <button type="button" id="btnTwinZoomIn" class="px-1.5 rounded-md bg-[var(--secondary)] border border-[var(--border)] cursor-pointer" title="Show fewer bars (scroll up on chart)">+</button>
-                <button type="button" id="btnTwinRefresh" class="px-2 py-0.5 rounded-md bg-[var(--secondary)] border border-[var(--border)] cursor-pointer font-semibold" title="Refresh both ATM Call &amp; Put charts &amp; reset zoom (↻)">↻ Refresh</button>
+              <button type="button" id="btnTwinSyncPan" class="twin-sync-btn on px-2 py-0.5 rounded-md bg-[var(--secondary)] border border-[var(--border)] cursor-pointer font-semibold" title="Sync drag, pan &amp; zoom across ATM CE &amp; PE charts">🔗 Sync Drag</button>
+              <span class="chart-ctrl-grp" role="group" aria-label="ATM charts horizontal zoom">
+                <button type="button" id="btnTwinZoomOut" class="chart-ctrl-btn" title="Contract candles / zoom out (more bars)">−</button>
+                <span id="atmTwinBarsLbl" class="px-1 text-[10px] text-[var(--muted-foreground)]">42 bars</span>
+                <button type="button" id="btnTwinZoomIn" class="chart-ctrl-btn" title="Expand candles / zoom in (fewer bars)">+</button>
               </span>
+              <span class="chart-ctrl-grp" role="group" aria-label="Contract or expand option chart height">
+                <button type="button" id="btnTwinContract" class="chart-ctrl-btn" title="Contract option charts height (−60px)">▾−</button>
+                <button type="button" id="twinHeightLbl" class="chart-ctrl-btn" title="Cycle chart height preset (Compact / Standard / Expanded / Tall)">230px</button>
+                <button type="button" id="btnTwinExpand" class="chart-ctrl-btn" title="Expand option charts height (+60px)">▴+</button>
+              </span>
+              <button type="button" id="btnTwinStack" class="px-2 py-0.5 rounded-md bg-[var(--secondary)] border border-[var(--border)] cursor-pointer font-semibold" title="Switch Side-by-Side vs Stacked full-width option charts">◫ Split</button>
+              <button type="button" id="btnTwinRefresh" class="px-2 py-0.5 rounded-md bg-[var(--secondary)] border border-[var(--border)] cursor-pointer font-semibold" title="Refresh both ATM Call &amp; Put charts &amp; reset pan/zoom/scale (↻)">↻ Refresh</button>
               <button type="button" id="btnTwinAlerts" class="atm-alert-btn px-2 py-0.5 rounded-md bg-[var(--secondary)] border border-[var(--border)] cursor-pointer font-semibold" title="Desktop Notifications for ATM Call &amp; Put chart signals">🔔 Alerts</button>
+              <button type="button" id="btnTwinCollapse" class="px-2 py-0.5 rounded-md bg-[var(--secondary)] border border-[var(--border)] cursor-pointer font-semibold" title="Collapse or expand the below option charts panel">▾ Hide</button>
               <button type="button" id="btnTwinFull" data-cz-max="twins" class="px-2 py-0.5 rounded-md bg-[var(--secondary)] border border-[var(--border)] cursor-pointer font-semibold" title="Full screen ATM CE vs PE (Alt+F · Esc to exit)">⛶ Full Screen</button>
             </div>
           </div>
-          <div id="atmTwinGrid" class="grid grid-cols-1 md:grid-cols-2 gap-2">
+          <div id="atmTwinGrid" class="atm-twin-grid">
             <div id="atmCeCard" class="atm-twin-card rounded-lg border border-[var(--border)] bg-[var(--background)] overflow-hidden">
               <div id="atmCeHdr" class="chart-selectable-text flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 px-2 py-1 text-xs mono border-b border-[var(--border)]"></div>
-              <div class="atm-twin-wrap"><canvas id="atmCeChart"></canvas><div id="atmCeTextLayer" class="chart-dom-text-layer hidden"></div></div>
+              <div class="atm-twin-wrap">
+                <canvas id="atmCeChart"></canvas>
+                <div id="atmCeTextLayer" class="chart-dom-text-layer hidden"></div>
+                <button type="button" id="btnCeAutoY" class="twin-float-pill twin-autoy-pill mono hidden" data-twin-autoy="ce_atm" title="Reset manual Y price scale (double-click ₹ axis)">↕ Auto Y</button>
+                <button type="button" id="btnCeJumpLive" class="twin-float-pill twin-live-pill mono hidden" data-twin-live="ce_atm" title="Snap ATM CE chart back to live edge">Live »</button>
+              </div>
             </div>
+            <div id="atmTwinSplitter" class="atm-twin-splitter" role="separator" aria-orientation="vertical" title="Drag left/right to expand or contract CE vs PE width · double-click to reset 50/50"></div>
             <div id="atmPeCard" class="atm-twin-card rounded-lg border border-[var(--border)] bg-[var(--background)] overflow-hidden">
               <div id="atmPeHdr" class="chart-selectable-text flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 px-2 py-1 text-xs mono border-b border-[var(--border)]"></div>
-              <div class="atm-twin-wrap"><canvas id="atmPeChart"></canvas><div id="atmPeTextLayer" class="chart-dom-text-layer hidden"></div></div>
+              <div class="atm-twin-wrap">
+                <canvas id="atmPeChart"></canvas>
+                <div id="atmPeTextLayer" class="chart-dom-text-layer hidden"></div>
+                <button type="button" id="btnPeAutoY" class="twin-float-pill twin-autoy-pill mono hidden" data-twin-autoy="pe_atm" title="Reset manual Y price scale (double-click ₹ axis)">↕ Auto Y</button>
+                <button type="button" id="btnPeJumpLive" class="twin-float-pill twin-live-pill mono hidden" data-twin-live="pe_atm" title="Snap ATM PE chart back to live edge">Live »</button>
+              </div>
             </div>
           </div>
-          <div class="text-[11px] mono text-[var(--muted-foreground)]">Click any chart label or indicator line to select, drag, copy or recolor · Toggle <b>𝗜 Select Text</b> to highlight text directly inside charts · Open <b>⚙ Studio</b> for BB, VPVR, ORB &amp; full customization</div>
+          <div id="atmTwinResizeBar" class="atm-twin-resize-bar" role="separator" aria-orientation="horizontal" title="Drag up/down to contract or expand option chart height · double-click to reset">
+            <span class="atm-twin-resize-grip"></span>
+            <span class="atm-twin-resize-tip mono">↕ Drag to Expand / Contract Height · Double-click to Reset</span>
+          </div>
+          <div class="atm-twin-help text-[11px] mono text-[var(--muted-foreground)]">Drag chart = pan history · Drag right ₹ axis = expand/contract price scale · Drag bottom time axis / scroll = zoom · Shift+Drag = measure 1-Lot ₹ P&amp;L · Drag center divider = resize CE/PE width · Double-click = reset</div>
         </div>
       </section>
 
@@ -2139,6 +2200,9 @@
   const ui = {
     visibleBars: 66, subBars: null, panOffset: 0, hoverIdx: -1, hoverKey: null, hoverX: -1, hoverY: -1,
     twinBars: 42, twinLegBars: { ce_atm: null, pe_atm: null }, twinHoverKey: null, twinHoverY: -1, twinShowLevels: true,
+    twinView: { ce_atm: { panOffset: 0, yScaleMult: 1.0, yPanPrice: 0 }, pe_atm: { panOffset: 0, yScaleMult: 1.0, yPanPrice: 0 } },
+    twinSyncPan: true, twinDrag: null, twinHoverZone: null, twinMeasure: null, twinTouchStart: null,
+    twinLayout: { heightPx: 230, collapsed: false, splitPct: 50, stack: false },
     oiVisibleStrikes: null, btZoomFrac: 1.0, chartFocus: false,
     syncTf: true, chartTfs: { main: 5, sub: 5, ce_atm: 5, pe_atm: 5 },
     isDragging: false, isDraggingY: false, isShiftMeasure: false,
@@ -2153,6 +2217,31 @@
     touchMode: null, touchStartDist: 0, touchStartBars: 66, touchStartX: 0, touchStartPan: 0,
     activeSub: 'score', activeTab: 'factors', activePillar: 'ALL', sliderBusy: false, btSeed: 2026, btData: null,
   };
+
+  const TWIN_LAYOUT_KEY = 'nifty_twin_layout_v1';
+  function ensureTwinView(key) {
+    if (!ui.twinView || typeof ui.twinView !== 'object') {
+      ui.twinView = { ce_atm: { panOffset: 0, yScaleMult: 1.0, yPanPrice: 0 }, pe_atm: { panOffset: 0, yScaleMult: 1.0, yPanPrice: 0 } };
+    }
+    if (!ui.twinView[key]) ui.twinView[key] = { panOffset: 0, yScaleMult: 1.0, yPanPrice: 0 };
+    return ui.twinView[key];
+  }
+  function loadTwinLayout() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(TWIN_LAYOUT_KEY) || 'null');
+      if (raw && typeof raw === 'object') {
+        if (Number.isFinite(Number(raw.heightPx))) ui.twinLayout.heightPx = Math.max(120, Math.min(620, Math.round(Number(raw.heightPx))));
+        if (typeof raw.collapsed === 'boolean') ui.twinLayout.collapsed = raw.collapsed;
+        if (Number.isFinite(Number(raw.splitPct))) ui.twinLayout.splitPct = Math.max(25, Math.min(75, Math.round(Number(raw.splitPct))));
+        if (typeof raw.stack === 'boolean') ui.twinLayout.stack = raw.stack;
+        if (typeof raw.syncPan === 'boolean') ui.twinSyncPan = raw.syncPan;
+      }
+    } catch (_) {}
+  }
+  function saveTwinLayout() {
+    try { localStorage.setItem(TWIN_LAYOUT_KEY, JSON.stringify({ ...ui.twinLayout, syncPan: ui.twinSyncPan })); } catch (_) {}
+  }
+  loadTwinLayout();
 
   function ensureChartCfg() {
     if (!ui.chartCfg || typeof ui.chartCfg !== 'object') ui.chartCfg = makeDefaultChartCfg();
@@ -6187,7 +6276,7 @@
       drawSubChart();
       updateToolUi();
     }
-    drawAtmTwins();
+    if (!ui.twinDrag) drawAtmTwins();
     renderActiveTab();
   }
 
@@ -8337,20 +8426,37 @@
     const total = dispCs.length;
     const legBars = (ui.twinLegBars && ui.twinLegBars[key]) || ui.twinBars || TWIN_BARS_DEFAULT;
     const count = Math.min(total, Math.max(TWIN_BARS_MIN, Math.round(legBars)));
-    const startIdx = total - count, endIdx = total;
+    const tv = ensureTwinView(key);
+    const maxPan = Math.max(0, total - count);
+    const panOffset = Math.max(0, Math.min(maxPan, Math.round(tv.panOffset || 0)));
+    tv.panOffset = panOffset;
+    const endIdx = Math.max(count, total - panOffset);
+    const startIdx = Math.max(0, endIdx - count);
     const padL = 6, padR = 64, padT = 22, padB = 20;
     const plotW = Math.max(60, w - padL - padR), plotH = Math.max(40, h - padT - padB);
-    const totalSlots = count + 3; // live-edge breathing room
+    const rightPadBars = panOffset === 0 ? 3 : 0;
+    const totalSlots = Math.max(1, endIdx - startIdx) + rightPadBars;
     let lo = Infinity, hi = -Infinity;
     for (let i = startIdx; i < endIdx; i++) { lo = Math.min(lo, dispCs[i].low); hi = Math.max(hi, dispCs[i].high); }
-    if (ui.twinShowLevels) { lo = Math.min(lo, spec.sl); hi = Math.max(hi, spec.t1); }
+    const yScale = Math.max(0.25, Math.min(5.0, Number(tv.yScaleMult) || 1.0));
+    const yPanPrice = Number(tv.yPanPrice) || 0;
+    if (ui.twinShowLevels && panOffset === 0) {
+      lo = Math.min(lo, spec.sl); hi = Math.max(hi, spec.t1);
+    }
     const padP = Math.max((hi - lo) * 0.1, 1.5);
-    const minP = Math.max(0.05, lo - padP), maxP = Math.max(minP + 2, hi + padP);
+    const baseMin = Math.max(0.05, lo - padP), baseMax = Math.max(baseMin + 2, hi + padP);
+    const mid = (baseMin + baseMax) / 2 + yPanPrice;
+    const half = ((baseMax - baseMin) / 2) / yScale;
+    const minP = Math.max(0.05, mid - half), maxP = Math.max(minP + 1.5, mid + half);
     const xOfBar = (i) => padL + ((i - startIdx + 0.5) / totalSlots) * plotW;
     const yOf = (p) => padT + ((maxP - p) / Math.max(maxP - minP, 1e-6)) * plotH;
     const barFromX = (px) => startIdx + ((px - padL) / Math.max(plotW, 1)) * totalSlots - 0.5;
     const priceFromY = (py) => maxP - ((py - padT) / Math.max(plotH, 1)) * (maxP - minP);
-    return { key, tfMin: legTf, spec, cs: rawCs, dispCs, w, h, padL, padR, padT, padB, plotW, plotH, total, count, startIdx, endIdx, totalSlots, minP, maxP, xOfBar, yOf, barFromX, priceFromY };
+    return {
+      key, tfMin: legTf, spec, cs: rawCs, dispCs, w, h, padL, padR, padT, padB, plotW, plotH,
+      total, count, panOffset, maxPan, startIdx, endIdx, rightPadBars, totalSlots,
+      minP, maxP, yScale, yPanPrice, xOfBar, yOf, barFromX, priceFromY,
+    };
   }
 
   function drawAtmTwin(key) {
@@ -8367,12 +8473,31 @@
     ctx.clearRect(0, 0, w, h);
     ctx.fillStyle = col.bg; ctx.fillRect(0, 0, w, h);
 
+    // Subtle interactive right price-axis & bottom time-axis bands
+    const dragMode = ui.twinDrag && ui.twinDrag.key === key ? ui.twinDrag.mode : null;
+    const hovZone = ui.twinHoverZone && ui.twinHoverZone.key === key ? ui.twinHoverZone.zone : null;
+    if (dragMode === 'yscale' || hovZone === 'yaxis') {
+      ctx.fillStyle = col.accent; ctx.globalAlpha = dragMode === 'yscale' ? 0.14 : 0.07;
+      ctx.fillRect(w - padR, padT, padR, vp.plotH); ctx.globalAlpha = 1;
+    }
+    if (dragMode === 'xscale' || hovZone === 'xaxis') {
+      ctx.fillStyle = col.accent; ctx.globalAlpha = dragMode === 'xscale' ? 0.14 : 0.07;
+      ctx.fillRect(padL, plotBottom, plotW, padB); ctx.globalAlpha = 1;
+    }
+    ctx.strokeStyle = col.border; ctx.lineWidth = 1; ctx.globalAlpha = 0.6;
+    ctx.beginPath();
+    ctx.moveTo(w - padR + 0.5, padT); ctx.lineTo(w - padR + 0.5, plotBottom);
+    ctx.moveTo(padL, plotBottom + 0.5); ctx.lineTo(w - padR, plotBottom + 0.5);
+    ctx.stroke(); ctx.globalAlpha = 1;
+
     // Grid + right price axis
     ctx.font = '600 10px ui-monospace, monospace'; ctx.textAlign = 'left'; ctx.lineWidth = 1;
     for (let g = 0; g <= 4; g++) {
       const p = vp.minP + ((vp.maxP - vp.minP) * g) / 4, y = Math.round(yOf(p)) + 0.5;
-      ctx.strokeStyle = col.border; ctx.globalAlpha = 0.45;
-      ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(w - padR, y); ctx.stroke();
+      if (cfg.gridMode !== 'none' && cfg.gridMode !== 'v') {
+        ctx.strokeStyle = col.border; ctx.globalAlpha = cfg.gridOpacity ?? 0.45;
+        ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(w - padR, y); ctx.stroke();
+      }
       ctx.globalAlpha = 1; ctx.fillStyle = col.muted; ctx.fillText(`₹${p.toFixed(1)}`, w - padR + 5, y + 3);
     }
     // Session Date Break Lines + Time/Date Axis Labels
@@ -8594,19 +8719,55 @@
         scene.domLabels.push({ id: evId, x: bx, y: chosenY, text: tag, color: lCfg.color, bg: lCfg.color });
       }
     }
+    // Shift+Drag Measure Ruler inside Option Chart
+    if (ui.twinMeasure && ui.twinMeasure.key === key && ui.twinMeasure.p1 && ui.twinMeasure.p2) {
+      const m = ui.twinMeasure;
+      const x1 = xOfBar(m.p1.idx), y1 = yOf(m.p1.price), x2 = xOfBar(m.p2.idx), y2 = yOf(m.p2.price);
+      const diff = m.p2.price - m.p1.price;
+      const pct = (diff / Math.max(m.p1.price, 0.05)) * 100;
+      const bars = Math.abs(Math.round(m.p2.idx - m.p1.idx));
+      const pnl1L = Math.round(diff * LOT_SIZE);
+      const mClr = diff >= 0 ? upClr : downClr;
+      const bx = Math.min(x1, x2), by = Math.min(y1, y2), bw = Math.max(2, Math.abs(x2 - x1)), bh = Math.max(2, Math.abs(y2 - y1));
+      ctx.save();
+      ctx.fillStyle = mClr; ctx.globalAlpha = 0.16; ctx.fillRect(bx, by, bw, bh);
+      ctx.globalAlpha = 0.92; ctx.strokeStyle = mClr; ctx.lineWidth = 1.25; ctx.setLineDash([4, 2]);
+      ctx.strokeRect(bx, by, bw, bh); ctx.setLineDash([]);
+      const lbl1 = `${diff >= 0 ? '+' : ''}₹${diff.toFixed(1)} (${pct >= 0 ? '+' : ''}${pct.toFixed(1)}%)`;
+      const lbl2 = `${bars}b · ${bars * vp.tfMin}m · 1L ${pnl1L >= 0 ? '+' : ''}₹${fmtInt(pnl1L)}`;
+      ctx.font = '700 9.5px ui-monospace, monospace';
+      const tw = Math.max(ctx.measureText(lbl1).width, ctx.measureText(lbl2).width) + 12, th = 27;
+      const lx = Math.max(padL + 2, Math.min(w - padR - tw - 2, (x1 + x2) / 2 - tw / 2));
+      const ly = Math.max(padT + 2, Math.min(plotBottom - th - 2, by - th - 4 < padT ? by + bh + 4 : by - th - 4));
+      ctx.fillStyle = col.card; ctx.globalAlpha = 0.96;
+      ctx.beginPath(); ctx.roundRect(lx, ly, tw, th, 4); ctx.fill();
+      ctx.strokeStyle = mClr; ctx.lineWidth = 1.2; ctx.stroke();
+      ctx.globalAlpha = 1; ctx.fillStyle = mClr; ctx.textAlign = 'center';
+      ctx.fillText(lbl1, lx + tw / 2, ly + 11);
+      ctx.fillStyle = col.fg; ctx.font = '600 9px ui-monospace, monospace';
+      ctx.fillText(lbl2, lx + tw / 2, ly + 22);
+      ctx.restore();
+    }
     ctx.restore();
 
     // Live LTP line + pill + countdown
-    const last = cs[endIdx - 1], ly = yOf(last.close);
+    const liveLast = cs[cs.length - 1];
+    const lyRaw = yOf(liveLast.close);
+    const ly = Math.max(padT + 2, Math.min(plotBottom - 2, lyRaw));
     ctx.save();
-    ctx.setLineDash([3, 3]); ctx.strokeStyle = sideClr;
-    ctx.beginPath(); ctx.moveTo(padL, ly); ctx.lineTo(w - padR, ly); ctx.stroke(); ctx.setLineDash([]);
-    ctx.fillStyle = sideClr; ctx.globalAlpha = 0.25; ctx.beginPath(); ctx.arc(xOfBar(endIdx - 1), ly, 6, 0, Math.PI * 2); ctx.fill();
-    ctx.globalAlpha = 1; ctx.beginPath(); ctx.arc(xOfBar(endIdx - 1), ly, 2.8, 0, Math.PI * 2); ctx.fill();
+    if (lyRaw >= padT && lyRaw <= plotBottom) {
+      ctx.setLineDash([3, 3]); ctx.strokeStyle = sideClr;
+      ctx.beginPath(); ctx.moveTo(padL, lyRaw); ctx.lineTo(w - padR, lyRaw); ctx.stroke(); ctx.setLineDash([]);
+      if (vp.panOffset === 0) {
+        ctx.fillStyle = sideClr; ctx.globalAlpha = 0.25; ctx.beginPath(); ctx.arc(xOfBar(endIdx - 1), lyRaw, 6, 0, Math.PI * 2); ctx.fill();
+        ctx.globalAlpha = 1; ctx.beginPath(); ctx.arc(xOfBar(endIdx - 1), lyRaw, 2.8, 0, Math.PI * 2); ctx.fill();
+      }
+    }
     const pillY = Math.max(padT, Math.min(plotBottom - 19, ly - 10));
+    ctx.fillStyle = sideClr;
     ctx.beginPath(); ctx.roundRect(w - padR + 2, pillY, padR - 4, 19, 3); ctx.fill();
     ctx.fillStyle = '#ffffff'; ctx.font = '700 11px ui-monospace, monospace'; ctx.textAlign = 'left';
-    ctx.fillText(`₹${last.close.toFixed(1)}`, w - padR + 6, pillY + 13);
+    ctx.fillText(`₹${liveLast.close.toFixed(1)}`, w - padR + 6, pillY + 13);
     const legCd = countdownForTf(vp.tfMin);
     if (legCd && pillY + 34 <= h) {
       ctx.fillStyle = col.card; ctx.strokeStyle = sideClr;
@@ -8621,7 +8782,7 @@
 
     // Synced crosshair
     const hi = findBarIdxForHover(cs, vp.tfMin);
-    const hovering = hi >= startIdx && hi < endIdx;
+    const hovering = hi >= startIdx && hi < endIdx && !dragMode;
     if (hovering) {
       const x = Math.round(xOfBar(hi)) + 0.5;
       ctx.save();
@@ -8647,7 +8808,8 @@
     ctx.font = '600 10px ui-monospace, monospace'; ctx.textAlign = 'left';
     let lx = padL + 4;
     const seg = (t, clr) => { if (lx + ctx.measureText(t).width > w - padR - 2) return; ctx.fillStyle = clr; ctx.fillText(t, lx, 14); lx += ctx.measureText(t).width + 6; };
-    seg(`${c.date ? fmtDateShort(c.date) + ' ' : ''}${c.timestamp} (${fmtTf(vp.tfMin)})${hovering ? '' : ' LIVE'}`, hovering ? col.fg : sideClr);
+    const modeTag = hovering ? '' : (vp.panOffset > 0 ? ` HIST −${vp.panOffset}b` : ' LIVE');
+    seg(`${c.date ? fmtDateShort(c.date) + ' ' : ''}${c.timestamp} (${fmtTf(vp.tfMin)})${modeTag}`, hovering ? col.fg : (vp.panOffset > 0 ? col.accent : sideClr));
     seg(`O ${c.open.toFixed(1)}`, col.muted); seg(`H ${c.high.toFixed(1)}`, col.muted); seg(`L ${c.low.toFixed(1)}`, col.muted);
     seg(`C ${c.close.toFixed(1)}`, col.fg); seg(`${chg >= 0 ? '+' : ''}${chg.toFixed(1)}%`, chg >= 0 ? upClr : downClr);
     if (twinSm && twinSm.byBar[li]) {
@@ -8656,6 +8818,18 @@
       else if (tb.zone) seg(`[${tb.zone.shortLabel}]`, col.warn);
     }
     ctx.restore();
+
+    const liveBtn = $(key === 'ce_atm' ? 'btnCeJumpLive' : 'btnPeJumpLive');
+    if (liveBtn) {
+      liveBtn.classList.toggle('hidden', vp.panOffset <= 0);
+      if (vp.panOffset > 0) liveBtn.textContent = `● −${vp.panOffset}b · Live »`;
+    }
+    const autoYBtn = $(key === 'ce_atm' ? 'btnCeAutoY' : 'btnPeAutoY');
+    if (autoYBtn) {
+      const isManY = Math.abs(vp.yScale - 1.0) > 0.02 || Math.abs(vp.yPanPrice) > 0.05;
+      autoYBtn.classList.toggle('hidden', !isManY);
+      if (isManY) autoYBtn.textContent = `↕ Auto Y (${vp.yScale.toFixed(1)}x)`;
+    }
   }
 
   function drawAtmTwins() { drawAtmTwin('ce_atm'); drawAtmTwin('pe_atm'); }
@@ -8681,7 +8855,9 @@
     $('atmTwinBarsLbl').textContent = `${Math.round(ui.twinBars)} bars`;
     for (const [leg, hdrId, cardId] of [[ce, 'atmCeHdr', 'atmCeCard'], [pe, 'atmPeHdr', 'atmPeCard']]) {
       const isCe = leg.option_type === 'CE', clr = isCe ? 'var(--success)' : 'var(--error)';
-      $(cardId).classList.toggle('selected', ui.chartInstrument === leg.key);
+      const cardEl = $(cardId);
+      const isCardExp = Boolean($('atmTwinGrid') && $('atmTwinGrid').classList.contains('cz-one-card') && cardEl && !cardEl.classList.contains('cz-card-off'));
+      cardEl.classList.toggle('selected', ui.chartInstrument === leg.key);
       const legBars = Math.round((ui.twinLegBars && ui.twinLegBars[leg.key]) || ui.twinBars || TWIN_BARS_DEFAULT);
       const cardTf = getChartTf(leg.key);
       const cardTfHtml = TF_OPTIONS.map(tf => `<button type="button" data-tf-target="${leg.key}" data-tf-val="${tf}" class="tf-pill ${cardTf === tf ? 'active' : ''}" title="Set ${leg.option_type} chart to ${fmtTf(tf)}${ui.syncTf ? ' (synced)' : ''}">${fmtTf(tf)}</button>`).join('');
@@ -8696,14 +8872,15 @@
           <div class="flex flex-wrap gap-1">
             <button type="button" data-twin-buy="${leg.key}" class="twin-btn ${isCe ? 'buy-ce' : 'buy-pe'}" title="Open a 1-click paper trade on this ATM ${leg.option_type}">Paper Buy ${leg.option_type} @ ₹${leg.ltp.toFixed(1)}</button>
             <button type="button" data-twin-open="${leg.key}" class="twin-btn" title="Load this ATM ${leg.option_type} into the main chart with drawing tools">⤢ Main Chart</button>
+            <button type="button" data-twin-expand="${leg.key}" class="twin-btn ${isCardExp ? 'active' : ''}" title="${isCardExp ? 'Contract back to side-by-side CE & PE view' : `Expand ATM ${leg.option_type} chart to full width & taller height`}">${isCardExp ? '⤡ Contract' : '⤢ Expand'}</button>
           </div>
           <div class="flex flex-wrap items-center gap-1">
             <div class="tf-pill-bar" role="group" aria-label="ATM ${leg.option_type} timeframe">${cardTfHtml}</div>
             <div class="chart-ctrl-grp" role="group" aria-label="ATM ${leg.option_type} zoom and refresh">
-              <button type="button" data-twin-zoom="${leg.key}:out" class="chart-ctrl-btn" title="Zoom Out ${leg.option_type} chart (−)">−</button>
+              <button type="button" data-twin-zoom="${leg.key}:out" class="chart-ctrl-btn" title="Contract candles / zoom out ${leg.option_type} (−)">−</button>
               <span class="px-1 text-[10px] text-[var(--muted-foreground)]">${legBars}b</span>
-              <button type="button" data-twin-zoom="${leg.key}:in" class="chart-ctrl-btn" title="Zoom In ${leg.option_type} chart (+)">+</button>
-              <button type="button" data-twin-refresh="${leg.key}" class="chart-ctrl-btn" title="Refresh ${leg.option_type} chart &amp; reset zoom (↻)">↻</button>
+              <button type="button" data-twin-zoom="${leg.key}:in" class="chart-ctrl-btn" title="Expand candles / zoom in ${leg.option_type} (+)">+</button>
+              <button type="button" data-twin-refresh="${leg.key}" class="chart-ctrl-btn" title="Refresh ${leg.option_type} chart &amp; reset pan/zoom/scale (↻)">↻</button>
             </div>
           </div>
         </div>`;
@@ -9362,6 +9539,82 @@
       evaluateAndStamp(state.candles.length - 1, false);
     }
   }
+  function setTwinCursor(cv, mode) {
+    if (!cv) return;
+    ['cursor-grab', 'cursor-grabbing', 'cursor-ns', 'cursor-ew', 'cursor-pointer', 'cursor-move', 'cursor-crosshair'].forEach(c => {
+      cv.classList.toggle(c, c === `cursor-${mode}`);
+    });
+  }
+  function resetTwinView(key, opts = {}) {
+    const keys = key === 'twins' ? ['ce_atm', 'pe_atm'] : [key];
+    for (const k of keys) {
+      const tv = ensureTwinView(k);
+      if (opts.pan !== false) tv.panOffset = 0;
+      if (opts.y !== false) { tv.yScaleMult = 1.0; tv.yPanPrice = 0; }
+      if (opts.bars && ui.twinLegBars) ui.twinLegBars[k] = null;
+    }
+    if (opts.bars && key === 'twins') {
+      ui.twinBars = TWIN_BARS_DEFAULT;
+      if ($('atmTwinBarsLbl')) $('atmTwinBarsLbl').textContent = `${ui.twinBars} bars`;
+    }
+    if (opts.measure !== false) ui.twinMeasure = null;
+    renderAtmTwinHeaders();
+    drawAtmTwins();
+  }
+  function applyTwinLayout(syncCss = true) {
+    const panel = $('atmTwinPanel');
+    const grid = $('atmTwinGrid');
+    const tl = ui.twinLayout;
+    const hPx = Math.max(120, Math.min(620, Math.round(tl.heightPx || 230)));
+    tl.heightPx = hPx;
+    const sp = Math.max(25, Math.min(75, Math.round(tl.splitPct || 50)));
+    tl.splitPct = sp;
+    if (panel) {
+      panel.style.setProperty('--twin-h', `${hPx}px`);
+      panel.classList.toggle('twin-collapsed', Boolean(tl.collapsed));
+    }
+    if (syncCss) {
+      document.documentElement.style.setProperty('--cz-h-twin', `${hPx}px`);
+      document.documentElement.style.setProperty('--cz-h-twin-eff', `${hPx}px`);
+      document.documentElement.classList.add('cz-h-twin');
+    }
+    if (grid) {
+      grid.style.setProperty('--twin-left', `${sp}fr`);
+      grid.style.setProperty('--twin-right', `${100 - sp}fr`);
+      grid.classList.toggle('twin-stacked', Boolean(tl.stack));
+    }
+    if ($('twinHeightLbl')) $('twinHeightLbl').textContent = `${hPx}px`;
+    if ($('btnTwinStack')) {
+      $('btnTwinStack').textContent = tl.stack ? '☰ Stacked' : '◫ Split';
+      $('btnTwinStack').classList.toggle('twin-sync-btn', Boolean(tl.stack));
+      $('btnTwinStack').classList.toggle('on', Boolean(tl.stack));
+    }
+    if ($('btnTwinCollapse')) {
+      $('btnTwinCollapse').textContent = tl.collapsed ? '▸ Expand' : '▾ Hide';
+      $('btnTwinCollapse').setAttribute('aria-expanded', String(!tl.collapsed));
+    }
+    if ($('btnTwinSyncPan')) {
+      $('btnTwinSyncPan').classList.toggle('on', Boolean(ui.twinSyncPan));
+      $('btnTwinSyncPan').textContent = ui.twinSyncPan ? '🔗 Sync Drag' : '⛓ Free Drag';
+    }
+    requestAnimationFrame(() => drawAtmTwins());
+  }
+  function toggleTwinCardExpand(key) {
+    const cardId = key === 'ce_atm' ? 'atmCeCard' : 'atmPeCard';
+    const sibId = key === 'ce_atm' ? 'atmPeCard' : 'atmCeCard';
+    const card = $(cardId);
+    const czBtn = card && card.querySelector('.cz-card-max');
+    if (czBtn) {
+      czBtn.click();
+    } else if ($('atmTwinGrid') && card) {
+      const on = !$('atmTwinGrid').classList.contains('cz-one-card') || card.classList.contains('cz-card-off');
+      $('atmTwinGrid').classList.toggle('cz-one-card', on);
+      card.classList.remove('cz-card-off');
+      if ($(sibId)) $(sibId).classList.toggle('cz-card-off', on);
+    }
+    renderAtmTwinHeaders();
+    requestAnimationFrame(() => drawAtmTwins());
+  }
   function refreshChartTarget(target, btnEl) {
     ui.hoverIdx = -1; ui.hoverKey = null; ui.hoverX = -1; ui.hoverY = -1; ui.twinHoverKey = null;
     if (tip) tip.classList.add('hidden');
@@ -9376,19 +9629,13 @@
       drawSubChart();
       showToast('↻ Sub-Chart refreshed & synced', 'ok');
     } else if (target === 'twins') {
-      ui.twinBars = TWIN_BARS_DEFAULT;
-      ui.twinLegBars = { ce_atm: null, pe_atm: null };
+      resetTwinView('twins', { pan: true, y: true, bars: true, measure: true });
       animateChartRefresh(btnEl, $('atmTwinGrid'));
-      renderAtmTwinHeaders();
-      drawAtmTwins();
-      showToast('↻ ATM Call & Put Twin Charts refreshed', 'ok');
+      showToast('↻ ATM Call & Put Twin Charts refreshed & reset to Live Edge', 'ok');
     } else if (target === 'ce_atm' || target === 'pe_atm') {
-      if (!ui.twinLegBars) ui.twinLegBars = { ce_atm: null, pe_atm: null };
-      ui.twinLegBars[target] = null;
+      resetTwinView(target, { pan: true, y: true, bars: true, measure: true });
       animateChartRefresh(btnEl, $(target === 'ce_atm' ? 'atmCeCard' : 'atmPeCard'));
-      renderAtmTwinHeaders();
-      drawAtmTwin(target);
-      showToast(`↻ ATM ${target === 'ce_atm' ? 'CE' : 'PE'} Chart refreshed`, 'ok');
+      showToast(`↻ ATM ${target === 'ce_atm' ? 'CE' : 'PE'} Chart refreshed & snapped to Live Edge`, 'ok');
     } else if (target === 'oi') {
       ui.oiVisibleStrikes = null;
       animateChartRefresh(btnEl, $('oiChartWrap'));
@@ -9410,6 +9657,8 @@
   }
   Object.entries(TWIN_IDS).forEach(([key, id]) => {
     const cv = $(id);
+    if (!cv) return;
+    const siblingKey = key === 'ce_atm' ? 'pe_atm' : 'ce_atm';
     const barAt = (clientX) => {
       const vp = getTwinViewport(key); if (!vp) return null;
       const px = clientX - cv.getBoundingClientRect().left;
@@ -9417,49 +9666,278 @@
       return Math.max(vp.startIdx, Math.min(vp.endIdx - 1, Math.round(vp.barFromX(px))));
     };
     cv.addEventListener('mousemove', (e) => {
+      if (ui.twinDrag) return;
+      const vp = getTwinViewport(key); if (!vp) return;
       const r = cv.getBoundingClientRect(), px = e.clientX - r.left, py = e.clientY - r.top;
-      const tHit = ui.chartScene?.[key] ? hitTestChartScene(ui.chartScene[key], px, py) : null;
+      if (px >= vp.w - vp.padR && py < vp.h - vp.padB) {
+        ui.twinHoverZone = { key, zone: 'yaxis' };
+        ui.hoveredChartObj = null;
+        setTwinCursor(cv, 'ns');
+        if (ui.twinHoverKey === key) clearTwinHover(); else drawAtmTwin(key);
+        return;
+      }
+      if (py >= vp.h - vp.padB && px < vp.w - vp.padR) {
+        ui.twinHoverZone = { key, zone: 'xaxis' };
+        ui.hoveredChartObj = null;
+        setTwinCursor(cv, 'ew');
+        if (ui.twinHoverKey === key) clearTwinHover(); else drawAtmTwin(key);
+        return;
+      }
+      const prevZone = ui.twinHoverZone && ui.twinHoverZone.key === key ? ui.twinHoverZone.zone : null;
+      ui.twinHoverZone = null;
+      const tHit = !e.shiftKey && ui.chartScene?.[key] ? hitTestChartScene(ui.chartScene[key], px, py) : null;
       ui.hoveredChartObj = tHit ? { chart: key, ...tHit } : null;
-      cv.classList.toggle('cursor-pointer', Boolean(tHit));
+      if (e.shiftKey) setTwinCursor(cv, 'crosshair');
+      else if (tHit) {
+        const isSelDrag = ui.selectedChartObj && ui.selectedChartObj.chart === key && ui.selectedChartObj.id === tHit.id && tHit.kind === 'label';
+        setTwinCursor(cv, isSelDrag ? 'move' : 'pointer');
+      } else {
+        setTwinCursor(cv, 'grab');
+      }
       const idx = barAt(e.clientX);
-      if (idx === null) { if (ui.twinHoverKey === key) clearTwinHover(); else if (tHit) drawAtmTwin(key); return; }
+      if (idx === null) { if (ui.twinHoverKey === key) clearTwinHover(); else if (tHit || prevZone) drawAtmTwin(key); return; }
       syncHoverToBar(idx, key, py);
     });
+    cv.addEventListener('mousedown', (e) => {
+      if (e.button !== 0) return;
+      const vp = getTwinViewport(key); if (!vp) return;
+      const r = cv.getBoundingClientRect(), px = e.clientX - r.left, py = e.clientY - r.top;
+      const tv = ensureTwinView(key);
+      const sibTv = ensureTwinView(siblingKey);
+      if (px >= vp.w - vp.padR && py < vp.h - vp.padB) {
+        e.preventDefault();
+        ui.twinDrag = { key, mode: 'yscale', startX: e.clientX, startY: e.clientY, startYScale: tv.yScaleMult || 1.0, moved: false };
+        setTwinCursor(cv, 'ns');
+        drawAtmTwin(key);
+        return;
+      }
+      if (py >= vp.h - vp.padB && px < vp.w - vp.padR) {
+        e.preventDefault();
+        ui.twinDrag = { key, mode: 'xscale', startX: e.clientX, startY: e.clientY, startBars: getTwinBarsForLeg(key), moved: false };
+        setTwinCursor(cv, 'ew');
+        drawAtmTwin(key);
+        return;
+      }
+      if (e.shiftKey) {
+        e.preventDefault();
+        const idx = Math.max(0, Math.min(vp.total - 1, Math.round(vp.barFromX(px))));
+        const pt = { idx, price: vp.priceFromY(Math.max(vp.padT, Math.min(vp.h - vp.padB, py))) };
+        ui.twinMeasure = { key, p1: pt, p2: pt };
+        ui.twinDrag = { key, mode: 'measure', startX: e.clientX, startY: e.clientY, moved: true };
+        setTwinCursor(cv, 'crosshair');
+        drawAtmTwin(key);
+        return;
+      }
+      if (ui.twinMeasure && ui.twinMeasure.key === key) ui.twinMeasure = null;
+      const hit = ui.chartScene?.[key] ? hitTestChartScene(ui.chartScene[key], px, py) : null;
+      if (hit && hit.kind === 'label' && ui.selectedChartObj && ui.selectedChartObj.chart === key && ui.selectedChartObj.id === hit.id) {
+        e.preventDefault();
+        const cfg = ensureChartCfg();
+        ui.twinDrag = {
+          key, mode: 'label', hit, startX: e.clientX, startY: e.clientY, moved: false,
+          origOffset: { ...(cfg.labelOffsets[hit.id] || { dx: 0, dy: 0 }) },
+        };
+        setTwinCursor(cv, 'move');
+        return;
+      }
+      e.preventDefault();
+      ui.twinDrag = {
+        key, mode: 'pan', pendingHit: hit, startX: e.clientX, startY: e.clientY,
+        startPan: tv.panOffset || 0, sibStartPan: sibTv.panOffset || 0,
+        startYPan: tv.yPanPrice || 0, moved: false,
+      };
+      setTwinCursor(cv, 'grabbing');
+    });
     cv.addEventListener('mouseleave', () => {
+      if (ui.twinDrag) return;
       ui.hoveredChartObj = null;
-      cv.classList.remove('cursor-pointer');
+      if (ui.twinHoverZone && ui.twinHoverZone.key === key) ui.twinHoverZone = null;
+      setTwinCursor(cv, 'grab');
       clearTwinHover();
     });
     cv.addEventListener('wheel', (e) => {
       e.preventDefault();
+      const vp = getTwinViewport(key); if (!vp) return;
+      const px = e.clientX - cv.getBoundingClientRect().left;
+      const frac = Math.max(0, Math.min(1, (px - vp.padL) / Math.max(vp.plotW, 1)));
+      const anchor = vp.barFromX(px);
       const curB = getTwinBarsForLeg(key);
       const step = Math.max(2, Math.round(curB * 0.14));
-      if (ui.twinLegBars && ui.twinLegBars[key] != null) setTwinLegBars(key, curB + (e.deltaY > 0 ? step : -step));
-      else setTwinBars(curB + (e.deltaY > 0 ? step : -step));
+      const nextB = Math.max(TWIN_BARS_MIN, Math.min(Math.max(vp.total, TWIN_BARS_MAX), curB + (e.deltaY > 0 ? step : -step)));
+      if (nextB === curB) return;
+      const tv = ensureTwinView(key);
+      const liveEdge = tv.panOffset === 0 && frac > 0.80;
+      const nextCount = Math.min(nextB, vp.total);
+      let nextPan = 0;
+      if (!liveEdge) {
+        const slots = nextCount + (tv.panOffset === 0 ? 3 : 0);
+        const nEnd = (anchor + 0.5 - frac * slots) + nextCount;
+        nextPan = Math.max(0, Math.min(Math.max(0, vp.total - nextCount), Math.round(vp.total - nEnd)));
+      }
+      tv.panOffset = nextPan;
+      if (ui.twinSyncPan) {
+        ensureTwinView(siblingKey).panOffset = nextPan;
+        setTwinBars(nextB);
+      } else {
+        setTwinLegBars(key, nextB);
+      }
     }, { passive: false });
-    cv.addEventListener('click', (e) => {
-      const r = cv.getBoundingClientRect();
-      const tHit = ui.chartScene?.[key] ? hitTestChartScene(ui.chartScene[key], e.clientX - r.left, e.clientY - r.top) : null;
-      if (tHit) { selectChartObj(key, tHit, false); return; }
-      openInMainChart(key);
+    cv.addEventListener('dblclick', (e) => {
+      e.preventDefault();
+      const vp = getTwinViewport(key); if (!vp) return;
+      const r = cv.getBoundingClientRect(), px = e.clientX - r.left, py = e.clientY - r.top;
+      if (px >= vp.w - vp.padR && py < vp.h - vp.padB) {
+        resetTwinView(key, { pan: false, y: true, bars: false, measure: false });
+        showToast(`↕ ATM ${key === 'ce_atm' ? 'CE' : 'PE'} Auto Y scale restored`, 'ok');
+      } else if (py >= vp.h - vp.padB && px < vp.w - vp.padR) {
+        if (ui.twinSyncPan) setTwinBars(TWIN_BARS_DEFAULT);
+        else setTwinLegBars(key, TWIN_BARS_DEFAULT);
+      } else {
+        resetTwinView(ui.twinSyncPan ? 'twins' : key, { pan: true, y: true, bars: true, measure: true });
+        showToast(`↺ ATM ${ui.twinSyncPan ? 'CE & PE' : (key === 'ce_atm' ? 'CE' : 'PE')} view reset to Live Edge`, 'ok');
+      }
     });
-    cv.addEventListener('dblclick', (e) => { e.preventDefault(); if (ui.twinLegBars) ui.twinLegBars[key] = null; setTwinBars(TWIN_BARS_DEFAULT); });
     cv.addEventListener('touchstart', (e) => {
-      if (e.touches.length === 2) { ui.twinPinchDist = Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY); ui.twinPinchBars = getTwinBarsForLeg(key); }
+      const vp = getTwinViewport(key); if (!vp) return;
+      if (e.touches.length === 1) {
+        const t = e.touches[0], r = cv.getBoundingClientRect();
+        const px = t.clientX - r.left;
+        const tv = ensureTwinView(key);
+        const sibTv = ensureTwinView(siblingKey);
+        ui.twinTouchStart = {
+          key, mode: px >= vp.w - vp.padR ? 'yscale' : 'pan',
+          x: t.clientX, y: t.clientY,
+          pan: tv.panOffset || 0, sibPan: sibTv.panOffset || 0, yScale: tv.yScaleMult || 1.0,
+        };
+      } else if (e.touches.length === 2) {
+        ui.twinTouchStart = null;
+        ui.twinPinchDist = Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY);
+        ui.twinPinchBars = getTwinBarsForLeg(key);
+      }
     }, { passive: true });
     cv.addEventListener('touchmove', (e) => {
-      if (e.touches.length === 1) {
-        const idx = barAt(e.touches[0].clientX);
-        if (idx !== null) { e.preventDefault(); syncHoverToBar(idx, key, e.touches[0].clientY - cv.getBoundingClientRect().top); }
+      const vp = getTwinViewport(key); if (!vp) return;
+      if (e.touches.length === 1 && ui.twinTouchStart && ui.twinTouchStart.key === key) {
+        e.preventDefault();
+        const t = e.touches[0], st = ui.twinTouchStart;
+        const tv = ensureTwinView(key);
+        if (st.mode === 'yscale') {
+          tv.yScaleMult = Math.max(0.25, Math.min(5.0, st.yScale * Math.exp(-(t.clientY - st.y) / 110)));
+          drawAtmTwin(key);
+        } else {
+          const barPx = Math.max(vp.plotW / vp.totalSlots, 3);
+          const deltaB = Math.round((t.clientX - st.x) / barPx);
+          tv.panOffset = Math.max(0, Math.min(vp.maxPan, st.pan + deltaB));
+          if (ui.twinSyncPan) {
+            ensureTwinView(siblingKey).panOffset = Math.max(0, st.sibPan + deltaB);
+            drawAtmTwins();
+          } else {
+            drawAtmTwin(key);
+          }
+        }
       } else if (e.touches.length === 2 && ui.twinPinchDist > 10) {
         e.preventDefault();
         const d = Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY);
-        if (d > 10) setTwinBars(ui.twinPinchBars * (ui.twinPinchDist / d));
+        if (d > 10) {
+          const nextB = ui.twinPinchBars * (ui.twinPinchDist / d);
+          if (ui.twinSyncPan) setTwinBars(nextB); else setTwinLegBars(key, nextB);
+        }
       }
     }, { passive: false });
-    cv.addEventListener('touchend', () => { ui.twinPinchDist = 0; clearTwinHover(); });
+    cv.addEventListener('touchend', () => { ui.twinPinchDist = 0; ui.twinTouchStart = null; clearTwinHover(); });
+  });
+  window.addEventListener('mousemove', (e) => {
+    if (!ui.twinDrag) return;
+    const st = ui.twinDrag;
+    const cv = $(TWIN_IDS[st.key]);
+    const vp = getTwinViewport(st.key);
+    if (!vp) return;
+    const dx = e.clientX - st.startX, dy = e.clientY - st.startY;
+    if (Math.hypot(dx, dy) > 3) st.moved = true;
+    const tv = ensureTwinView(st.key);
+    const sibKey = st.key === 'ce_atm' ? 'pe_atm' : 'ce_atm';
+    if (st.mode === 'yscale') {
+      tv.yScaleMult = Math.max(0.25, Math.min(5.0, st.startYScale * Math.exp(-dy / 110)));
+      setTwinCursor(cv, 'ns');
+      drawAtmTwin(st.key);
+      return;
+    }
+    if (st.mode === 'xscale') {
+      const nextB = Math.max(TWIN_BARS_MIN, Math.min(TWIN_BARS_MAX, Math.round(st.startBars * Math.exp(-dx / 150))));
+      setTwinCursor(cv, 'ew');
+      if (ui.twinSyncPan) setTwinBars(nextB); else setTwinLegBars(st.key, nextB);
+      return;
+    }
+    if (st.mode === 'measure' && ui.twinMeasure) {
+      const r = cv.getBoundingClientRect();
+      const px = Math.max(vp.padL, Math.min(vp.w - vp.padR, e.clientX - r.left));
+      const py = Math.max(vp.padT, Math.min(vp.h - vp.padB, e.clientY - r.top));
+      ui.twinMeasure.p2 = { idx: Math.max(0, Math.min(vp.total - 1, Math.round(vp.barFromX(px)))), price: vp.priceFromY(py) };
+      drawAtmTwin(st.key);
+      return;
+    }
+    if (st.mode === 'label' && st.moved) {
+      const cfg = ensureChartCfg();
+      cfg.labelOffsets[st.hit.id] = { dx: Math.round(st.origOffset.dx + dx), dy: Math.round(st.origOffset.dy + dy) };
+      setTwinCursor(cv, 'move');
+      drawAtmTwin(st.key);
+      return;
+    }
+    if (st.mode === 'pan' && st.moved) {
+      const barPx = Math.max(vp.plotW / vp.totalSlots, 3);
+      const deltaBars = Math.round(dx / barPx);
+      tv.panOffset = Math.max(0, Math.min(vp.maxPan, st.startPan + deltaBars));
+      if (Math.abs(tv.yScaleMult - 1.0) > 0.02 || Math.abs(tv.yPanPrice) > 0.05) {
+        const pricePerPx = (vp.maxP - vp.minP) / Math.max(vp.plotH, 1);
+        tv.yPanPrice = st.startYPan + dy * pricePerPx;
+      }
+      setTwinCursor(cv, 'grabbing');
+      if (ui.twinSyncPan) {
+        ensureTwinView(sibKey).panOffset = Math.max(0, st.sibStartPan + deltaBars);
+        drawAtmTwins();
+      } else {
+        drawAtmTwin(st.key);
+      }
+    }
+  });
+  window.addEventListener('mouseup', () => {
+    if (!ui.twinDrag) return;
+    const st = ui.twinDrag;
+    const cv = $(TWIN_IDS[st.key]);
+    ui.twinDrag = null;
+    if (st.mode === 'label' && st.moved) {
+      saveChartCfg();
+    } else if (st.mode === 'pan' && !st.moved) {
+      if (st.pendingHit) selectChartObj(st.key, st.pendingHit, false);
+      else if (ui.selectedChartObj && ui.selectedChartObj.chart === st.key) selectChartObj(st.key, null, false);
+    }
+    setTwinCursor(cv, 'grab');
+    drawAtmTwins();
   });
   $('atmTwinGrid').addEventListener('click', (e) => {
+    if (e.target.closest('.cz-card-max')) {
+      setTimeout(() => renderAtmTwinHeaders(), 0);
+      return;
+    }
+    const liveBtn = e.target.closest('[data-twin-live]');
+    if (liveBtn) {
+      e.stopPropagation();
+      const k = liveBtn.dataset.twinLive;
+      resetTwinView(ui.twinSyncPan ? 'twins' : k, { pan: true, y: false, bars: false, measure: false });
+      return;
+    }
+    const autoYBtn = e.target.closest('[data-twin-autoy]');
+    if (autoYBtn) {
+      e.stopPropagation();
+      resetTwinView(autoYBtn.dataset.twinAutoy, { pan: false, y: true, bars: false, measure: false });
+      return;
+    }
+    const expBtn = e.target.closest('[data-twin-expand]');
+    if (expBtn) {
+      e.stopPropagation();
+      toggleTwinCardExpand(expBtn.dataset.twinExpand);
+      return;
+    }
     const zBtn = e.target.closest('[data-twin-zoom]');
     if (zBtn) {
       e.stopPropagation();
@@ -9479,6 +9957,120 @@
     const op = e.target.closest('[data-twin-open]');
     if (op) openInMainChart(op.dataset.twinOpen);
   });
+  if ($('btnTwinSyncPan')) {
+    $('btnTwinSyncPan').addEventListener('click', () => {
+      ui.twinSyncPan = !ui.twinSyncPan;
+      saveTwinLayout();
+      applyTwinLayout(false);
+      showToast(ui.twinSyncPan ? '🔗 Synced CE & PE chart drag/zoom ON' : '⛓ Independent CE & PE chart drag/zoom ON', 'ok');
+    });
+  }
+  if ($('btnTwinContract')) {
+    $('btnTwinContract').addEventListener('click', () => {
+      ui.twinLayout.collapsed = false;
+      ui.twinLayout.heightPx = Math.max(120, (ui.twinLayout.heightPx || 230) - 60);
+      saveTwinLayout();
+      applyTwinLayout(true);
+    });
+  }
+  if ($('btnTwinExpand')) {
+    $('btnTwinExpand').addEventListener('click', () => {
+      ui.twinLayout.collapsed = false;
+      ui.twinLayout.heightPx = Math.min(620, (ui.twinLayout.heightPx || 230) + 60);
+      saveTwinLayout();
+      applyTwinLayout(true);
+    });
+  }
+  if ($('twinHeightLbl')) {
+    const presets = [150, 230, 350, 480];
+    $('twinHeightLbl').addEventListener('click', () => {
+      ui.twinLayout.collapsed = false;
+      const cur = ui.twinLayout.heightPx || 230;
+      const next = presets.find(p => p > cur + 15) || presets[0];
+      ui.twinLayout.heightPx = next;
+      saveTwinLayout();
+      applyTwinLayout(true);
+    });
+  }
+  if ($('btnTwinStack')) {
+    $('btnTwinStack').addEventListener('click', () => {
+      ui.twinLayout.collapsed = false;
+      ui.twinLayout.stack = !ui.twinLayout.stack;
+      saveTwinLayout();
+      applyTwinLayout(false);
+    });
+  }
+  if ($('btnTwinCollapse')) {
+    $('btnTwinCollapse').addEventListener('click', () => {
+      ui.twinLayout.collapsed = !ui.twinLayout.collapsed;
+      saveTwinLayout();
+      applyTwinLayout(false);
+    });
+  }
+  if ($('atmTwinSplitter')) {
+    const spEl = $('atmTwinSplitter');
+    let spDragging = false;
+    spEl.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      spDragging = true;
+      spEl.setPointerCapture(e.pointerId);
+      spEl.classList.add('dragging');
+    });
+    spEl.addEventListener('pointermove', (e) => {
+      if (!spDragging || !$('atmTwinGrid')) return;
+      const gr = $('atmTwinGrid').getBoundingClientRect();
+      const pct = ((e.clientX - gr.left) / Math.max(gr.width, 1)) * 100;
+      ui.twinLayout.splitPct = Math.max(25, Math.min(75, Math.round(pct)));
+      applyTwinLayout(false);
+    });
+    const endSp = () => {
+      if (!spDragging) return;
+      spDragging = false;
+      spEl.classList.remove('dragging');
+      saveTwinLayout();
+    };
+    spEl.addEventListener('pointerup', endSp);
+    spEl.addEventListener('pointercancel', endSp);
+    spEl.addEventListener('dblclick', () => {
+      ui.twinLayout.splitPct = 50;
+      saveTwinLayout();
+      applyTwinLayout(false);
+      showToast('◫ Reset ATM CE / PE width split to 50 / 50', 'ok');
+    });
+  }
+  if ($('atmTwinResizeBar')) {
+    const rb = $('atmTwinResizeBar');
+    let rbDrag = null;
+    rb.addEventListener('pointerdown', (e) => {
+      const wrap = $('atmCeChart') && $('atmCeChart').parentElement;
+      if (!wrap) return;
+      e.preventDefault();
+      rb.setPointerCapture(e.pointerId);
+      rb.classList.add('dragging');
+      if ($('atmTwinPanel')) $('atmTwinPanel').classList.add('twin-resizing');
+      rbDrag = { startY: e.clientY, startH: Math.round(wrap.getBoundingClientRect().height || ui.twinLayout.heightPx || 230) };
+    });
+    rb.addEventListener('pointermove', (e) => {
+      if (!rbDrag) return;
+      ui.twinLayout.heightPx = Math.max(120, Math.min(620, Math.round(rbDrag.startH + (e.clientY - rbDrag.startY))));
+      applyTwinLayout(true);
+    });
+    const endRb = () => {
+      if (!rbDrag) return;
+      rbDrag = null;
+      rb.classList.remove('dragging');
+      if ($('atmTwinPanel')) $('atmTwinPanel').classList.remove('twin-resizing');
+      saveTwinLayout();
+    };
+    rb.addEventListener('pointerup', endRb);
+    rb.addEventListener('pointercancel', endRb);
+    rb.addEventListener('dblclick', () => {
+      ui.twinLayout.heightPx = 230;
+      saveTwinLayout();
+      applyTwinLayout(true);
+      showToast('↕ Option charts height reset to 230px', 'ok');
+    });
+  }
   $('btnTwinZoomIn').addEventListener('click', () => setTwinBars(ui.twinBars * 0.8));
   $('btnTwinZoomOut').addEventListener('click', () => setTwinBars(ui.twinBars * 1.25));
   if ($('btnTwinRefresh')) $('btnTwinRefresh').addEventListener('click', (e) => refreshChartTarget('twins', e.currentTarget));
@@ -9486,6 +10078,7 @@
   $('chkTwinLevels').addEventListener('change', (e) => { ui.twinShowLevels = e.target.checked; drawAtmTwins(); });
   $('chartPanel').addEventListener('mouseenter', () => { ui.chartFocus = true; });
   $('chartPanel').addEventListener('mouseleave', () => { ui.chartFocus = false; });
+  applyTwinLayout(false);
 
   // Sub-Chart Zoom In / Zoom Out / Refresh & Wheel Zoom
   function setSubBars(n) {
@@ -9631,10 +10224,11 @@
       return;
     }
     if (k === 'escape') {
-      if (ui.draftDrawing || ui.measureBox) { ui.draftDrawing = null; ui.measureBox = null; redrawCharts(); }
+      if (ui.draftDrawing || ui.measureBox || ui.twinMeasure) { ui.draftDrawing = null; ui.measureBox = null; ui.twinMeasure = null; redrawCharts(); }
       else if (ui.selectedChartObj) selectChartObj('main', null, false);
       else if (ui.activeTool !== 'crosshair') setActiveTool('crosshair');
       else if (ui.isFullscreen) toggleFullscreen(false);
+      setTimeout(() => renderAtmTwinHeaders(), 10);
     }
     else if (ui.chartFocus && (k === 'arrowleft' || k === 'arrowright')) {
       e.preventDefault();
@@ -9707,7 +10301,7 @@
         : `📅 ${fmtDateDow(chartDate)} · ${timeStr} IST`;
     }
     ui.barCountdownText = countdownForTf(getChartTf('main'));
-    if (state.candles.length && !ui.isDragging && !ui.isDraggingY && !ui.dragObjState) {
+    if (state.candles.length && !ui.isDragging && !ui.isDraggingY && !ui.dragObjState && !ui.twinDrag) {
       drawMainChart();
       drawAtmTwins();
       if (!state.playing) renderAtmTwinHeaders();

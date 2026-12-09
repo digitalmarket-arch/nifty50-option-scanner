@@ -3356,12 +3356,24 @@ function drawBacktestEquityChart(canvas, bt, ui = {}) {
 }
 
 /* ===========================================================================
- * ATM CALL vs ATM PUT · ALWAYS-LIVE TWIN PREMIUM CHARTS
- * Always pinned to the live edge (independent of main-chart pan); crosshair synced via ui.hoverIdx.
+ * ATM CALL vs ATM PUT · INTERACTIVE LIVE TWIN PREMIUM CHARTS
+ * Full TradingView drag/pan history, Y-axis contract/expand, X-axis zoom, Shift+Drag measure & synced crosshair.
  * =========================================================================== */
 const TWIN_BARS_MIN = 12;
 const TWIN_BARS_MAX = 150;
 const TWIN_BARS_DEFAULT = 42;
+
+function ensureTwinView(ui, key) {
+  if (!ui) return { panOffset: 0, yScaleMult: 1.0, yPanPrice: 0 };
+  if (!ui.twinView || typeof ui.twinView !== 'object') {
+    ui.twinView = {
+      ce_atm: { panOffset: 0, yScaleMult: 1.0, yPanPrice: 0 },
+      pe_atm: { panOffset: 0, yScaleMult: 1.0, yPanPrice: 0 },
+    };
+  }
+  if (!ui.twinView[key]) ui.twinView[key] = { panOffset: 0, yScaleMult: 1.0, yPanPrice: 0 };
+  return ui.twinView[key];
+}
 
 function getTwinViewport(canvas, data, ui, key) {
   const legTf = getChartTf(data, ui, key);
@@ -3376,23 +3388,41 @@ function getTwinViewport(canvas, data, ui, key) {
   const total = dispCs.length;
   const legBars = (ui.twinLegBars && ui.twinLegBars[key]) || ui.twinBars || TWIN_BARS_DEFAULT;
   const count = Math.min(total, Math.max(TWIN_BARS_MIN, Math.round(legBars)));
-  const startIdx = total - count;
-  const endIdx = total;
+  const tv = ensureTwinView(ui, key);
+  const maxPan = Math.max(0, total - count);
+  const panOffset = Math.max(0, Math.min(maxPan, Math.round(tv.panOffset || 0)));
+  tv.panOffset = panOffset;
+  const endIdx = Math.max(count, total - panOffset);
+  const startIdx = Math.max(0, endIdx - count);
   const padL = 6, padR = 64, padT = 22, padB = 20;
   const plotW = Math.max(60, w - padL - padR);
   const plotH = Math.max(40, h - padT - padB);
-  const totalSlots = count + 3;
+  const rightPadBars = panOffset === 0 ? 3 : 0;
+  const totalSlots = Math.max(1, endIdx - startIdx) + rightPadBars;
   let lo = Infinity, hi = -Infinity;
   for (let i = startIdx; i < endIdx; i++) { lo = Math.min(lo, dispCs[i].low); hi = Math.max(hi, dispCs[i].high); }
-  if (ui.twinShowLevels) { lo = Math.min(lo, spec.sl); hi = Math.max(hi, spec.t1); }
+  const yScale = Math.max(0.25, Math.min(5.0, Number(tv.yScaleMult) || 1.0));
+  const yPanPrice = Number(tv.yPanPrice) || 0;
+  if (ui.twinShowLevels && panOffset === 0) {
+    lo = Math.min(lo, spec.sl);
+    hi = Math.max(hi, spec.t1);
+  }
   const padP = Math.max((hi - lo) * 0.1, 1.5);
-  const minP = Math.max(0.05, lo - padP);
-  const maxP = Math.max(minP + 2, hi + padP);
+  const baseMin = Math.max(0.05, lo - padP);
+  const baseMax = Math.max(baseMin + 2, hi + padP);
+  const mid = (baseMin + baseMax) / 2 + yPanPrice;
+  const half = ((baseMax - baseMin) / 2) / yScale;
+  const minP = Math.max(0.05, mid - half);
+  const maxP = Math.max(minP + 1.5, mid + half);
   const xOfBar = (i) => padL + ((i - startIdx + 0.5) / totalSlots) * plotW;
   const yOf = (p) => padT + ((maxP - p) / Math.max(maxP - minP, 1e-6)) * plotH;
   const barFromX = (px) => startIdx + ((px - padL) / Math.max(plotW, 1)) * totalSlots - 0.5;
   const priceFromY = (py) => maxP - ((py - padT) / Math.max(plotH, 1)) * (maxP - minP);
-  return { key, tfMin: legTf, spec, cs: rawCs, dispCs, w, h, padL, padR, padT, padB, plotW, plotH, total, count, startIdx, endIdx, totalSlots, minP, maxP, xOfBar, yOf, barFromX, priceFromY };
+  return {
+    key, tfMin: legTf, spec, cs: rawCs, dispCs, w, h, padL, padR, padT, padB, plotW, plotH,
+    total, count, panOffset, maxPan, startIdx, endIdx, rightPadBars, totalSlots,
+    minP, maxP, yScale, yPanPrice, xOfBar, yOf, barFromX, priceFromY,
+  };
 }
 
 function drawAtmTwinChart(canvas, data, ui, key) {
@@ -3411,6 +3441,23 @@ function drawAtmTwinChart(canvas, data, ui, key) {
   const meta = vp.tfMin === Number(data.timeframe_min || 5) ? (data.bar_meta || []) : getSpotSeriesForTf(data, vp.tfMin).meta;
   ctx.clearRect(0, 0, w, h);
   ctx.fillStyle = col.bg; ctx.fillRect(0, 0, w, h);
+
+  // Subtle interactive right price-axis & bottom time-axis bands
+  const dragMode = ui.twinDrag && ui.twinDrag.key === key ? ui.twinDrag.mode : null;
+  const hovZone = ui.twinHoverZone && ui.twinHoverZone.key === key ? ui.twinHoverZone.zone : null;
+  if (dragMode === 'yscale' || hovZone === 'yaxis') {
+    ctx.fillStyle = col.accent; ctx.globalAlpha = dragMode === 'yscale' ? 0.14 : 0.07;
+    ctx.fillRect(w - padR, padT, padR, vp.plotH); ctx.globalAlpha = 1;
+  }
+  if (dragMode === 'xscale' || hovZone === 'xaxis') {
+    ctx.fillStyle = col.accent; ctx.globalAlpha = dragMode === 'xscale' ? 0.14 : 0.07;
+    ctx.fillRect(padL, plotBottom, plotW, padB); ctx.globalAlpha = 1;
+  }
+  ctx.strokeStyle = col.border; ctx.lineWidth = 1; ctx.globalAlpha = 0.6;
+  ctx.beginPath();
+  ctx.moveTo(w - padR + 0.5, padT); ctx.lineTo(w - padR + 0.5, plotBottom);
+  ctx.moveTo(padL, plotBottom + 0.5); ctx.lineTo(w - padR, plotBottom + 0.5);
+  ctx.stroke(); ctx.globalAlpha = 1;
 
   ctx.font = '600 10px ui-monospace, monospace'; ctx.textAlign = 'left'; ctx.lineWidth = 1;
   for (let g = 0; g <= 4; g++) {
@@ -3657,18 +3704,56 @@ function drawAtmTwinChart(canvas, data, ui, key) {
       scene.domLabels.push({ id: smId, x: bx, y: by, text: tag, color: lCfg.color, bg: lCfg.color });
     }
   }
+  // Shift+Drag Measure Ruler inside Option Chart
+  if (ui.twinMeasure && ui.twinMeasure.key === key && ui.twinMeasure.p1 && ui.twinMeasure.p2) {
+    const m = ui.twinMeasure;
+    const x1 = xOfBar(m.p1.idx), y1 = yOf(m.p1.price);
+    const x2 = xOfBar(m.p2.idx), y2 = yOf(m.p2.price);
+    const diff = m.p2.price - m.p1.price;
+    const pct = (diff / Math.max(m.p1.price, 0.05)) * 100;
+    const bars = Math.abs(Math.round(m.p2.idx - m.p1.idx));
+    const pnl1L = Math.round(diff * 65);
+    const mClr = diff >= 0 ? upClr : downClr;
+    const bx = Math.min(x1, x2), by = Math.min(y1, y2), bw = Math.max(2, Math.abs(x2 - x1)), bh = Math.max(2, Math.abs(y2 - y1));
+    ctx.save();
+    ctx.fillStyle = mClr; ctx.globalAlpha = 0.16; ctx.fillRect(bx, by, bw, bh);
+    ctx.globalAlpha = 0.92; ctx.strokeStyle = mClr; ctx.lineWidth = 1.25; ctx.setLineDash([4, 2]);
+    ctx.strokeRect(bx, by, bw, bh); ctx.setLineDash([]);
+    const lbl1 = `${diff >= 0 ? '+' : ''}₹${diff.toFixed(1)} (${pct >= 0 ? '+' : ''}${pct.toFixed(1)}%)`;
+    const lbl2 = `${bars}b · ${bars * vp.tfMin}m · 1L ${pnl1L >= 0 ? '+' : ''}₹${pnl1L.toLocaleString('en-IN')}`;
+    ctx.font = '700 9.5px ui-monospace, monospace';
+    const tw = Math.max(ctx.measureText(lbl1).width, ctx.measureText(lbl2).width) + 12;
+    const th = 27;
+    const lx = Math.max(padL + 2, Math.min(w - padR - tw - 2, (x1 + x2) / 2 - tw / 2));
+    const ly = Math.max(padT + 2, Math.min(plotBottom - th - 2, by - th - 4 < padT ? by + bh + 4 : by - th - 4));
+    ctx.fillStyle = col.surface; ctx.globalAlpha = 0.96;
+    ctx.beginPath(); ctx.roundRect(lx, ly, tw, th, 4); ctx.fill();
+    ctx.strokeStyle = mClr; ctx.lineWidth = 1.2; ctx.stroke();
+    ctx.globalAlpha = 1; ctx.fillStyle = mClr; ctx.textAlign = 'center';
+    ctx.fillText(lbl1, lx + tw / 2, ly + 11);
+    ctx.fillStyle = col.fg; ctx.font = '600 9px ui-monospace, monospace';
+    ctx.fillText(lbl2, lx + tw / 2, ly + 22);
+    ctx.restore();
+  }
   ctx.restore();
 
-  const last = cs[endIdx - 1], ly = yOf(last.close);
+  const liveLast = cs[cs.length - 1];
+  const lyRaw = yOf(liveLast.close);
+  const ly = Math.max(padT + 2, Math.min(plotBottom - 2, lyRaw));
   ctx.save();
-  ctx.setLineDash([3, 3]); ctx.strokeStyle = sideClr;
-  ctx.beginPath(); ctx.moveTo(padL, ly); ctx.lineTo(w - padR, ly); ctx.stroke(); ctx.setLineDash([]);
-  ctx.fillStyle = sideClr; ctx.globalAlpha = 0.25; ctx.beginPath(); ctx.arc(xOfBar(endIdx - 1), ly, 6, 0, Math.PI * 2); ctx.fill();
-  ctx.globalAlpha = 1; ctx.beginPath(); ctx.arc(xOfBar(endIdx - 1), ly, 2.8, 0, Math.PI * 2); ctx.fill();
+  if (lyRaw >= padT && lyRaw <= plotBottom) {
+    ctx.setLineDash([3, 3]); ctx.strokeStyle = sideClr;
+    ctx.beginPath(); ctx.moveTo(padL, lyRaw); ctx.lineTo(w - padR, lyRaw); ctx.stroke(); ctx.setLineDash([]);
+    if (vp.panOffset === 0) {
+      ctx.fillStyle = sideClr; ctx.globalAlpha = 0.25; ctx.beginPath(); ctx.arc(xOfBar(endIdx - 1), lyRaw, 6, 0, Math.PI * 2); ctx.fill();
+      ctx.globalAlpha = 1; ctx.beginPath(); ctx.arc(xOfBar(endIdx - 1), lyRaw, 2.8, 0, Math.PI * 2); ctx.fill();
+    }
+  }
   const pillY = Math.max(padT, Math.min(plotBottom - 19, ly - 10));
+  ctx.fillStyle = sideClr;
   ctx.beginPath(); ctx.roundRect(w - padR + 2, pillY, padR - 4, 19, 3); ctx.fill();
   ctx.fillStyle = '#ffffff'; ctx.font = '700 11px ui-monospace, monospace'; ctx.textAlign = 'left';
-  ctx.fillText(`₹${last.close.toFixed(1)}`, w - padR + 6, pillY + 13);
+  ctx.fillText(`₹${liveLast.close.toFixed(1)}`, w - padR + 6, pillY + 13);
   const legCd = countdownForTf(data, vp.tfMin);
   if (legCd && pillY + 34 <= h) {
     ctx.fillStyle = col.surface; ctx.strokeStyle = sideClr;
@@ -3677,12 +3762,12 @@ function drawAtmTwinChart(canvas, data, ui, key) {
     ctx.fillText(legCd, w - padR / 2, pillY + 31);
   }
   ctx.restore();
-  scene.items.push({ id: `twin:${key}:curve`, styleKey: `twin:${key}:curve`, kind: 'line', title: `${spec.contract} Premium`, text: `${spec.contract} Live LTP ₹${last.close.toFixed(1)} | SL ₹${spec.sl.toFixed(1)} · T1 ₹${spec.t1.toFixed(1)}`, color: sideClr, width: 1.9, dash: 'solid', points: curvePts });
+  scene.items.push({ id: `twin:${key}:curve`, styleKey: `twin:${key}:curve`, kind: 'line', title: `${spec.contract} Premium`, text: `${spec.contract} Live LTP ₹${liveLast.close.toFixed(1)} | SL ₹${spec.sl.toFixed(1)} · T1 ₹${spec.t1.toFixed(1)}`, color: sideClr, width: 1.9, dash: 'solid', points: curvePts });
 
   drawSceneSelectionOverlay(ctx, vp, col, scene, ui, key);
 
   const hi = findBarIdxForHover(cs, ui, vp.tfMin);
-  const hovering = hi >= startIdx && hi < endIdx;
+  const hovering = hi >= startIdx && hi < endIdx && !dragMode;
   if (hovering) {
     const x = Math.round(xOfBar(hi)) + 0.5;
     ctx.save();
@@ -3710,7 +3795,8 @@ function drawAtmTwinChart(canvas, data, ui, key) {
   ctx.font = '600 10px ui-monospace, monospace'; ctx.textAlign = 'left';
   let lx = padL + 4;
   const seg = (t, clr) => { if (lx + ctx.measureText(t).width > w - padR - 2) return; ctx.fillStyle = clr; ctx.fillText(t, lx, 14); lx += ctx.measureText(t).width + 6; };
-  seg(`${c.date ? fmtDateShort(c.date) + ' ' : ''}${c.timestamp} (${fmtTf(vp.tfMin)})${hovering ? '' : ' LIVE'}`, hovering ? col.fg : sideClr);
+  const modeTag = hovering ? '' : (vp.panOffset > 0 ? ` HIST −${vp.panOffset}b` : ' LIVE');
+  seg(`${c.date ? fmtDateShort(c.date) + ' ' : ''}${c.timestamp} (${fmtTf(vp.tfMin)})${modeTag}`, hovering ? col.fg : (vp.panOffset > 0 ? col.accent : sideClr));
   seg(`O ${c.open.toFixed(1)}`, col.muted); seg(`H ${c.high.toFixed(1)}`, col.muted); seg(`L ${c.low.toFixed(1)}`, col.muted);
   seg(`C ${c.close.toFixed(1)}`, col.fg); seg(`${chg >= 0 ? '+' : ''}${chg.toFixed(1)}%`, chg >= 0 ? upClr : downClr);
   if (twinSm && twinSm.byBar[li]) {
@@ -3719,8 +3805,20 @@ function drawAtmTwinChart(canvas, data, ui, key) {
     else if (tb.zone) seg(`[${tb.zone.shortLabel}]`, col.warn);
   }
   ctx.restore();
+
   if (typeof document !== 'undefined') {
     syncDomTextLayer(document.getElementById(key === 'ce_atm' ? 'atmCeTextLayer' : 'atmPeTextLayer'), scene, ui, key);
+    const liveBtn = document.getElementById(key === 'ce_atm' ? 'btnCeJumpLive' : 'btnPeJumpLive');
+    if (liveBtn) {
+      liveBtn.classList.toggle('hidden', vp.panOffset <= 0);
+      if (vp.panOffset > 0) liveBtn.textContent = `● −${vp.panOffset}b · Live »`;
+    }
+    const autoYBtn = document.getElementById(key === 'ce_atm' ? 'btnCeAutoY' : 'btnPeAutoY');
+    if (autoYBtn) {
+      const isManY = Math.abs(vp.yScale - 1.0) > 0.02 || Math.abs(vp.yPanPrice) > 0.05;
+      autoYBtn.classList.toggle('hidden', !isManY);
+      if (isManY) autoYBtn.textContent = `↕ Auto Y (${vp.yScale.toFixed(1)}x)`;
+    }
   }
 }
 
@@ -4476,10 +4574,40 @@ const ui = {
   twinHoverKey: null,
   twinHoverY: -1,
   twinShowLevels: true,
+  twinView: {
+    ce_atm: { panOffset: 0, yScaleMult: 1.0, yPanPrice: 0 },
+    pe_atm: { panOffset: 0, yScaleMult: 1.0, yPanPrice: 0 },
+  },
+  twinSyncPan: true,
+  twinDrag: null,
+  twinHoverZone: null,
+  twinMeasure: null,
+  twinTouchStart: null,
+  twinLayout: { heightPx: 230, collapsed: false, splitPct: 50, stack: false },
   chartFocus: false,
   twinPinchDist: 0,
   twinPinchBars: 42,
 };
+
+const TWIN_LAYOUT_KEY = 'nifty_twin_layout_v1';
+function loadTwinLayoutWeb() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(TWIN_LAYOUT_KEY) || 'null');
+    if (raw && typeof raw === 'object') {
+      if (Number.isFinite(Number(raw.heightPx))) ui.twinLayout.heightPx = Math.max(120, Math.min(620, Math.round(Number(raw.heightPx))));
+      if (typeof raw.collapsed === 'boolean') ui.twinLayout.collapsed = raw.collapsed;
+      if (Number.isFinite(Number(raw.splitPct))) ui.twinLayout.splitPct = Math.max(25, Math.min(75, Math.round(Number(raw.splitPct))));
+      if (typeof raw.stack === 'boolean') ui.twinLayout.stack = raw.stack;
+      if (typeof raw.syncPan === 'boolean') ui.twinSyncPan = raw.syncPan;
+    }
+  } catch (_) { /* ignore */ }
+}
+function saveTwinLayoutWeb() {
+  try {
+    localStorage.setItem(TWIN_LAYOUT_KEY, JSON.stringify({ ...ui.twinLayout, syncPan: ui.twinSyncPan }));
+  } catch (_) { /* ignore */ }
+}
+loadTwinLayoutWeb();
 
 const TF_PREFS_KEY = 'nifty_tf_prefs_v1';
 function loadTfPrefsWeb() {
@@ -5328,7 +5456,9 @@ function renderAtmTwinHeaders(data) {
     const isCe = leg.option_type === 'CE';
     const side = isCe ? 'bull' : 'bear';
     const legBars = Math.round((ui.twinLegBars && ui.twinLegBars[leg.key]) || ui.twinBars || TWIN_BARS_DEFAULT);
-    $(cardId).classList.toggle('selected', ui.chartInstrument === leg.key);
+    const cardEl = $(cardId);
+    const isCardExp = Boolean($('atmTwinGrid') && $('atmTwinGrid').classList.contains('cz-one-card') && cardEl && !cardEl.classList.contains('cz-card-off'));
+    cardEl.classList.toggle('selected', ui.chartInstrument === leg.key);
     $(hdrId).innerHTML = `
       <strong class="${side}">${leg.contract}${leg.optimal ? ' <span style="color:var(--warn)" title="Optimal strike">★</span>' : ''}</strong>
       <span><strong>₹${Number(leg.ltp).toFixed(1)}</strong> <span class="${leg.chg_pct >= 0 ? 'bull' : 'bear'}">${leg.chg_pct >= 0 ? '+' : ''}${Number(leg.chg_pct).toFixed(1)}%</span></span>
@@ -5338,14 +5468,15 @@ function renderAtmTwinHeaders(data) {
         <span style="display:inline-flex;gap:4px;flex-wrap:wrap">
           <button type="button" data-twin-buy="${leg.key}" class="twin-btn ${isCe ? 'buy-ce' : 'buy-pe'}" title="Open a 1-click paper trade on this ATM ${leg.option_type}">Paper Buy ${leg.option_type} @ ₹${Number(leg.ltp).toFixed(1)}</button>
           <button type="button" data-twin-open="${leg.key}" class="twin-btn" title="Load this ATM ${leg.option_type} into the main chart with drawing tools">⤢ Main Chart</button>
+          <button type="button" data-twin-expand="${leg.key}" class="twin-btn ${isCardExp ? 'active' : ''}" title="${isCardExp ? 'Contract back to side-by-side CE & PE view' : `Expand ATM ${leg.option_type} chart to full width & taller height`}">${isCardExp ? '⤡ Contract' : '⤢ Expand'}</button>
         </span>
         <span style="display:inline-flex;align-items:center;gap:4px;flex-wrap:wrap">
           <span class="tf-pill-bar" role="group" aria-label="ATM ${leg.option_type} timeframe">${TF_OPTIONS.map(tf => `<button type="button" data-tf-target="${leg.key}" data-tf-val="${tf}" class="tf-pill ${getChartTf(data, ui, leg.key) === tf ? 'active' : ''}">${fmtTf(tf)}</button>`).join('')}</span>
           <span class="chart-ctrl-grp" role="group" aria-label="ATM ${leg.option_type} zoom and refresh">
-            <button type="button" data-twin-zoom="${leg.key}:out" class="chart-ctrl-btn" title="Zoom Out ${leg.option_type} chart (−)">−</button>
+            <button type="button" data-twin-zoom="${leg.key}:out" class="chart-ctrl-btn" title="Contract candles / zoom out ${leg.option_type} (−)">−</button>
             <span class="muted" style="font-size:10px;padding:0 3px">${legBars}b</span>
-            <button type="button" data-twin-zoom="${leg.key}:in" class="chart-ctrl-btn" title="Zoom In ${leg.option_type} chart (+)">+</button>
-            <button type="button" data-twin-refresh="${leg.key}" class="chart-ctrl-btn" title="Refresh ${leg.option_type} chart &amp; reset zoom (↻)">↻</button>
+            <button type="button" data-twin-zoom="${leg.key}:in" class="chart-ctrl-btn" title="Expand candles / zoom in ${leg.option_type} (+)">+</button>
+            <button type="button" data-twin-refresh="${leg.key}" class="chart-ctrl-btn" title="Refresh ${leg.option_type} chart &amp; reset pan/zoom/scale (↻)">↻</button>
           </span>
         </span>
       </div>`;
@@ -6051,7 +6182,7 @@ function renderAll(data) {
     drawSubChart($('subChart'), data, ui);
     updateToolUi();
   }
-  drawAtmTwins();
+  if (!ui.twinDrag) drawAtmTwins();
   renderHeader(data);
   renderRightRail(data);
   renderActiveTab(data);
@@ -7312,9 +7443,10 @@ window.addEventListener('keydown', (e) => {
   }
 
   if (k === 'escape') {
-    if (ui.draftDrawing || ui.measureBox) {
+    if (ui.draftDrawing || ui.measureBox || ui.twinMeasure) {
       ui.draftDrawing = null;
       ui.measureBox = null;
+      ui.twinMeasure = null;
       redrawCharts();
     } else if (ui.selectedChartObj) {
       selectChartObjWeb('main', null, false);
@@ -7323,6 +7455,7 @@ window.addEventListener('keydown', (e) => {
     } else if (ui.isFullscreen) {
       toggleFullscreen(false);
     }
+    setTimeout(() => { if (ui.latestData) renderAtmTwinHeaders(ui.latestData); }, 10);
   } else if (ui.chartFocus && (k === 'arrowleft' || k === 'arrowright')) {
     e.preventDefault();
     const vp = ui.latestData ? getChartViewport($('mainChart'), ui.latestData, ui) : null;
@@ -7376,7 +7509,7 @@ function refreshBarCountdown() {
       : `📅 ${fmtDateDow(sDate)} · ${timeStr} IST`;
   }
   ui.barCountdownText = countdownForTf(ui.latestData, getChartTf(ui.latestData, ui, 'main'));
-  if (ui.latestData && !ui.isDragging && !ui.isDraggingY && !ui.dragObjState) {
+  if (ui.latestData && !ui.isDragging && !ui.isDraggingY && !ui.dragObjState && !ui.twinDrag) {
     drawMainChart($('mainChart'), ui.latestData, ui);
     drawAtmTwins();
   }
@@ -7398,7 +7531,7 @@ ro.observe($('subChartWrap'));
 ro.observe($('atmCeChart').parentElement);
 ro.observe($('atmPeChart').parentElement);
 
-// ATM CE/PE Twin Charts: synced crosshair, live-edge zoom, click-to-open, 1-click paper buy, touch scrub/pinch
+// ATM CE/PE Twin Charts: TradingView Drag/Pan, Y-Axis & X-Axis Contract/Expand, Shift+Drag Ruler, Splitter, Height Resize & Collapse
 function syncHoverToBar(idx, key, py) {
   const tvp = ui.latestData ? getTwinViewport($(TWIN_IDS[key]), ui.latestData, ui, key) : null;
   const tc = tvp && tvp.cs[idx];
@@ -7436,6 +7569,82 @@ function setTwinLegBarsWeb(key, n) {
     drawAtmTwinChart($(TWIN_IDS[key]), ui.latestData, ui, key);
   }
 }
+function setTwinCursorWeb(cv, mode) {
+  if (!cv) return;
+  ['cursor-grab', 'cursor-grabbing', 'cursor-ns', 'cursor-ew', 'cursor-pointer', 'cursor-move', 'cursor-crosshair'].forEach((c) => {
+    cv.classList.toggle(c, c === `cursor-${mode}`);
+  });
+}
+function resetTwinViewWeb(key, opts = {}) {
+  const keys = key === 'twins' ? ['ce_atm', 'pe_atm'] : [key];
+  for (const k of keys) {
+    const tv = ensureTwinView(ui, k);
+    if (opts.pan !== false) tv.panOffset = 0;
+    if (opts.y !== false) { tv.yScaleMult = 1.0; tv.yPanPrice = 0; }
+    if (opts.bars && ui.twinLegBars) ui.twinLegBars[k] = null;
+  }
+  if (opts.bars && key === 'twins') {
+    ui.twinBars = TWIN_BARS_DEFAULT;
+    if ($('atmTwinBarsLbl')) $('atmTwinBarsLbl').textContent = `${ui.twinBars} bars`;
+  }
+  if (opts.measure !== false) ui.twinMeasure = null;
+  if (ui.latestData) renderAtmTwinHeaders(ui.latestData);
+  drawAtmTwins();
+}
+function applyTwinLayoutWeb(syncCss = true) {
+  const panel = $('atmTwinPanel');
+  const grid = $('atmTwinGrid');
+  const tl = ui.twinLayout;
+  const hPx = Math.max(120, Math.min(620, Math.round(tl.heightPx || 230)));
+  tl.heightPx = hPx;
+  const sp = Math.max(25, Math.min(75, Math.round(tl.splitPct || 50)));
+  tl.splitPct = sp;
+  if (panel) {
+    panel.style.setProperty('--twin-h', `${hPx}px`);
+    panel.classList.toggle('twin-collapsed', Boolean(tl.collapsed));
+  }
+  if (syncCss) {
+    document.documentElement.style.setProperty('--cz-h-twin', `${hPx}px`);
+    document.documentElement.style.setProperty('--cz-h-twin-eff', `${hPx}px`);
+    document.documentElement.classList.add('cz-h-twin');
+  }
+  if (grid) {
+    grid.style.setProperty('--twin-left', `${sp}fr`);
+    grid.style.setProperty('--twin-right', `${100 - sp}fr`);
+    grid.classList.toggle('twin-stacked', Boolean(tl.stack));
+  }
+  if ($('twinHeightLbl')) $('twinHeightLbl').textContent = `${hPx}px`;
+  if ($('btnTwinStack')) {
+    $('btnTwinStack').textContent = tl.stack ? '☰ Stacked' : '◫ Split';
+    $('btnTwinStack').classList.toggle('twin-sync-btn', Boolean(tl.stack));
+    $('btnTwinStack').classList.toggle('on', Boolean(tl.stack));
+  }
+  if ($('btnTwinCollapse')) {
+    $('btnTwinCollapse').textContent = tl.collapsed ? '▸ Expand' : '▾ Hide';
+    $('btnTwinCollapse').setAttribute('aria-expanded', String(!tl.collapsed));
+  }
+  if ($('btnTwinSyncPan')) {
+    $('btnTwinSyncPan').classList.toggle('on', Boolean(ui.twinSyncPan));
+    $('btnTwinSyncPan').textContent = ui.twinSyncPan ? '🔗 Sync Drag' : '⛓ Free Drag';
+  }
+  requestAnimationFrame(() => drawAtmTwins());
+}
+function toggleTwinCardExpandWeb(key) {
+  const cardId = key === 'ce_atm' ? 'atmCeCard' : 'atmPeCard';
+  const sibId = key === 'ce_atm' ? 'atmPeCard' : 'atmCeCard';
+  const card = $(cardId);
+  const czBtn = card && card.querySelector('.cz-card-max');
+  if (czBtn) {
+    czBtn.click();
+  } else if ($('atmTwinGrid') && card) {
+    const on = !$('atmTwinGrid').classList.contains('cz-one-card') || card.classList.contains('cz-card-off');
+    $('atmTwinGrid').classList.toggle('cz-one-card', on);
+    card.classList.remove('cz-card-off');
+    if ($(sibId)) $(sibId).classList.toggle('cz-card-off', on);
+  }
+  if (ui.latestData) renderAtmTwinHeaders(ui.latestData);
+  requestAnimationFrame(() => drawAtmTwins());
+}
 function animateChartRefreshWeb(btnEl, wrapEl) {
   if (btnEl) {
     btnEl.classList.remove('chart-refresh-spin');
@@ -7466,24 +7675,15 @@ async function refreshChartTargetWeb(target, btnEl) {
     try { renderAll(await fetchSnapshot()); } catch (_) {}
     showToast('↻ Sub-Chart refreshed & synced', 'ok');
   } else if (target === 'twins') {
-    ui.twinBars = TWIN_BARS_DEFAULT;
-    ui.twinLegBars = { ce_atm: null, pe_atm: null };
-    if ($('atmTwinBarsLbl')) $('atmTwinBarsLbl').textContent = `${ui.twinBars} bars`;
+    resetTwinViewWeb('twins', { pan: true, y: true, bars: true, measure: true });
     animateChartRefreshWeb(btnEl, $('atmTwinGrid'));
-    if (ui.latestData) renderAtmTwinHeaders(ui.latestData);
-    drawAtmTwins();
     try { renderAll(await fetchSnapshot()); } catch (_) {}
-    showToast('↻ ATM Call & Put Twin Charts refreshed', 'ok');
+    showToast('↻ ATM Call & Put Twin Charts refreshed & reset to Live Edge', 'ok');
   } else if (target === 'ce_atm' || target === 'pe_atm') {
-    if (!ui.twinLegBars) ui.twinLegBars = { ce_atm: null, pe_atm: null };
-    ui.twinLegBars[target] = null;
+    resetTwinViewWeb(target, { pan: true, y: true, bars: true, measure: true });
     animateChartRefreshWeb(btnEl, $(target === 'ce_atm' ? 'atmCeCard' : 'atmPeCard'));
-    if (ui.latestData) {
-      renderAtmTwinHeaders(ui.latestData);
-      drawAtmTwinChart($(TWIN_IDS[target]), ui.latestData, ui, target);
-    }
     try { renderAll(await fetchSnapshot()); } catch (_) {}
-    showToast(`↻ ATM ${target === 'ce_atm' ? 'CE' : 'PE'} Chart refreshed`, 'ok');
+    showToast(`↻ ATM ${target === 'ce_atm' ? 'CE' : 'PE'} Chart refreshed & snapped to Live Edge`, 'ok');
   } else if (target === 'oi') {
     ui.oiVisibleStrikes = null;
     animateChartRefreshWeb(btnEl, $('oiChartWrap'));
@@ -7507,6 +7707,8 @@ function openInMainChart(key) {
 }
 Object.entries(TWIN_IDS).forEach(([key, id]) => {
   const cv = $(id);
+  if (!cv) return;
+  const siblingKey = key === 'ce_atm' ? 'pe_atm' : 'ce_atm';
   const barAt = (clientX) => {
     const vp = ui.latestData ? getTwinViewport(cv, ui.latestData, ui, key) : null;
     if (!vp) return null;
@@ -7514,57 +7716,321 @@ Object.entries(TWIN_IDS).forEach(([key, id]) => {
     if (px < vp.padL || px > vp.w - vp.padR) return null;
     return Math.max(vp.startIdx, Math.min(vp.endIdx - 1, Math.round(vp.barFromX(px))));
   };
+
   cv.addEventListener('mousemove', (e) => {
+    if (ui.twinDrag) return;
+    const vp = ui.latestData ? getTwinViewport(cv, ui.latestData, ui, key) : null;
+    if (!vp) return;
     const r = cv.getBoundingClientRect();
     const px = e.clientX - r.left, py = e.clientY - r.top;
-    const tHit = ui.chartScene && ui.chartScene[key] ? hitTestChartScene(ui.chartScene[key], px, py) : null;
-    ui.hoveredChartObj = tHit ? { chart: key, ...tHit } : null;
-    cv.classList.toggle('cursor-pointer', Boolean(tHit));
-    const idx = barAt(e.clientX);
-    if (idx === null) { if (ui.twinHoverKey === key) clearTwinHover(); else if (tHit) drawAtmTwinChart(cv, ui.latestData, ui, key); return; }
-    syncHoverToBar(idx, key, py);
-  });
-  cv.addEventListener('mouseleave', () => {
-    ui.hoveredChartObj = null;
-    cv.classList.remove('cursor-pointer');
-    clearTwinHover();
-  });
-  cv.addEventListener('wheel', (e) => {
-    e.preventDefault();
-    const curB = getTwinBarsForLegWeb(key);
-    const step = Math.max(2, Math.round(curB * 0.14));
-    if (ui.twinLegBars && ui.twinLegBars[key] != null) setTwinLegBarsWeb(key, curB + (e.deltaY > 0 ? step : -step));
-    else setTwinBars(curB + (e.deltaY > 0 ? step : -step));
-  }, { passive: false });
-  cv.addEventListener('click', (e) => {
-    const r = cv.getBoundingClientRect();
-    const tHit = ui.chartScene && ui.chartScene[key] ? hitTestChartScene(ui.chartScene[key], e.clientX - r.left, e.clientY - r.top) : null;
-    if (tHit) {
-      selectChartObjWeb(key, tHit, false);
+
+    // Right Price Axis zone (drag up/down to expand/contract Y scale)
+    if (px >= vp.w - vp.padR && py < vp.h - vp.padB) {
+      ui.twinHoverZone = { key, zone: 'yaxis' };
+      ui.hoveredChartObj = null;
+      setTwinCursorWeb(cv, 'ns');
+      if (ui.twinHoverKey === key) clearTwinHover();
+      else drawAtmTwinChart(cv, ui.latestData, ui, key);
       return;
     }
-    openInMainChart(key);
+    // Bottom Time Axis zone (drag left/right to contract/expand X bar scale)
+    if (py >= vp.h - vp.padB && px < vp.w - vp.padR) {
+      ui.twinHoverZone = { key, zone: 'xaxis' };
+      ui.hoveredChartObj = null;
+      setTwinCursorWeb(cv, 'ew');
+      if (ui.twinHoverKey === key) clearTwinHover();
+      else drawAtmTwinChart(cv, ui.latestData, ui, key);
+      return;
+    }
+
+    const prevZone = ui.twinHoverZone && ui.twinHoverZone.key === key ? ui.twinHoverZone.zone : null;
+    ui.twinHoverZone = null;
+    const tHit = !e.shiftKey && ui.chartScene && ui.chartScene[key] ? hitTestChartScene(ui.chartScene[key], px, py) : null;
+    ui.hoveredChartObj = tHit ? { chart: key, ...tHit } : null;
+    if (e.shiftKey) setTwinCursorWeb(cv, 'crosshair');
+    else if (tHit) {
+      const isSelDrag = ui.selectedChartObj && ui.selectedChartObj.chart === key && ui.selectedChartObj.id === tHit.id && tHit.kind === 'label';
+      setTwinCursorWeb(cv, isSelDrag ? 'move' : 'pointer');
+    } else {
+      setTwinCursorWeb(cv, 'grab');
+    }
+    const idx = barAt(e.clientX);
+    if (idx === null) {
+      if (ui.twinHoverKey === key) clearTwinHover();
+      else if (tHit || prevZone) drawAtmTwinChart(cv, ui.latestData, ui, key);
+      return;
+    }
+    syncHoverToBar(idx, key, py);
   });
-  cv.addEventListener('dblclick', (e) => { e.preventDefault(); if (ui.twinLegBars) ui.twinLegBars[key] = null; setTwinBars(TWIN_BARS_DEFAULT); });
+
+  cv.addEventListener('mousedown', (e) => {
+    if (e.button !== 0 || !ui.latestData) return;
+    const vp = getTwinViewport(cv, ui.latestData, ui, key);
+    if (!vp) return;
+    const r = cv.getBoundingClientRect();
+    const px = e.clientX - r.left, py = e.clientY - r.top;
+    const tv = ensureTwinView(ui, key);
+    const sibTv = ensureTwinView(ui, siblingKey);
+
+    // 1. Right Price Axis drag -> Expand / Contract vertical price scale
+    if (px >= vp.w - vp.padR && py < vp.h - vp.padB) {
+      e.preventDefault();
+      ui.twinDrag = { key, mode: 'yscale', startX: e.clientX, startY: e.clientY, startYScale: tv.yScaleMult || 1.0, moved: false };
+      setTwinCursorWeb(cv, 'ns');
+      drawAtmTwinChart(cv, ui.latestData, ui, key);
+      return;
+    }
+    // 2. Bottom Time Axis drag -> Expand / Contract horizontal bar scale
+    if (py >= vp.h - vp.padB && px < vp.w - vp.padR) {
+      e.preventDefault();
+      ui.twinDrag = { key, mode: 'xscale', startX: e.clientX, startY: e.clientY, startBars: getTwinBarsForLegWeb(key), moved: false };
+      setTwinCursorWeb(cv, 'ew');
+      drawAtmTwinChart(cv, ui.latestData, ui, key);
+      return;
+    }
+    // 3. Shift + Drag -> Measure Ruler (Δ₹, %, bars, 1-Lot ₹ P&L)
+    if (e.shiftKey) {
+      e.preventDefault();
+      const idx = Math.max(0, Math.min(vp.total - 1, Math.round(vp.barFromX(px))));
+      const pt = { idx, price: vp.priceFromY(Math.max(vp.padT, Math.min(vp.h - vp.padB, py))) };
+      ui.twinMeasure = { key, p1: pt, p2: pt };
+      ui.twinDrag = { key, mode: 'measure', startX: e.clientX, startY: e.clientY, moved: true };
+      setTwinCursorWeb(cv, 'crosshair');
+      drawAtmTwinChart(cv, ui.latestData, ui, key);
+      return;
+    }
+    if (ui.twinMeasure && ui.twinMeasure.key === key) ui.twinMeasure = null;
+
+    // 4. Drag an ALREADY-SELECTED label inside ATM option chart (click selects first, matching Main Chart UX)
+    const hit = ui.chartScene && ui.chartScene[key] ? hitTestChartScene(ui.chartScene[key], px, py) : null;
+    if (hit && hit.kind === 'label' && ui.selectedChartObj && ui.selectedChartObj.chart === key && ui.selectedChartObj.id === hit.id) {
+      e.preventDefault();
+      const cfg = ensureChartCfg(ui);
+      ui.twinDrag = {
+        key, mode: 'label', hit, startX: e.clientX, startY: e.clientY, moved: false,
+        origOffset: { ...(cfg.labelOffsets[hit.id] || { dx: 0, dy: 0 }) },
+      };
+      setTwinCursorWeb(cv, 'move');
+      return;
+    }
+
+    // 5. Drag chart body -> Horizontal pan history (+ 2D vertical pan when Y is manually scaled)
+    e.preventDefault();
+    ui.twinDrag = {
+      key, mode: 'pan', pendingHit: hit, startX: e.clientX, startY: e.clientY,
+      startPan: tv.panOffset || 0, sibStartPan: sibTv.panOffset || 0,
+      startYPan: tv.yPanPrice || 0, moved: false,
+    };
+    setTwinCursorWeb(cv, 'grabbing');
+  });
+
+  cv.addEventListener('mouseleave', () => {
+    if (ui.twinDrag) return;
+    ui.hoveredChartObj = null;
+    if (ui.twinHoverZone && ui.twinHoverZone.key === key) ui.twinHoverZone = null;
+    setTwinCursorWeb(cv, 'grab');
+    clearTwinHover();
+  });
+
+  // Cursor-Anchored Scroll-Wheel Zoom (Expand / Contract horizontal candles)
+  cv.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    if (!ui.latestData) return;
+    const vp = getTwinViewport(cv, ui.latestData, ui, key);
+    if (!vp) return;
+    const px = e.clientX - cv.getBoundingClientRect().left;
+    const frac = Math.max(0, Math.min(1, (px - vp.padL) / Math.max(vp.plotW, 1)));
+    const anchor = vp.barFromX(px);
+    const curB = getTwinBarsForLegWeb(key);
+    const step = Math.max(2, Math.round(curB * 0.14));
+    const nextB = Math.max(TWIN_BARS_MIN, Math.min(Math.max(vp.total, TWIN_BARS_MAX), curB + (e.deltaY > 0 ? step : -step)));
+    if (nextB === curB) return;
+
+    const tv = ensureTwinView(ui, key);
+    const liveEdge = tv.panOffset === 0 && frac > 0.80;
+    const nextCount = Math.min(nextB, vp.total);
+    let nextPan = 0;
+    if (!liveEdge) {
+      const slots = nextCount + (tv.panOffset === 0 ? 3 : 0);
+      const nEnd = (anchor + 0.5 - frac * slots) + nextCount;
+      nextPan = Math.max(0, Math.min(Math.max(0, vp.total - nextCount), Math.round(vp.total - nEnd)));
+    }
+    tv.panOffset = nextPan;
+    if (ui.twinSyncPan) {
+      ensureTwinView(ui, siblingKey).panOffset = nextPan;
+      setTwinBars(nextB);
+    } else {
+      setTwinLegBarsWeb(key, nextB);
+    }
+  }, { passive: false });
+
+  cv.addEventListener('dblclick', (e) => {
+    e.preventDefault();
+    const vp = ui.latestData ? getTwinViewport(cv, ui.latestData, ui, key) : null;
+    if (!vp) return;
+    const r = cv.getBoundingClientRect();
+    const px = e.clientX - r.left, py = e.clientY - r.top;
+    if (px >= vp.w - vp.padR && py < vp.h - vp.padB) {
+      resetTwinViewWeb(key, { pan: false, y: true, bars: false, measure: false });
+      showToast(`↕ ATM ${key === 'ce_atm' ? 'CE' : 'PE'} Auto Y scale restored`, 'ok');
+    } else if (py >= vp.h - vp.padB && px < vp.w - vp.padR) {
+      if (ui.twinSyncPan) setTwinBars(TWIN_BARS_DEFAULT);
+      else setTwinLegBarsWeb(key, TWIN_BARS_DEFAULT);
+    } else {
+      resetTwinViewWeb(ui.twinSyncPan ? 'twins' : key, { pan: true, y: true, bars: true, measure: true });
+      showToast(`↺ ATM ${ui.twinSyncPan ? 'CE & PE' : (key === 'ce_atm' ? 'CE' : 'PE')} view reset to Live Edge`, 'ok');
+    }
+  });
+
   cv.addEventListener('touchstart', (e) => {
-    if (e.touches.length === 2) {
+    const vp = ui.latestData ? getTwinViewport(cv, ui.latestData, ui, key) : null;
+    if (!vp) return;
+    if (e.touches.length === 1) {
+      const t = e.touches[0], r = cv.getBoundingClientRect();
+      const px = t.clientX - r.left;
+      const tv = ensureTwinView(ui, key);
+      const sibTv = ensureTwinView(ui, siblingKey);
+      ui.twinTouchStart = {
+        key, mode: px >= vp.w - vp.padR ? 'yscale' : 'pan',
+        x: t.clientX, y: t.clientY,
+        pan: tv.panOffset || 0, sibPan: sibTv.panOffset || 0, yScale: tv.yScaleMult || 1.0,
+      };
+    } else if (e.touches.length === 2) {
+      ui.twinTouchStart = null;
       ui.twinPinchDist = Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY);
       ui.twinPinchBars = getTwinBarsForLegWeb(key);
     }
   }, { passive: true });
   cv.addEventListener('touchmove', (e) => {
-    if (e.touches.length === 1) {
-      const idx = barAt(e.touches[0].clientX);
-      if (idx !== null) { e.preventDefault(); syncHoverToBar(idx, key, e.touches[0].clientY - cv.getBoundingClientRect().top); }
+    const vp = ui.latestData ? getTwinViewport(cv, ui.latestData, ui, key) : null;
+    if (!vp) return;
+    if (e.touches.length === 1 && ui.twinTouchStart && ui.twinTouchStart.key === key) {
+      e.preventDefault();
+      const t = e.touches[0], st = ui.twinTouchStart;
+      const tv = ensureTwinView(ui, key);
+      if (st.mode === 'yscale') {
+        tv.yScaleMult = Math.max(0.25, Math.min(5.0, st.yScale * Math.exp(-(t.clientY - st.y) / 110)));
+        drawAtmTwinChart(cv, ui.latestData, ui, key);
+      } else {
+        const barPx = Math.max(vp.plotW / vp.totalSlots, 3);
+        const deltaB = Math.round((t.clientX - st.x) / barPx);
+        tv.panOffset = Math.max(0, Math.min(vp.maxPan, st.pan + deltaB));
+        if (ui.twinSyncPan) {
+          ensureTwinView(ui, siblingKey).panOffset = Math.max(0, st.sibPan + deltaB);
+          drawAtmTwins();
+        } else {
+          drawAtmTwinChart(cv, ui.latestData, ui, key);
+        }
+      }
     } else if (e.touches.length === 2 && ui.twinPinchDist > 10) {
       e.preventDefault();
       const d = Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY);
-      if (d > 10) setTwinBars(ui.twinPinchBars * (ui.twinPinchDist / d));
+      if (d > 10) {
+        const nextB = ui.twinPinchBars * (ui.twinPinchDist / d);
+        if (ui.twinSyncPan) setTwinBars(nextB); else setTwinLegBarsWeb(key, nextB);
+      }
     }
   }, { passive: false });
-  cv.addEventListener('touchend', () => { ui.twinPinchDist = 0; clearTwinHover(); });
+  cv.addEventListener('touchend', () => { ui.twinPinchDist = 0; ui.twinTouchStart = null; clearTwinHover(); });
 });
+
+// Global window mousemove / mouseup for smooth 60fps ATM option chart dragging even outside canvas bounds
+window.addEventListener('mousemove', (e) => {
+  if (!ui.twinDrag || !ui.latestData) return;
+  const st = ui.twinDrag;
+  const cv = $(TWIN_IDS[st.key]);
+  const vp = cv ? getTwinViewport(cv, ui.latestData, ui, st.key) : null;
+  if (!vp) return;
+  const dx = e.clientX - st.startX, dy = e.clientY - st.startY;
+  if (Math.hypot(dx, dy) > 3) st.moved = true;
+  const tv = ensureTwinView(ui, st.key);
+  const sibKey = st.key === 'ce_atm' ? 'pe_atm' : 'ce_atm';
+
+  if (st.mode === 'yscale') {
+    tv.yScaleMult = Math.max(0.25, Math.min(5.0, st.startYScale * Math.exp(-dy / 110)));
+    setTwinCursorWeb(cv, 'ns');
+    drawAtmTwinChart(cv, ui.latestData, ui, st.key);
+    return;
+  }
+  if (st.mode === 'xscale') {
+    const nextB = Math.max(TWIN_BARS_MIN, Math.min(TWIN_BARS_MAX, Math.round(st.startBars * Math.exp(-dx / 150))));
+    setTwinCursorWeb(cv, 'ew');
+    if (ui.twinSyncPan) setTwinBars(nextB);
+    else setTwinLegBarsWeb(st.key, nextB);
+    return;
+  }
+  if (st.mode === 'measure' && ui.twinMeasure) {
+    const r = cv.getBoundingClientRect();
+    const px = Math.max(vp.padL, Math.min(vp.w - vp.padR, e.clientX - r.left));
+    const py = Math.max(vp.padT, Math.min(vp.h - vp.padB, e.clientY - r.top));
+    ui.twinMeasure.p2 = { idx: Math.max(0, Math.min(vp.total - 1, Math.round(vp.barFromX(px)))), price: vp.priceFromY(py) };
+    drawAtmTwinChart(cv, ui.latestData, ui, st.key);
+    return;
+  }
+  if (st.mode === 'label' && st.moved) {
+    const cfg = ensureChartCfg(ui);
+    cfg.labelOffsets[st.hit.id] = { dx: Math.round(st.origOffset.dx + dx), dy: Math.round(st.origOffset.dy + dy) };
+    setTwinCursorWeb(cv, 'move');
+    drawAtmTwinChart(cv, ui.latestData, ui, st.key);
+    return;
+  }
+  if (st.mode === 'pan' && st.moved) {
+    const barPx = Math.max(vp.plotW / vp.totalSlots, 3);
+    const deltaBars = Math.round(dx / barPx);
+    tv.panOffset = Math.max(0, Math.min(vp.maxPan, st.startPan + deltaBars));
+    if (Math.abs(tv.yScaleMult - 1.0) > 0.02 || Math.abs(tv.yPanPrice) > 0.05) {
+      const pricePerPx = (vp.maxP - vp.minP) / Math.max(vp.plotH, 1);
+      tv.yPanPrice = st.startYPan + dy * pricePerPx;
+    }
+    setTwinCursorWeb(cv, 'grabbing');
+    if (ui.twinSyncPan) {
+      ensureTwinView(ui, sibKey).panOffset = Math.max(0, st.sibStartPan + deltaBars);
+      drawAtmTwins();
+    } else {
+      drawAtmTwinChart(cv, ui.latestData, ui, st.key);
+    }
+  }
+});
+
+window.addEventListener('mouseup', () => {
+  if (!ui.twinDrag) return;
+  const st = ui.twinDrag;
+  const cv = $(TWIN_IDS[st.key]);
+  ui.twinDrag = null;
+  if (st.mode === 'label' && st.moved) {
+    saveChartCfgWeb();
+  } else if (st.mode === 'pan' && !st.moved) {
+    if (st.pendingHit) selectChartObjWeb(st.key, st.pendingHit, false);
+    else if (ui.selectedChartObj && ui.selectedChartObj.chart === st.key) selectChartObjWeb(st.key, null, false);
+  }
+  setTwinCursorWeb(cv, 'grab');
+  drawAtmTwins();
+});
+
 $('atmTwinGrid').addEventListener('click', async (e) => {
+  if (e.target.closest('.cz-card-max')) {
+    setTimeout(() => { if (ui.latestData) renderAtmTwinHeaders(ui.latestData); }, 0);
+    return;
+  }
+  const liveBtn = e.target.closest('[data-twin-live]');
+  if (liveBtn) {
+    e.stopPropagation();
+    const k = liveBtn.dataset.twinLive;
+    resetTwinViewWeb(ui.twinSyncPan ? 'twins' : k, { pan: true, y: false, bars: false, measure: false });
+    return;
+  }
+  const autoYBtn = e.target.closest('[data-twin-autoy]');
+  if (autoYBtn) {
+    e.stopPropagation();
+    resetTwinViewWeb(autoYBtn.dataset.twinAutoy, { pan: false, y: true, bars: false, measure: false });
+    return;
+  }
+  const expBtn = e.target.closest('[data-twin-expand]');
+  if (expBtn) {
+    e.stopPropagation();
+    toggleTwinCardExpandWeb(expBtn.dataset.twinExpand);
+    return;
+  }
   const zBtn = e.target.closest('[data-twin-zoom]');
   if (zBtn) {
     e.stopPropagation();
@@ -7595,6 +8061,127 @@ $('atmTwinGrid').addEventListener('click', async (e) => {
   const op = e.target.closest('[data-twin-open]');
   if (op) openInMainChart(op.dataset.twinOpen);
 });
+
+// Container Expand / Contract, Sync-Drag, Stack, Collapse, Center Splitter & Bottom Height Resize Bar
+if ($('btnTwinSyncPan')) {
+  $('btnTwinSyncPan').addEventListener('click', () => {
+    ui.twinSyncPan = !ui.twinSyncPan;
+    saveTwinLayoutWeb();
+    applyTwinLayoutWeb(false);
+    showToast(ui.twinSyncPan ? '🔗 Synced CE & PE chart drag/zoom ON' : '⛓ Independent CE & PE chart drag/zoom ON', 'ok');
+  });
+}
+if ($('btnTwinContract')) {
+  $('btnTwinContract').addEventListener('click', () => {
+    ui.twinLayout.collapsed = false;
+    ui.twinLayout.heightPx = Math.max(120, (ui.twinLayout.heightPx || 230) - 60);
+    saveTwinLayoutWeb();
+    applyTwinLayoutWeb(true);
+  });
+}
+if ($('btnTwinExpand')) {
+  $('btnTwinExpand').addEventListener('click', () => {
+    ui.twinLayout.collapsed = false;
+    ui.twinLayout.heightPx = Math.min(620, (ui.twinLayout.heightPx || 230) + 60);
+    saveTwinLayoutWeb();
+    applyTwinLayoutWeb(true);
+  });
+}
+if ($('twinHeightLbl')) {
+  const presets = [150, 230, 350, 480];
+  $('twinHeightLbl').addEventListener('click', () => {
+    ui.twinLayout.collapsed = false;
+    const cur = ui.twinLayout.heightPx || 230;
+    const next = presets.find((p) => p > cur + 15) || presets[0];
+    ui.twinLayout.heightPx = next;
+    saveTwinLayoutWeb();
+    applyTwinLayoutWeb(true);
+  });
+}
+if ($('btnTwinStack')) {
+  $('btnTwinStack').addEventListener('click', () => {
+    ui.twinLayout.collapsed = false;
+    ui.twinLayout.stack = !ui.twinLayout.stack;
+    saveTwinLayoutWeb();
+    applyTwinLayoutWeb(false);
+  });
+}
+if ($('btnTwinCollapse')) {
+  $('btnTwinCollapse').addEventListener('click', () => {
+    ui.twinLayout.collapsed = !ui.twinLayout.collapsed;
+    saveTwinLayoutWeb();
+    applyTwinLayoutWeb(false);
+  });
+}
+
+// Center CE vs PE draggable split divider
+if ($('atmTwinSplitter')) {
+  const spEl = $('atmTwinSplitter');
+  let spDragging = false;
+  spEl.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    spDragging = true;
+    spEl.setPointerCapture(e.pointerId);
+    spEl.classList.add('dragging');
+  });
+  spEl.addEventListener('pointermove', (e) => {
+    if (!spDragging || !$('atmTwinGrid')) return;
+    const gr = $('atmTwinGrid').getBoundingClientRect();
+    const pct = ((e.clientX - gr.left) / Math.max(gr.width, 1)) * 100;
+    ui.twinLayout.splitPct = Math.max(25, Math.min(75, Math.round(pct)));
+    applyTwinLayoutWeb(false);
+  });
+  const endSp = () => {
+    if (!spDragging) return;
+    spDragging = false;
+    spEl.classList.remove('dragging');
+    saveTwinLayoutWeb();
+  };
+  spEl.addEventListener('pointerup', endSp);
+  spEl.addEventListener('pointercancel', endSp);
+  spEl.addEventListener('dblclick', () => {
+    ui.twinLayout.splitPct = 50;
+    saveTwinLayoutWeb();
+    applyTwinLayoutWeb(false);
+    showToast('◫ Reset ATM CE / PE width split to 50 / 50', 'ok');
+  });
+}
+
+// Bottom draggable height resize bar (Expand / Contract option charts height smoothly)
+if ($('atmTwinResizeBar')) {
+  const rb = $('atmTwinResizeBar');
+  let rbDrag = null;
+  rb.addEventListener('pointerdown', (e) => {
+    const wrap = $('atmCeChart') && $('atmCeChart').parentElement;
+    if (!wrap) return;
+    e.preventDefault();
+    rb.setPointerCapture(e.pointerId);
+    rb.classList.add('dragging');
+    if ($('atmTwinPanel')) $('atmTwinPanel').classList.add('twin-resizing');
+    rbDrag = { startY: e.clientY, startH: Math.round(wrap.getBoundingClientRect().height || ui.twinLayout.heightPx || 230) };
+  });
+  rb.addEventListener('pointermove', (e) => {
+    if (!rbDrag) return;
+    ui.twinLayout.heightPx = Math.max(120, Math.min(620, Math.round(rbDrag.startH + (e.clientY - rbDrag.startY))));
+    applyTwinLayoutWeb(true);
+  });
+  const endRb = () => {
+    if (!rbDrag) return;
+    rbDrag = null;
+    rb.classList.remove('dragging');
+    if ($('atmTwinPanel')) $('atmTwinPanel').classList.remove('twin-resizing');
+    saveTwinLayoutWeb();
+  };
+  rb.addEventListener('pointerup', endRb);
+  rb.addEventListener('pointercancel', endRb);
+  rb.addEventListener('dblclick', () => {
+    ui.twinLayout.heightPx = 230;
+    saveTwinLayoutWeb();
+    applyTwinLayoutWeb(true);
+    showToast('↕ Option charts height reset to 230px', 'ok');
+  });
+}
+
 $('btnTwinZoomIn').addEventListener('click', () => setTwinBars(ui.twinBars * 0.8));
 $('btnTwinZoomOut').addEventListener('click', () => setTwinBars(ui.twinBars * 1.25));
 if ($('btnTwinRefresh')) $('btnTwinRefresh').addEventListener('click', (e) => refreshChartTargetWeb('twins', e.currentTarget));
@@ -7602,6 +8189,7 @@ if ($('btnRefreshMain')) $('btnRefreshMain').addEventListener('click', (e) => re
 $('chkTwinLevels').addEventListener('change', (e) => { ui.twinShowLevels = e.target.checked; drawAtmTwins(); });
 $('chartPanel').addEventListener('mouseenter', () => { ui.chartFocus = true; });
 $('chartPanel').addEventListener('mouseleave', () => { ui.chartFocus = false; });
+applyTwinLayoutWeb(false);
 
 function setSubBarsWeb(n) {
   ui.subBars = Math.max(14, Math.min(180, Math.round(n)));

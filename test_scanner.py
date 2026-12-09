@@ -2016,6 +2016,155 @@ console.log('ADVANCED_CHART_SCENE_OK');
         self.assertEqual(proc.returncode, 0, f"Node probe failed: {proc.stderr}")
         self.assertIn("ADVANCED_CHART_SCENE_OK", proc.stdout)
 
+    def test_interactive_atm_twin_drag_and_contract_expand_all_frontends(self) -> None:
+        import subprocess
+        from pathlib import Path
+
+        root = Path(__file__).resolve().parent
+        docs_html = (root / "docs" / "index.html").read_text(encoding="utf-8")
+        root_html = (root / "nifty50_option_scanner.html").read_text(encoding="utf-8")
+        web_html = (root / "web" / "index.html").read_text(encoding="utf-8")
+        web_css = (root / "web" / "styles" / "main.css").read_text(encoding="utf-8")
+        web_chart = (root / "web" / "src" / "chart.js").read_text(encoding="utf-8")
+        web_app = (root / "web" / "src" / "app.js").read_text(encoding="utf-8")
+        dist_html = (root / "dist" / "index.html").read_text(encoding="utf-8")
+        dist_js = "\n".join(p.read_text(encoding="utf-8") for p in (root / "dist" / "assets").glob("*.js"))
+
+        self.assertEqual(docs_html, root_html, "docs/index.html and nifty50_option_scanner.html must stay byte-identical")
+
+        html_tokens = (
+            'id="btnTwinSyncPan"',
+            'id="btnTwinContract"',
+            'id="twinHeightLbl"',
+            'id="btnTwinExpand"',
+            'id="btnTwinStack"',
+            'id="btnTwinCollapse"',
+            'id="atmTwinSplitter"',
+            'id="atmTwinResizeBar"',
+            'id="btnCeJumpLive"',
+            'id="btnPeJumpLive"',
+            'id="btnCeAutoY"',
+            'id="btnPeAutoY"',
+        )
+        for tok in html_tokens:
+            self.assertIn(tok, docs_html)
+            self.assertIn(tok, web_html)
+            self.assertIn(tok, dist_html)
+
+        css_tokens = (
+            ".atm-twin-splitter",
+            ".atm-twin-resize-bar",
+            ".twin-collapsed",
+            ".twin-stacked",
+            ".twin-float-pill",
+        )
+        for tok in css_tokens:
+            self.assertIn(tok, docs_html)
+            self.assertIn(tok, web_css)
+
+        logic_tokens = (
+            "ensureTwinView",
+            "twinView",
+            "twinDrag",
+            "twinMeasure",
+            "data-twin-expand",
+            "nifty_twin_layout_v1",
+        )
+        for tok in logic_tokens:
+            self.assertIn(tok, docs_html)
+            self.assertIn(tok, dist_js)
+            self.assertTrue(tok in web_chart or tok in web_app, f"{tok} missing in web/src")
+
+        node_probe = """
+import { ensureTwinView, getTwinViewport } from './web/src/chart.js';
+
+const cs = [];
+let tMin = 9 * 60 + 15;
+for (let i = 0; i < 80; i++) {
+  const hh = String(Math.floor(tMin / 60)).padStart(2, '0');
+  const mm = String(tMin % 60).padStart(2, '0');
+  const base = 150 + Math.sin(i * 0.25) * 18 + i * 0.4;
+  cs.push({
+    date: '2026-12-08',
+    timestamp: `${hh}:${mm}`,
+    open: +(base - 3).toFixed(2),
+    high: +(base + 7).toFixed(2),
+    low: +(base - 6).toFixed(2),
+    close: +(base + 2).toFixed(2),
+    volume: 12000 + i * 250,
+  });
+  tMin += 5;
+}
+
+const mockCanvas = {
+  parentElement: { getBoundingClientRect: () => ({ width: 520, height: 260 }) },
+};
+const mockData = {
+  timeframe_min: 5,
+  option_charts: {
+    ce_atm: {
+      key: 'ce_atm',
+      candles: cs,
+      ltp: cs[cs.length - 1].close,
+      sl: 120,
+      t1: 220,
+    },
+  },
+};
+const ui = {
+  twinBars: 40,
+  twinLegBars: { ce_atm: null, pe_atm: null },
+  twinShowLevels: true,
+  chartStyle: 'candles',
+  chartTfs: { main: 5, sub: 5, ce_atm: 5, pe_atm: 5 },
+};
+
+const vpLive = getTwinViewport(mockCanvas, mockData, ui, 'ce_atm');
+if (!vpLive || vpLive.startIdx !== 40 || vpLive.endIdx !== 80 || vpLive.panOffset !== 0) {
+  throw new Error(`Unexpected live viewport: ${JSON.stringify(vpLive)}`);
+}
+
+// Pan backwards 15 bars into history
+const tv = ensureTwinView(ui, 'ce_atm');
+tv.panOffset = 15;
+const vpPan = getTwinViewport(mockCanvas, mockData, ui, 'ce_atm');
+if (!vpPan || vpPan.endIdx !== 65 || vpPan.startIdx !== 25 || vpPan.panOffset !== 15) {
+  throw new Error(`Unexpected panned viewport: start=${vpPan?.startIdx} end=${vpPan?.endIdx} pan=${vpPan?.panOffset}`);
+}
+
+// Vertical scale expand (yScaleMult > 1 contracts price window so candles expand taller)
+tv.panOffset = 0;
+tv.yScaleMult = 1.0;
+const vpAutoY = getTwinViewport(mockCanvas, mockData, ui, 'ce_atm');
+const spanAuto = vpAutoY.maxP - vpAutoY.minP;
+
+tv.yScaleMult = 2.2;
+const vpExpY = getTwinViewport(mockCanvas, mockData, ui, 'ce_atm');
+const spanExp = vpExpY.maxP - vpExpY.minP;
+if (!(spanExp < spanAuto * 0.7)) {
+  throw new Error(`Expected yScaleMult=2.2 to expand candles vertically: spanExp=${spanExp}, spanAuto=${spanAuto}`);
+}
+
+// Vertical scale contract (yScaleMult < 1 widens price window so candles contract smaller)
+tv.yScaleMult = 0.5;
+const vpConY = getTwinViewport(mockCanvas, mockData, ui, 'ce_atm');
+const spanCon = vpConY.maxP - vpConY.minP;
+if (!(spanCon > spanAuto * 1.4)) {
+  throw new Error(`Expected yScaleMult=0.5 to contract candles vertically: spanCon=${spanCon}, spanAuto=${spanAuto}`);
+}
+
+console.log('INTERACTIVE_TWIN_VIEWPORT_OK');
+"""
+        proc = subprocess.run(
+            ["node", "--input-type=module", "-e", node_probe],
+            cwd=str(root),
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        self.assertEqual(proc.returncode, 0, f"Node twin probe failed: {proc.stderr}")
+        self.assertIn("INTERACTIVE_TWIN_VIEWPORT_OK", proc.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()
