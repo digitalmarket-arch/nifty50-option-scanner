@@ -124,6 +124,7 @@
           <label><input type="checkbox" id="chkVol" checked /><span>Volume</span></label>
           <label><input type="checkbox" id="chkSignals" checked /><span>Signals</span></label>
           <label title="Annotate Institutional Bulk Buying/Selling, Consolidation Coils, Stoploss Hunting &amp; Trader Psychology Traps"><input type="checkbox" id="chkSmartMoney" checked /><span>Smart Money &amp; Psych</span></label>
+          <label title="Plot Implied Volatility (IV %) expansion ribbon &amp; ⚡ IV Increase surge markers on Index/Spot and Option charts"><input type="checkbox" id="chkIvOverlay" checked /><span style="color:#e879f9;font-weight:700">⚡ IV Increase</span></label>
         </div>
       </div>
 
@@ -173,6 +174,7 @@
             <span class="muted">C <b id="legC">--</b></span>
             <span class="muted"><span id="legVwapLbl">VWAP</span> <b id="legVwap">--</b></span>
             <span class="muted"><span id="legStLbl">ST</span> <b id="legSt">--</b></span>
+            <span class="muted" title="Implied Volatility &amp; session IV change for active Spot/Index or Option chart"><span id="legIvLbl">IV</span> <b id="legIv">--</b></span>
           </div>
           <span id="chartModeTag" class="status-pill warn-bg mono chart-selectable-text">SPOT + CE/PE SIGNALS</span>
         </div>
@@ -259,12 +261,13 @@
           </div>
         </div>
 
-        <div data-panel="subchart" data-panel-label="Sub-chart (Score · RSI · ΔOI)" style="display:flex;flex-direction:column;gap:inherit">
+        <div data-panel="subchart" data-panel-label="Sub-chart (Score · RSI · ΔOI · IV)" style="display:flex;flex-direction:column;gap:inherit">
         <div class="sub-bar chart-selectable-text">
           <div class="controls-group">
             <button data-sub="score" class="btn btn-sm btn-primary sub-btn">Composite Score</button>
             <button data-sub="rsiadx" class="btn btn-sm sub-btn">RSI (14) &amp; ADX (14)</button>
             <button data-sub="oiflow" class="btn btn-sm sub-btn">Intraday ΔOI Flow</button>
+            <button data-sub="iv" class="btn btn-sm sub-btn" title="Implied Volatility (IV %) curve &amp; ΔIV Expansion Histogram">⚡ IV &amp; ΔIV</button>
           </div>
           <div class="controls-group">
             <span id="subDateBadge" class="stream-date-pill mono muted">--</span>
@@ -284,7 +287,7 @@
         </div>
         </div>
 
-        <!-- ATM CALL vs ATM PUT · ALWAYS-LIVE SIDE-BY-SIDE PREMIUM CHARTS -->
+        <!-- ATM CALL vs ATM PUT · INTERACTIVE LIVE PREMIUM CHARTS -->
         <div id="atmTwinPanel" data-panel="twins" data-panel-label="ATM CE vs PE charts" class="atm-twin-panel">
           <div class="atm-twin-bar mono chart-selectable-text">
             <div class="controls-group">
@@ -297,27 +300,54 @@
               <div id="twinTfGroup" class="tf-pill-bar mono" role="group" aria-label="ATM Call and Put timeframe"></div>
               <span class="muted" title="ATM Straddle = CE + PE premium">Straddle <b id="atmStraddle">--</b></span>
               <span class="muted" title="CE premium minus PE premium">CE−PE <b id="atmSkew">--</b></span>
+              <span class="muted" title="ATM Implied Volatility &amp; session ΔIV increase/decrease">ATM IV <b id="atmTwinIv">--</b></span>
               <span class="muted" title="Which side's premium is gaining faster">Momentum <b id="atmMomentum">--</b></span>
               <label class="muted atm-chk"><input type="checkbox" id="chkTwinLevels" checked> SL/T1</label>
-              <button type="button" id="btnTwinZoomOut" class="btn btn-sm" title="Show more bars (scroll down on chart)">−</button>
-              <span id="atmTwinBarsLbl" class="muted">42 bars</span>
-              <button type="button" id="btnTwinZoomIn" class="btn btn-sm" title="Show fewer bars (scroll up on chart)">+</button>
-              <button type="button" id="btnTwinRefresh" class="btn btn-sm" title="Refresh both ATM Call &amp; Put charts &amp; reset zoom (↻)">↻ Refresh</button>
+              <label class="muted atm-chk" title="Show IV % expansion curve &amp; ⚡ IV Increase badges on ATM CE &amp; PE charts"><input type="checkbox" id="chkTwinIv" checked> <span style="color:#e879f9;font-weight:700">IV</span></label>
+              <button type="button" id="btnTwinSyncPan" class="btn btn-sm twin-sync-btn on" title="Sync drag, pan &amp; zoom across ATM CE &amp; PE charts">🔗 Sync Drag</button>
+              <span class="chart-ctrl-grp" role="group" aria-label="ATM charts horizontal zoom">
+                <button type="button" id="btnTwinZoomOut" class="chart-ctrl-btn" title="Contract candles / zoom out (more bars)">−</button>
+                <span id="atmTwinBarsLbl" class="muted" style="font-size:10px;padding:0 3px">42 bars</span>
+                <button type="button" id="btnTwinZoomIn" class="chart-ctrl-btn" title="Expand candles / zoom in (fewer bars)">+</button>
+              </span>
+              <span class="chart-ctrl-grp" role="group" aria-label="Contract or expand option chart height">
+                <button type="button" id="btnTwinContract" class="chart-ctrl-btn" title="Contract option charts height (−60px)">▾−</button>
+                <button type="button" id="twinHeightLbl" class="chart-ctrl-btn" title="Cycle chart height preset (Compact / Standard / Expanded / Tall)">230px</button>
+                <button type="button" id="btnTwinExpand" class="chart-ctrl-btn" title="Expand option charts height (+60px)">▴+</button>
+              </span>
+              <button type="button" id="btnTwinStack" class="btn btn-sm" title="Switch Side-by-Side vs Stacked full-width option charts">◫ Split</button>
+              <button type="button" id="btnTwinRefresh" class="btn btn-sm" title="Refresh both ATM Call &amp; Put charts &amp; reset pan/zoom/scale (↻)">↻ Refresh</button>
               <button type="button" id="btnTwinAlerts" class="btn btn-sm atm-alert-btn" title="Desktop Notifications for ATM Call &amp; Put chart signals">🔔 Alerts</button>
+              <button type="button" id="btnTwinCollapse" class="btn btn-sm" title="Collapse or expand the below option charts panel">▾ Hide</button>
               <button type="button" id="btnTwinFull" data-cz-max="twins" class="btn btn-sm" title="Full screen ATM CE vs PE (Alt+F · Esc to exit)">⛶ Full Screen</button>
             </div>
           </div>
           <div id="atmTwinGrid" class="atm-twin-grid">
             <div id="atmCeCard" class="atm-twin-card">
               <div id="atmCeHdr" class="atm-twin-hdr mono chart-selectable-text"></div>
-              <div class="canvas-frame atm-twin-wrap"><canvas id="atmCeChart"></canvas><div id="atmCeTextLayer" class="chart-dom-text-layer hidden"></div></div>
+              <div class="canvas-frame atm-twin-wrap">
+                <canvas id="atmCeChart"></canvas>
+                <div id="atmCeTextLayer" class="chart-dom-text-layer hidden"></div>
+                <button type="button" id="btnCeAutoY" class="twin-float-pill twin-autoy-pill mono hidden" data-twin-autoy="ce_atm" title="Reset manual Y price scale (double-click ₹ axis)">↕ Auto Y</button>
+                <button type="button" id="btnCeJumpLive" class="twin-float-pill twin-live-pill mono hidden" data-twin-live="ce_atm" title="Snap ATM CE chart back to live edge">Live »</button>
+              </div>
             </div>
+            <div id="atmTwinSplitter" class="atm-twin-splitter" role="separator" aria-orientation="vertical" title="Drag left/right to expand or contract CE vs PE width · double-click to reset 50/50"></div>
             <div id="atmPeCard" class="atm-twin-card">
               <div id="atmPeHdr" class="atm-twin-hdr mono chart-selectable-text"></div>
-              <div class="canvas-frame atm-twin-wrap"><canvas id="atmPeChart"></canvas><div id="atmPeTextLayer" class="chart-dom-text-layer hidden"></div></div>
+              <div class="canvas-frame atm-twin-wrap">
+                <canvas id="atmPeChart"></canvas>
+                <div id="atmPeTextLayer" class="chart-dom-text-layer hidden"></div>
+                <button type="button" id="btnPeAutoY" class="twin-float-pill twin-autoy-pill mono hidden" data-twin-autoy="pe_atm" title="Reset manual Y price scale (double-click ₹ axis)">↕ Auto Y</button>
+                <button type="button" id="btnPeJumpLive" class="twin-float-pill twin-live-pill mono hidden" data-twin-live="pe_atm" title="Snap ATM PE chart back to live edge">Live »</button>
+              </div>
             </div>
           </div>
-          <div class="atm-twin-help mono muted">Click any label/line = select &amp; customize · Hover = synced crosshair · Scroll/pinch = zoom · Click background = open in main chart · Double-click = reset zoom</div>
+          <div id="atmTwinResizeBar" class="atm-twin-resize-bar" role="separator" aria-orientation="horizontal" title="Drag up/down to contract or expand option chart height · double-click to reset">
+            <span class="atm-twin-resize-grip"></span>
+            <span class="atm-twin-resize-tip mono">↕ Drag to Expand / Contract Height · Double-click to Reset</span>
+          </div>
+          <div class="atm-twin-help mono muted">Drag chart = pan history · Drag right ₹ axis = expand/contract price scale · Drag bottom time axis / scroll = zoom · Shift+Drag = measure 1-Lot ₹ P&amp;L · Drag center divider = resize CE/PE width · Double-click = reset</div>
         </div>
       </section>
 
