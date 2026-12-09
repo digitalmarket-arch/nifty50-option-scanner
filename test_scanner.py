@@ -2165,6 +2165,97 @@ console.log('INTERACTIVE_TWIN_VIEWPORT_OK');
         self.assertEqual(proc.returncode, 0, f"Node twin probe failed: {proc.stderr}")
         self.assertIn("INTERACTIVE_TWIN_VIEWPORT_OK", proc.stdout)
 
+    def test_iv_increase_visualization_in_option_and_spot_charts_all_frontends(self) -> None:
+        import subprocess
+        from pathlib import Path
+        from app_server import LiveScannerEngine
+
+        root = Path(__file__).resolve().parent
+        # 1. Backend engine must supply per-bar IV and IV-change metadata on Spot and Option charts
+        with tempfile.TemporaryDirectory() as td:
+            eng = LiveScannerEngine(broker="sim", regime="rbi_vol_spike", journal_path=Path(td) / "j_iv.json")
+            for _ in range(4):
+                eng.step(force_new_bar=True)
+            payload = eng.get_payload()
+            meta = payload["bar_meta"]
+            self.assertEqual(len(meta), len(payload["candles"]))
+            for m in meta:
+                for key in ("atm_iv", "ce_iv", "pe_iv", "india_vix", "iv_chg", "iv_sess_chg"):
+                    self.assertIn(key, m)
+                self.assertGreater(m["atm_iv"], 5.0)
+            for opt_key in ("ce_atm", "pe_atm", "ce_itm", "pe_otm"):
+                spec = payload["option_charts"][opt_key]
+                self.assertIn("iv", spec)
+                self.assertIn("iv_sess_chg", spec)
+                ocs = spec["candles"]
+                self.assertAlmostEqual(ocs[-1]["iv"], spec["iv"], places=2)
+                self.assertTrue(any(c["iv_chg"] > 0 for c in ocs), f"Expected IV increase bars in {opt_key}")
+
+        # 2. All frontends (docs == root, web, dist) must wire IV controls, sub-tab & renderers
+        docs_html = (root / "docs" / "index.html").read_text(encoding="utf-8")
+        root_html = (root / "nifty50_option_scanner.html").read_text(encoding="utf-8")
+        web_html = (root / "web" / "index.html").read_text(encoding="utf-8")
+        web_chart = (root / "web" / "src" / "chart.js").read_text(encoding="utf-8")
+        web_app = (root / "web" / "src" / "app.js").read_text(encoding="utf-8")
+        dist_html = (root / "dist" / "index.html").read_text(encoding="utf-8")
+        dist_js = "\n".join(p.read_text(encoding="utf-8") for p in (root / "dist" / "assets").glob("*.js"))
+
+        self.assertEqual(docs_html, root_html, "docs/index.html and nifty50_option_scanner.html must stay byte-identical")
+        for tok in ('id="chkIvOverlay"', 'id="chkTwinIv"', 'id="legIv"', 'id="atmTwinIv"', 'data-sub="iv"'):
+            self.assertIn(tok, docs_html)
+            self.assertIn(tok, web_html)
+            self.assertIn(tok, dist_html)
+        for tok in ("computeIvSeries", "drawIvOverlayRibbon", "drawIvSurgeBadges", "synthesizeAnchoredIvPath"):
+            self.assertIn(tok, docs_html)
+            self.assertIn(tok, web_chart)
+            self.assertIn(tok, dist_js)
+        self.assertIn("lastMainIv", web_app)
+        self.assertIn("lastMainIv", docs_html)
+
+        # 3. Node ESM probe of computeIvSeries on both Spot/Index and Option series
+        node_probe = """
+import { computeIvSeries } from './web/src/chart.js';
+
+const spotCs = [];
+const spotMeta = [];
+const optCs = [];
+let tMin = 9 * 60 + 15;
+for (let i = 0; i < 36; i++) {
+  const hh = String(Math.floor(tMin / 60)).padStart(2, '0');
+  const mm = String(tMin % 60).padStart(2, '0');
+  const spike = (i >= 14 && i <= 18) ? (i - 13) * 0.45 : (i >= 28 ? (i - 27) * 0.35 : 0);
+  const atmIv = +(14.2 + spike).toFixed(2);
+  const baseP = 25900 - spike * 25;
+  spotCs.push({ date: '2026-12-09', timestamp: `${hh}:${mm}`, open: baseP + 8, high: baseP + 18, low: baseP - 15, close: baseP - 5, volume: 180000 });
+  spotMeta.push({ atm_iv: atmIv, ce_iv: +(atmIv - 0.3).toFixed(2), pe_iv: +(atmIv + 0.5).toFixed(2) });
+  optCs.push({ date: '2026-12-09', timestamp: `${hh}:${mm}`, open: 165, high: 180 + spike * 8, low: 160, close: 170 + spike * 7, volume: 65000, iv: +(atmIv + 0.5).toFixed(2) });
+  tMin += 5;
+}
+
+const spotIv = computeIvSeries(spotCs, spotMeta, null, { india_vix: 17.0 });
+if (!spotIv.surges.length || !(spotIv.liveSessChg > 1.5)) {
+  throw new Error(`Spot IV increase detection failed: surges=${spotIv.surges.length} sessChg=${spotIv.liveSessChg}`);
+}
+if (!spotIv.surges[0].line1.includes('IV')) {
+  throw new Error(`Unexpected spot IV surge label: ${spotIv.surges[0].line1}`);
+}
+
+const optIv = computeIvSeries(optCs, null, { option_type: 'PE', iv: optCs[optCs.length - 1].iv, contract: 'NIFTY 25900 PE' }, { india_vix: 17.0 });
+if (!optIv.surges.length || !(optIv.liveSessChg > 1.5) || !optIv.byBar[17].expanding) {
+  throw new Error(`Option IV increase detection failed: surges=${optIv.surges.length} sessChg=${optIv.liveSessChg}`);
+}
+console.log('IV_INCREASE_SERIES_OK');
+"""
+        proc = subprocess.run(
+            ["node", "--input-type=module", "-e", node_probe],
+            cwd=str(root),
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        self.assertEqual(proc.returncode, 0, f"Node IV probe failed: {proc.stderr}")
+        self.assertIn("IV_INCREASE_SERIES_OK", proc.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

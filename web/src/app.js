@@ -15,6 +15,7 @@ import {
   TWIN_BARS_DEFAULT,
   TWIN_BARS_MAX,
   TWIN_BARS_MIN,
+  computeIvSeries,
   countdownForTf,
   drawAtmTwinChart,
   drawBacktestEquityChart,
@@ -112,6 +113,9 @@ const ui = {
   showVolume: true,
   showSignals: true,
   showSmartMoney: true,
+  showIv: true,
+  twinShowIv: true,
+  lastMainIv: null,
   smartFilter: 'all',
   lastSmartMoney: null,
   activeTool: 'crosshair',
@@ -423,6 +427,17 @@ function renderHeader(data) {
       const stEl = $('legSt');
       stEl.textContent = m.supertrend ? fmt(m.supertrend, 1) : '--';
       stEl.className = m.supertrend_dir === 1 ? 'bull' : 'bear';
+    }
+  }
+  if ($('legIv') && c) {
+    const ivSeries = computeIvSeries(active.candles, active.meta || data.bar_meta || [], active.isOpt ? active.spec : null, data);
+    const bIv = ivSeries.byBar[idx];
+    if (bIv) {
+      const sc = bIv.sessChg || 0;
+      const ar = sc > 0.03 ? '▲' : sc < -0.03 ? '▼' : '•';
+      if ($('legIvLbl')) $('legIvLbl').textContent = active.isOpt ? 'OPT IV' : 'ATM IV';
+      $('legIv').textContent = `${bIv.iv.toFixed(1)}% (${ar}${sc >= 0 ? '+' : ''}${sc.toFixed(2)})`;
+      $('legIv').style.color = (sc >= 0.05 || bIv.d1 >= 0.12) ? '#e879f9' : (sc <= -0.05 ? '#38bdf8' : 'var(--fg)');
     }
   }
 }
@@ -1024,6 +1039,15 @@ function renderAtmTwinHeaders(data) {
   const skew = ce.ltp - pe.ltp;
   $('atmSkew').textContent = `${skew >= 0 ? '+' : ''}₹${skew.toFixed(1)}`;
   $('atmSkew').className = skew >= 0 ? 'bull' : 'bear';
+  if ($('atmTwinIv')) {
+    const atmIv = (Number(ce.iv || 15) + Number(pe.iv || 15)) / 2;
+    const ceSpec = data.option_charts && data.option_charts.ce_atm;
+    const peSpec = data.option_charts && data.option_charts.pe_atm;
+    const avgSess = ((Number(ceSpec?.iv_sess_chg) || 0) + (Number(peSpec?.iv_sess_chg) || 0)) / 2;
+    const ar = avgSess > 0.03 ? '▲' : avgSess < -0.03 ? '▼' : '';
+    $('atmTwinIv').textContent = `${atmIv.toFixed(1)}%${ar ? ` ${ar}${avgSess >= 0 ? '+' : ''}${avgSess.toFixed(1)}` : ''}`;
+    $('atmTwinIv').style.color = avgSess >= 0.05 ? '#e879f9' : (avgSess <= -0.05 ? '#38bdf8' : 'var(--fg)');
+  }
   const mom = (ce.chg_pct || 0) - (pe.chg_pct || 0);
   $('atmMomentum').textContent = mom > 2 ? 'CALLS ▲' : mom < -2 ? 'PUTS ▲' : 'BALANCED';
   $('atmMomentum').className = mom > 2 ? 'bull' : mom < -2 ? 'bear' : 'muted';
@@ -1035,10 +1059,16 @@ function renderAtmTwinHeaders(data) {
     const cardEl = $(cardId);
     const isCardExp = Boolean($('atmTwinGrid') && $('atmTwinGrid').classList.contains('cz-one-card') && cardEl && !cardEl.classList.contains('cz-card-off'));
     cardEl.classList.toggle('selected', ui.chartInstrument === leg.key);
+    const legSpec = data.option_charts && data.option_charts[leg.key];
+    const ivSc = Number(legSpec?.iv_sess_chg || 0);
+    const ivD1 = Number(legSpec?.iv_chg || 0);
+    const ivRising = ivSc >= 0.05 || ivD1 >= 0.12;
+    const ivAr = ivSc > 0.03 ? '▲' : ivSc < -0.03 ? '▼' : '';
+    const ivBadge = `<span style="color:${ivRising ? '#e879f9' : (ivSc <= -0.05 ? '#38bdf8' : 'inherit')};font-weight:${ivRising ? 700 : 500}" title="Option IV &amp; session ΔIV (${ivD1 >= 0 ? '+' : ''}${ivD1.toFixed(2)} this bar)">IV ${Number(leg.iv).toFixed(1)}%${ivAr ? ` (${ivAr}${ivSc >= 0 ? '+' : ''}${ivSc.toFixed(1)})` : ''}${ivRising && (ivSc >= 0.35 || ivD1 >= 0.18) ? ' ⚡' : ''}</span>`;
     $(hdrId).innerHTML = `
       <strong class="${side}">${leg.contract}${leg.optimal ? ' <span style="color:var(--warn)" title="Optimal strike">★</span>' : ''}</strong>
       <span><strong>₹${Number(leg.ltp).toFixed(1)}</strong> <span class="${leg.chg_pct >= 0 ? 'bull' : 'bear'}">${leg.chg_pct >= 0 ? '+' : ''}${Number(leg.chg_pct).toFixed(1)}%</span></span>
-      <div class="row"><span class="muted">Δ${Number(leg.delta).toFixed(2)} · IV ${Number(leg.iv).toFixed(1)}% · θ${Number(leg.theta).toFixed(1)} · SL ₹${Math.round(leg.sl)} · T1 ₹${Math.round(leg.t1)}</span>
+      <div class="row"><span class="muted">Δ${Number(leg.delta).toFixed(2)} · ${ivBadge} · θ${Number(leg.theta).toFixed(1)} · SL ₹${Math.round(leg.sl)} · T1 ₹${Math.round(leg.t1)}</span>
         <strong class="${leg.active ? side : 'muted'}">${leg.signal}</strong></div>
       <div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:4px">
         <span style="display:inline-flex;gap:4px;flex-wrap:wrap">
@@ -2008,12 +2038,16 @@ $('btnTheme').addEventListener('click', () => {
 [
   ['chkVwap', 'showVwap'], ['chkEma', 'showEma'], ['chkSt', 'showSt'],
   ['chkOiWalls', 'showOiWalls'], ['chkCpr', 'showCpr'], ['chkVol', 'showVolume'],
-  ['chkSignals', 'showSignals'], ['chkSmartMoney', 'showSmartMoney'],
+  ['chkSignals', 'showSignals'], ['chkSmartMoney', 'showSmartMoney'], ['chkIvOverlay', 'showIv'],
 ].forEach(([id, key]) => {
   const el = $(id);
   if (!el) return;
   el.addEventListener('change', (e) => {
     ui[key] = e.target.checked;
+    if (key === 'showIv' && $('chkTwinIv')) {
+      ui.twinShowIv = e.target.checked;
+      $('chkTwinIv').checked = e.target.checked;
+    }
     if (ui.latestData) redrawCharts();
   });
 });
@@ -2067,7 +2101,9 @@ document.querySelectorAll('.sub-btn').forEach((b) => {
       ? 'Thresholds: ±45 Strong · ±21 Moderate (Regime & Session Adaptive)'
       : ui.activeSub === 'rsiadx'
         ? 'Blue: RSI (14) · Amber: ADX (14) — Trend Filter > 18'
-        : 'Green: Put Writing · Red: Call Writing (ATM ±3 Strikes)';
+        : ui.activeSub === 'iv'
+          ? '▲ Magenta/Amber = IV Increase · ▼ Cyan = IV Crush · Dashed = CE/PE Skew'
+          : 'Green: Put Writing · Red: Call Writing (ATM ±3 Strikes)';
     if (ui.latestData) drawSubChart($('subChart'), ui.latestData, ui);
   });
 });
@@ -2491,6 +2527,18 @@ function updateHoverTooltip(vp, data, px, py) {
     }
   }
 
+  let ivHtml = '';
+  const bIv = ui.lastMainIv && ui.lastMainIv.byBar ? ui.lastMainIv.byBar[ui.hoverIdx] : null;
+  if (bIv) {
+    const sc = bIv.sessChg || 0;
+    const d1 = bIv.d1 || 0;
+    const rising = d1 >= 0.04 || sc >= 0.05;
+    const ivClr = rising ? '#e879f9' : (sc <= -0.05 ? '#38bdf8' : 'var(--fg)');
+    const tag = bIv.surging ? ' <span style="background:#d946ef;color:#fff;padding:0 4px;border-radius:3px;font-weight:800;font-size:9.5px">⚡ IV INCREASE</span>' : '';
+    const skewTxt = (!vp.isOptionChart && bIv.ceIv && bIv.peIv) ? ` · CE ${bIv.ceIv.toFixed(1)}% / PE ${bIv.peIv.toFixed(1)}%` : '';
+    ivHtml = `<div style="color:${ivClr}"><b>${vp.isOptionChart ? 'Option IV' : 'ATM IV'}: ${bIv.iv.toFixed(1)}%</b> (1b ${d1 >= 0 ? '+' : ''}${d1.toFixed(2)} · Sess ${sc >= 0 ? '+' : ''}${sc.toFixed(2)})${skewTxt}${tag}</div>`;
+  }
+
   // Smart auto-flipping: move tooltip to top-right when cursor is on left 45%
   const onLeftHalf = px < vp.padL + vp.plotW * 0.45;
   tooltip.classList.toggle('align-right', onLeftHalf);
@@ -2500,6 +2548,7 @@ function updateHoverTooltip(vp, data, px, py) {
     ${vp.isOptionChart && vp.optSpec ? `<div style="color:var(--accent);font-weight:700">${vp.optSpec.contract} (${vp.optSpec.moneyness})</div>` : ''}
     <div class="muted">O ${pfx}${fmt(c.open, 1)} · H ${pfx}${fmt(c.high, 1)} · L ${pfx}${fmt(c.low, 1)} · C <b style="color:var(--fg)">${pfx}${fmt(c.close, 1)}</b></div>
     <div class="muted">Score: <b style="color:var(--fg)">${m.score >= 0 ? '+' : ''}${Number(m.score || 0).toFixed(1)}</b> · RSI ${Number(m.rsi || 50).toFixed(1)} · ADX ${Number(m.adx || 20).toFixed(1)} · Vol ${fmtInt(c.volume || 0)}</div>
+    ${ivHtml}
     ${ceS ? `<div class="bull">CE: ITM ${ceS.itm.strike} ₹${ceS.itm.ltp.toFixed(0)} · ATM ${ceS.atm.strike} ₹${ceS.atm.ltp.toFixed(0)} · OTM ${ceS.otm.strike} ₹${ceS.otm.ltp.toFixed(0)}</div>` : ''}
     ${peS ? `<div class="bear">PE: ITM ${peS.itm.strike} ₹${peS.itm.ltp.toFixed(0)} · ATM ${peS.atm.strike} ₹${peS.atm.ltp.toFixed(0)} · OTM ${peS.otm.strike} ₹${peS.otm.ltp.toFixed(0)}</div>` : ''}${smHtml}`;
 }
@@ -3763,6 +3812,7 @@ $('btnTwinZoomOut').addEventListener('click', () => setTwinBars(ui.twinBars * 1.
 if ($('btnTwinRefresh')) $('btnTwinRefresh').addEventListener('click', (e) => refreshChartTargetWeb('twins', e.currentTarget));
 if ($('btnRefreshMain')) $('btnRefreshMain').addEventListener('click', (e) => refreshChartTargetWeb('main', e.currentTarget));
 $('chkTwinLevels').addEventListener('change', (e) => { ui.twinShowLevels = e.target.checked; drawAtmTwins(); });
+if ($('chkTwinIv')) $('chkTwinIv').addEventListener('change', (e) => { ui.twinShowIv = e.target.checked; drawAtmTwins(); });
 $('chartPanel').addEventListener('mouseenter', () => { ui.chartFocus = true; });
 $('chartPanel').addEventListener('mouseleave', () => { ui.chartFocus = false; });
 applyTwinLayoutWeb(false);

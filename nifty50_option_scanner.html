@@ -239,6 +239,7 @@
           <label class="flex items-center gap-1 cursor-pointer"><input type="checkbox" id="chkVol" checked />Volume</label>
           <label class="flex items-center gap-1 cursor-pointer"><input type="checkbox" id="chkSignals" checked />Signals</label>
           <label class="flex items-center gap-1 cursor-pointer font-semibold text-[var(--primary)]" title="Show Bulk Buying/Selling, Consolidation Boxes, Stoploss Hunting, FOMO Climax &amp; Trading Psychology on charts"><input type="checkbox" id="chkSmartMoney" checked />Smart Money &amp; Psych</label>
+          <label class="flex items-center gap-1 cursor-pointer font-semibold" style="color:#e879f9" title="Plot Implied Volatility (IV %) expansion ribbon &amp; ⚡ IV Increase surge markers on Index/Spot and Option charts"><input type="checkbox" id="chkIvOverlay" checked />⚡ IV Increase</label>
         </div>
       </div>
     </header>
@@ -290,6 +291,7 @@
             <span class="text-[var(--muted-foreground)]">C <b id="legC" class="text-[var(--foreground)]">--</b></span>
             <span class="text-[var(--muted-foreground)]"><span id="legVwapLbl">VWAP</span> <b id="legVwap" class="text-[var(--foreground)]">--</b></span>
             <span class="text-[var(--muted-foreground)]"><span id="legStLbl">ST</span> <b id="legSt">--</b></span>
+            <span class="text-[var(--muted-foreground)]" title="Implied Volatility &amp; session IV change for active Spot/Index or Option chart"><span id="legIvLbl">IV</span> <b id="legIv">--</b></span>
           </div>
           <span id="chartModeTag" class="px-2 py-0.5 rounded-md border border-[var(--border)] font-semibold">SPOT + CE/PE SIGNALS</span>
         </div>
@@ -375,12 +377,13 @@
         </div>
 
         <!-- SUB-CHART CONTROLS & CANVAS -->
-        <div data-panel="subchart" data-panel-label="Sub-chart (Score · RSI · ΔOI)" style="display:flex;flex-direction:column;gap:inherit">
+        <div data-panel="subchart" data-panel-label="Sub-chart (Score · RSI · ΔOI · IV)" style="display:flex;flex-direction:column;gap:inherit">
         <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
           <div class="flex items-center gap-1.5">
             <button data-sub="score" class="sub-btn px-2 py-0.5 rounded-md font-semibold bg-[var(--primary)] text-[var(--primary-foreground)] border-0 cursor-pointer">Composite Score</button>
             <button data-sub="rsiadx" class="sub-btn px-2 py-0.5 rounded-md font-semibold bg-[var(--secondary)] text-[var(--secondary-foreground)] border border-[var(--border)] cursor-pointer">RSI(14) &amp; ADX(14)</button>
             <button data-sub="oiflow" class="sub-btn px-2 py-0.5 rounded-md font-semibold bg-[var(--secondary)] text-[var(--secondary-foreground)] border border-[var(--border)] cursor-pointer">Intraday ΔOI Flow</button>
+            <button data-sub="iv" class="sub-btn px-2 py-0.5 rounded-md font-semibold bg-[var(--secondary)] text-[var(--secondary-foreground)] border border-[var(--border)] cursor-pointer" title="Implied Volatility (IV %) curve &amp; ΔIV Expansion Histogram">⚡ IV &amp; ΔIV</button>
           </div>
           <div class="flex flex-wrap items-center gap-2">
             <span id="subDateBadge" class="stream-date-pill mono text-[var(--muted-foreground)]">--</span>
@@ -412,8 +415,10 @@
               <div id="twinTfGroup" class="tf-pill-bar mono" role="group" aria-label="ATM Call and Put timeframe"></div>
               <span class="text-[var(--muted-foreground)]" title="ATM Straddle = CE + PE premium">Straddle <b id="atmStraddle" class="text-[var(--foreground)]">--</b></span>
               <span class="text-[var(--muted-foreground)]" title="CE premium minus PE premium">CE−PE <b id="atmSkew">--</b></span>
+              <span class="text-[var(--muted-foreground)]" title="ATM Implied Volatility &amp; session ΔIV increase/decrease">ATM IV <b id="atmTwinIv">--</b></span>
               <span class="text-[var(--muted-foreground)]" title="Which side's premium is gaining faster">Momentum <b id="atmMomentum">--</b></span>
               <label class="flex items-center gap-1 cursor-pointer text-[var(--muted-foreground)]"><input type="checkbox" id="chkTwinLevels" checked> SL/T1</label>
+              <label class="flex items-center gap-1 cursor-pointer font-semibold" style="color:#e879f9" title="Show IV % expansion curve &amp; ⚡ IV Increase badges on ATM CE &amp; PE charts"><input type="checkbox" id="chkTwinIv" checked> IV</label>
               <button type="button" id="btnTwinSyncPan" class="twin-sync-btn on px-2 py-0.5 rounded-md bg-[var(--secondary)] border border-[var(--border)] cursor-pointer font-semibold" title="Sync drag, pan &amp; zoom across ATM CE &amp; PE charts">🔗 Sync Drag</button>
               <span class="chart-ctrl-grp" role="group" aria-label="ATM charts horizontal zoom">
                 <button type="button" id="btnTwinZoomOut" class="chart-ctrl-btn" title="Contract candles / zoom out (more bars)">−</button>
@@ -2209,7 +2214,7 @@
     dragStartX: 0, dragStartY: 0, dragStartPan: 0, dragStartYScale: 1.0, dragStartYPan: 0,
     yScaleMult: 1.0, yPanPrice: 0,
     chartInstrument: 'spot', chartStyle: 'candles', ticketMoneyness: 'itm',
-    showVwap: true, showEma: true, showSt: true, showOiWalls: true, showCpr: false, showVolume: true, showSignals: true, showSmartMoney: true, smartFilter: 'all', lastSmartMoney: null,
+    showVwap: true, showEma: true, showSt: true, showOiWalls: true, showCpr: false, showVolume: true, showSignals: true, showSmartMoney: true, showIv: true, twinShowIv: true, lastMainIv: null, smartFilter: 'all', lastSmartMoney: null,
     chartCfg: loadInitialChartCfg(),
     chartScene: {}, hoveredChartObj: null, selectedChartObj: null, dragObjState: null, pendingLineClick: null, emptyClickStart: null,
     activeTool: 'crosshair', magnet: false, drawings: {}, draftDrawing: null, measureBox: null,
@@ -2650,6 +2655,284 @@
     if (src.length) return resampleCandles(src, tf, srcTf, 140);
     return resampleCandles(state.candles, tf, state.timeframeMin || 5, 140);
   }
+  function synthesizeAnchoredIvPath(candles, targetIv, optType = null, baseSeries = null) {
+    const n = candles ? candles.length : 0;
+    if (!n) return [];
+    const tgt = Math.max(6, Math.min(95, Number(targetIv) || 15.0));
+    if (n === 1) return [Number(tgt.toFixed(2))];
+    const ranges = candles.map(c => (Math.max(c.high, c.low) - Math.min(c.high, c.low)) / Math.max(Math.abs(c.close || 1), 1));
+    const vols = candles.map(c => Math.max(1, Number(c.volume || 0)));
+    const avgRng = ranges.reduce((a, b) => a + b, 0) / n || 0.0025;
+    const avgVol = vols.reduce((a, b) => a + b, 0) / n || 1;
+    const raw = [];
+    let ema = 0;
+    for (let i = 0; i < n; i++) {
+      const c = candles[i];
+      const baseV = (Array.isArray(baseSeries) && i < baseSeries.length && Number.isFinite(Number(baseSeries[i]))) ? Number(baseSeries[i]) : null;
+      const relR = ranges[i] / Math.max(avgRng, 1e-5);
+      const relV = vols[i] / Math.max(avgVol, 1);
+      const ret = (c.close - c.open) / Math.max(Math.abs(c.open || 1), 1);
+      const rngImp = Math.max(-0.55, Math.min(1.85, (relR - 0.92) * 0.58 + (relV - 1.0) * 0.24));
+      let skewImp;
+      if (optType === 'CE') skewImp = ret > 0 ? Math.min(0.95, ret * 145) : Math.max(-0.4, ret * 55);
+      else if (optType === 'PE') skewImp = Math.max(-0.35, Math.min(1.25, -ret * 180));
+      else skewImp = Math.max(-0.3, Math.min(1.05, -ret * 120 + Math.abs(ret) * 48));
+      const imp = rngImp + skewImp;
+      ema = i === 0 ? imp : ema * 0.62 + imp * 0.38;
+      raw.push(baseV != null ? (baseV + ema * 0.42) : (tgt + ema * 0.95));
+    }
+    const shift = tgt - raw[n - 1];
+    return raw.map(v => Number(Math.max(6, Math.min(95, v + shift)).toFixed(2)));
+  }
+
+  function computeIvSeries(candles, meta, optSpec = null) {
+    const n = candles ? candles.length : 0;
+    if (!n) {
+      return {
+        isOpt: Boolean(optSpec), iv: [], ceIv: [], peIv: [], d1: [], d3: [], d3Pct: [],
+        sessOpen: 15, sessChg: [], sessChgPct: [], liveIv: 15, liveD1: 0, liveSessChg: 0,
+        liveSessChgPct: 0, surges: [], byBar: {},
+      };
+    }
+    const isOpt = Boolean(optSpec);
+    const optType = optSpec ? optSpec.option_type : null;
+    const ceLive = Number(state.liveMoneyness?.ce?.atm?.iv || state.vix || 15);
+    const peLive = Number(state.liveMoneyness?.pe?.atm?.iv || state.vix || 15.4);
+    const fallbackLive = isOpt
+      ? Number(optSpec.iv || (optType === 'CE' ? ceLive : peLive) || 15)
+      : Number(((ceLive + peLive) / 2).toFixed(2));
+
+    let iv = [], ceIv = [], peIv = [];
+    if (isOpt) {
+      const hasCandleIv = candles.every(c => Number.isFinite(Number(c.iv)) && Number(c.iv) > 0);
+      const minC = hasCandleIv ? Math.min(...candles.map(c => Number(c.iv))) : 0;
+      const maxC = hasCandleIv ? Math.max(...candles.map(c => Number(c.iv))) : 0;
+      if (hasCandleIv && maxC - minC > 0.02) iv = candles.map(c => Number(Number(c.iv).toFixed(2)));
+      else iv = synthesizeAnchoredIvPath(candles, fallbackLive, optType);
+    } else {
+      const hasMetaIv = Array.isArray(meta) && meta.length === n && meta.every(m => m && Number.isFinite(Number(m.atm_iv)) && Number(m.atm_iv) > 0);
+      const minM = hasMetaIv ? Math.min(...meta.map(m => Number(m.atm_iv))) : 0;
+      const maxM = hasMetaIv ? Math.max(...meta.map(m => Number(m.atm_iv))) : 0;
+      if (hasMetaIv && maxM - minM > 0.02) {
+        iv = meta.map(m => Number(Number(m.atm_iv).toFixed(2)));
+        ceIv = meta.map(m => Number(Number(m.ce_iv || m.atm_iv).toFixed(2)));
+        peIv = meta.map(m => Number(Number(m.pe_iv || m.atm_iv).toFixed(2)));
+      } else {
+        iv = synthesizeAnchoredIvPath(candles, fallbackLive, null);
+        ceIv = synthesizeAnchoredIvPath(candles, ceLive, 'CE');
+        peIv = synthesizeAnchoredIvPath(candles, peLive, 'PE');
+      }
+    }
+
+    let sessStart = 0;
+    for (let i = n - 1; i > 0; i--) {
+      const curD = candles[i].date || '', prvD = candles[i - 1].date || '';
+      if ((curD && prvD && curD !== prvD) || candles[i].timestamp < candles[i - 1].timestamp) { sessStart = i; break; }
+    }
+    const d1 = new Array(n).fill(0), d3 = new Array(n).fill(0), d3Pct = new Array(n).fill(0);
+    const sessChg = new Array(n).fill(0), sessChgPct = new Array(n).fill(0), byBar = {};
+    let curSessOpen = iv[0];
+    for (let i = 0; i < n; i++) {
+      const sameD = i > 0 && (!candles[i].date || !candles[i - 1].date || candles[i].date === candles[i - 1].date) && candles[i].timestamp >= candles[i - 1].timestamp;
+      if (!sameD) curSessOpen = iv[i];
+      d1[i] = sameD ? Number((iv[i] - iv[i - 1]).toFixed(2)) : 0;
+      const b3 = Math.max(sameD ? Math.max(0, i - 3) : i, i >= sessStart ? sessStart : 0);
+      d3[i] = Number((iv[i] - iv[b3]).toFixed(2));
+      d3Pct[i] = Number(((d3[i] / Math.max(iv[b3], 1)) * 100).toFixed(1));
+      sessChg[i] = Number((iv[i] - curSessOpen).toFixed(2));
+      sessChgPct[i] = Number(((sessChg[i] / Math.max(curSessOpen, 1)) * 100).toFixed(1));
+      byBar[i] = {
+        iv: iv[i], ceIv: ceIv[i] ?? null, peIv: peIv[i] ?? null,
+        d1: d1[i], d3: d3[i], d3Pct: d3Pct[i], sessChg: sessChg[i], sessChgPct: sessChgPct[i],
+        expanding: d1[i] >= 0.04, surging: d1[i] >= 0.20 || d3[i] >= 0.42,
+      };
+    }
+
+    const rawCands = [];
+    for (let i = 2; i < n; i++) {
+      const score = d1[i] * 1.45 + Math.max(0, d3[i]) * 0.72;
+      const isPeak = (i === n - 1 || d1[i] >= d1[i + 1] - 0.02) && d1[i] > 0.06;
+      if (isPeak && (d1[i] >= 0.16 || d3[i] >= 0.34)) {
+        const c = candles[i], upBar = c.close >= c.open;
+        let context;
+        if (isOpt) context = upBar ? 'Vega Tailwind (+ΔIV)' : 'IV Bid Cushion';
+        else {
+          const rngPct = ((c.high - c.low) / Math.max(c.close, 1)) * 100;
+          context = !upBar ? 'Put Panic IV ↑' : (rngPct > 0.24 ? 'Breakout Call IV ↑' : 'Pre-Move IV Coil ↑');
+        }
+        const strong = d1[i] >= 0.35 || d3[i] >= 0.75;
+        const dispDelta = d3[i] > d1[i] * 1.15 ? d3[i] : d1[i];
+        rawCands.push({
+          idx: i, score, iv: iv[i], d1: d1[i], d3: d3[i],
+          dispDelta: Number(dispDelta.toFixed(2)),
+          dispPct: d3[i] > d1[i] * 1.15 ? d3Pct[i] : Number(((d1[i] / Math.max(iv[i - 1], 1)) * 100).toFixed(1)),
+          strong, context,
+          shortTxt: `⚡ IV↑ +${dispDelta.toFixed(1)}`,
+          line1: `${strong ? '⚡ IV SURGE' : '⚡ IV ↑'} +${dispDelta.toFixed(2)}%`,
+          line2: `IV ${iv[i].toFixed(1)}% · ${context}`,
+        });
+      }
+    }
+    rawCands.sort((a, b) => b.score - a.score);
+    const surges = [];
+    for (const cand of rawCands) {
+      if (surges.some(s => Math.abs(s.idx - cand.idx) < 5)) continue;
+      surges.push(cand);
+      if (surges.length >= 6) break;
+    }
+    surges.sort((a, b) => a.idx - b.idx);
+
+    return {
+      isOpt, iv, ceIv, peIv, d1, d3, d3Pct,
+      sessOpen: iv[sessStart] ?? iv[0], sessChg, sessChgPct,
+      liveIv: iv[n - 1], liveD1: d1[n - 1], liveSessChg: sessChg[n - 1], liveSessChgPct: sessChgPct[n - 1],
+      surges, byBar,
+    };
+  }
+
+  function drawIvOverlayRibbon(ctx, vp, col, ivInfo, scene, opts = {}) {
+    if (!ivInfo || !ivInfo.iv || ivInfo.iv.length < 2) return null;
+    const cfg = ensureChartCfg();
+    const { startIdx, endIdx, padL, padR, padT, padB, w, h, plotH, xOfBar } = vp;
+    const plotBottom = h - padB, compact = Boolean(opts.compact);
+    const bandH = Math.max(compact ? 26 : 38, Math.round(plotH * (compact ? 0.24 : 0.23)));
+    const bandBottom = plotBottom - 2, bandTop = Math.max(padT + 14, bandBottom - bandH);
+    let loIv = Infinity, hiIv = -Infinity;
+    for (let i = startIdx; i < endIdx; i++) { const v = ivInfo.iv[i]; if (v < loIv) loIv = v; if (v > hiIv) hiIv = v; }
+    if (!Number.isFinite(loIv)) return null;
+    const span = Math.max(hiIv - loIv, 0.8), minIv = loIv - span * 0.14, maxIv = hiIv + span * 0.18;
+    const yIv = (v) => bandBottom - ((v - minIv) / Math.max(maxIv - minIv, 0.1)) * (bandBottom - bandTop);
+    const lineId = opts.lineId || 'ind:iv_curve', lblId = opts.lblId || 'lbl:iv_now';
+    const lineCfg = resolveLineCfg(cfg, lineId, '#e879f9', compact ? 1.5 : 1.9, 'solid');
+    if (lineCfg.hidden) return null;
+
+    ctx.save();
+    if (ivInfo.sessOpen >= minIv && ivInfo.sessOpen <= maxIv) {
+      const yOpen = Math.round(yIv(ivInfo.sessOpen)) + 0.5;
+      ctx.strokeStyle = 'rgba(217, 70, 239, 0.26)'; ctx.lineWidth = 1; ctx.setLineDash([3, 3]);
+      ctx.beginPath(); ctx.moveTo(padL, yOpen); ctx.lineTo(w - padR, yOpen); ctx.stroke(); ctx.setLineDash([]);
+    }
+    const pts = [];
+    for (let i = startIdx; i < endIdx; i++) {
+      const x = xOfBar(i), y = yIv(ivInfo.iv[i]);
+      pts.push([x, y]);
+      if (i > startIdx) {
+        const px = xOfBar(i - 1), py = yIv(ivInfo.iv[i - 1]), d = ivInfo.iv[i] - ivInfo.iv[i - 1];
+        const rising = d > 0.015, sharp = d >= 0.20;
+        ctx.beginPath(); ctx.moveTo(px, py); ctx.lineTo(x, y); ctx.lineTo(x, bandBottom); ctx.lineTo(px, bandBottom); ctx.closePath();
+        ctx.fillStyle = sharp ? 'rgba(245, 158, 11, 0.30)' : rising ? 'rgba(217, 70, 239, 0.22)' : 'rgba(148, 163, 184, 0.05)';
+        ctx.fill();
+        ctx.beginPath(); ctx.moveTo(px, py); ctx.lineTo(x, y);
+        ctx.strokeStyle = sharp ? '#fbbf24' : (rising ? lineCfg.color : 'rgba(168, 85, 247, 0.45)');
+        ctx.lineWidth = rising ? lineCfg.width + (sharp ? 0.5 : 0.15) : Math.max(1, lineCfg.width - 0.55);
+        ctx.setLineDash(rising ? lineCfg.dash : [3, 2]);
+        ctx.stroke();
+        if (sharp) {
+          ctx.setLineDash([]); ctx.fillStyle = '#fbbf24';
+          ctx.beginPath(); ctx.arc(x, y, compact ? 2.4 : 3.0, 0, Math.PI * 2); ctx.fill();
+        }
+      }
+    }
+    ctx.setLineDash([]);
+    ctx.restore();
+
+    let pillRect = null;
+    if (scene) {
+      const lastIdx = endIdx - 1, chg = ivInfo.sessChg[lastIdx] || 0, sign = chg >= 0 ? '+' : '';
+      const title = opts.title || (ivInfo.isOpt ? 'Option Implied Volatility (IV %)' : 'NIFTY ATM IV / VIX (%)');
+      scene.items.push({
+        id: lineId, styleKey: lineId, kind: 'line', title,
+        text: `${title}: ${ivInfo.iv[lastIdx].toFixed(1)}% (Sess ${sign}${chg.toFixed(2)} pts · 1b ${ivInfo.d1[lastIdx] >= 0 ? '+' : ''}${ivInfo.d1[lastIdx].toFixed(2)})`,
+        color: lineCfg.color, width: lineCfg.width, dash: lineCfg.dashName, points: pts,
+      });
+      const lCfg = resolveLabelCfg(cfg, lblId, 'cat:iv', chg >= 0.05 ? '#d946ef' : (chg <= -0.05 ? '#38bdf8' : '#a855f7'));
+      if (!lCfg.hidden && pts.length) {
+        const [lx, ly] = pts[pts.length - 1], ar = chg > 0.03 ? '▲' : chg < -0.03 ? '▼' : '•';
+        const pillTxt = lCfg.customText || `IV ${ivInfo.iv[lastIdx].toFixed(1)}% ${ar}${sign}${chg.toFixed(1)}`;
+        ctx.save();
+        const fs = compact ? 8.5 : 9.5;
+        ctx.font = `700 ${fs}px ui-monospace, monospace`;
+        const bw = Math.ceil(ctx.measureText(pillTxt).width) + 9, bh = compact ? 13 : 15;
+        const bx = Math.max(padL + 2, Math.min(w - padR - bw - 3, Math.min(lx + 4, w - padR - bw - 4) + lCfg.dx));
+        const by = Math.max(bandTop, Math.min(bandBottom - bh, ly - bh / 2 + lCfg.dy));
+        pillRect = { x: bx, y: by, w: bw, h: bh };
+        ctx.fillStyle = lCfg.color; ctx.globalAlpha = 0.90;
+        ctx.beginPath(); ctx.roundRect(bx, by, bw, bh, 3); ctx.fill();
+        ctx.globalAlpha = 1; ctx.fillStyle = '#ffffff'; ctx.textAlign = 'center';
+        ctx.fillText(pillTxt, bx + bw / 2, by + (compact ? 9.5 : 11));
+        ctx.restore();
+        scene.items.push({
+          id: lblId, kind: 'label', categoryKey: 'cat:iv', title,
+          text: `${title}: ${ivInfo.iv[lastIdx].toFixed(1)}% (${ar}${sign}${chg.toFixed(2)} pts vs open)`,
+          customText: lCfg.customText, color: lCfg.color, scale: lCfg.rawScale, rect: pillRect,
+        });
+        scene.domLabels.push({ id: lblId, x: bx, y: by, text: pillTxt, color: lCfg.color, bg: lCfg.color });
+      }
+    }
+    return { yIv, bandTop, bandBottom, pillRect };
+  }
+
+  function drawIvSurgeBadges(ctx, vp, ivInfo, placedBoxes, boxHits, scene, opts = {}) {
+    if (!ivInfo || !ivInfo.surges || !ivInfo.surges.length) return;
+    const cfg = ensureChartCfg();
+    const { startIdx, endIdx, padL, padR, padT, padB, w, h, xOfBar, yOf } = vp;
+    const plotBottom = h - padB, compact = Boolean(opts.compact), maxBadges = opts.maxBadges || (compact ? 2 : 3);
+    const cs = vp.displayCandles || vp.dispCs || vp.rawCandles || vp.cs;
+    const rawCs = vp.rawCandles || vp.cs || cs;
+    const visSurges = ivInfo.surges.filter(s => s.idx >= startIdx && s.idx < endIdx).sort((a, b) => b.score - a.score).slice(0, maxBadges);
+    for (const s of visSurges) {
+      const c = cs[s.idx], rc = rawCs[s.idx] || c;
+      if (!c) continue;
+      const id = `${opts.idPrefix || 'iv:surge'}:${rc.timestamp}`;
+      const lCfg = resolveLabelCfg(cfg, id, 'cat:iv', s.strong ? '#d946ef' : '#a855f7');
+      if (lCfg.hidden) continue;
+      const x = xOfBar(s.idx);
+      const l1 = lCfg.customText || (compact ? s.shortTxt : s.line1);
+      const l2 = (!compact && !lCfg.customText) ? s.line2 : '';
+      ctx.save();
+      const f1 = Math.max(8, Math.round((compact ? 8.5 : 9.5) * lCfg.scale));
+      const f2 = Math.max(7.5, Math.round(8.2 * lCfg.scale));
+      ctx.font = `700 ${f1}px ui-monospace, monospace`;
+      const w1 = ctx.measureText(l1).width;
+      ctx.font = `600 ${f2}px ui-monospace, monospace`;
+      const w2 = l2 ? ctx.measureText(l2).width : 0;
+      const bw = Math.ceil(Math.max(w1, w2)) + (compact ? 8 : 12);
+      const bh = l2 ? Math.round(f1 + f2 + 9) : Math.round(f1 + 6);
+      const bx0 = Math.max(padL + 2, Math.min(w - padR - bw - 2, x - bw / 2));
+      let chosenY = null;
+      const topAnchor = yOf(c.high) - bh - 6, botAnchor = yOf(c.low) + 6;
+      for (let k = 0; k < 4 && chosenY == null; k++) {
+        for (const cand of [topAnchor - k * (bh + 4), botAnchor + k * (bh + 4)]) {
+          if (cand < padT + 2 || cand + bh > plotBottom - 2) continue;
+          if (!boxHits(bx0, cand, bw, bh)) { chosenY = cand; break; }
+        }
+      }
+      if (chosenY == null) { ctx.restore(); continue; }
+      const bx = Math.max(padL + 1, Math.min(w - padR - bw - 1, bx0 + lCfg.dx));
+      const by = Math.max(padT + 1, Math.min(plotBottom - bh - 1, chosenY + lCfg.dy));
+      placedBoxes.push({ x: bx, y: by, w: bw, h: bh });
+      const above = by + bh <= yOf(c.high) + 4;
+      const tipY = above ? yOf(c.high) - 2 : yOf(c.low) + 2, joinY = above ? by + bh : by;
+      ctx.strokeStyle = lCfg.color; ctx.lineWidth = 1.1; ctx.globalAlpha = 0.85;
+      ctx.beginPath(); ctx.moveTo(x, tipY); ctx.lineTo(Math.max(bx + 4, Math.min(bx + bw - 4, x)), joinY); ctx.stroke();
+      ctx.fillStyle = lCfg.color; ctx.globalAlpha = 0.92;
+      ctx.beginPath(); ctx.roundRect(bx, by, bw, bh, 4); ctx.fill();
+      ctx.globalAlpha = 1; ctx.fillStyle = '#ffffff'; ctx.textAlign = 'center';
+      ctx.font = `700 ${f1}px ui-monospace, monospace`;
+      ctx.fillText(l1, bx + bw / 2, by + (l2 ? f1 + 2 : bh / 2 + f1 * 0.34));
+      if (l2) { ctx.font = `600 ${f2}px ui-monospace, monospace`; ctx.fillStyle = 'rgba(255,255,255,0.92)'; ctx.fillText(l2, bx + bw / 2, by + f1 + f2 + 4.5); }
+      ctx.restore();
+      if (scene) {
+        scene.items.push({
+          id, kind: 'label', categoryKey: 'cat:iv', title: 'IV Expansion / Increase Surge',
+          text: `${s.line1} (${s.dispPct >= 0 ? '+' : ''}${s.dispPct}%) · ${s.line2} · ${rc.timestamp} IST`,
+          customText: lCfg.customText, color: lCfg.color, scale: lCfg.rawScale, rect: { x: bx, y: by, w: bw, h: bh },
+        });
+        scene.domLabels.push({ id, x: bx, y: by, text: l1, color: lCfg.color, bg: lCfg.color });
+      }
+    }
+  }
+
   function getBarMetaForCandles(candles, tfMin) {
     if (candles === state.candles && state.barMeta.length === state.candles.length) return state.barMeta;
     if (!candles.length) return [];
@@ -2665,14 +2948,29 @@
       if (!sigMap[k]) sigMap[k] = s;
     }
     const evNow = state.latestEval;
+    const ceLiveIv = Number(state.liveMoneyness?.ce?.atm?.iv || state.vix || 15);
+    const peLiveIv = Number(state.liveMoneyness?.pe?.atm?.iv || state.vix || 15.4);
+    const atmLiveIv = Number(((ceLiveIv + peLiveIv) / 2).toFixed(2));
+    const atmPath = synthesizeAnchoredIvPath(candles, atmLiveIv, null);
+    const cePath = synthesizeAnchoredIvPath(candles, ceLiveIv, 'CE');
+    const pePath = synthesizeAnchoredIvPath(candles, peLiveIv, 'PE');
+    let sessOpenIv = atmPath[0] || atmLiveIv, prevD = '';
     return candles.map((c, i) => {
+      const cDate = c.date || state.sessionDate;
+      if (i === 0 || (prevD && cDate !== prevD)) sessOpenIv = atmPath[i] || atmLiveIv;
+      const sameD = i > 0 && prevD === cDate;
+      prevD = cDate;
       const sv = vwap[i] || c.close, sst = st.st[i] || c.close, sdir = st.dirs[i] || 1;
       const r = rsiArr[i] || 50, a = adxArr[i] || 20;
-      const sg = sigMap[`${c.date || state.sessionDate}|${c.timestamp}`];
+      const sg = sigMap[`${cDate}|${c.timestamp}`];
       const approxScore = sg ? sg.score : (i === candles.length - 1 && evNow ? evNow.composite_score : clamp(((r - 50) * 1.35 + (c.close >= sv ? 14 : -14) + (sdir === 1 ? 16 : -16)) * (a >= 20 ? 1.15 : 0.75), -95, 95));
+      const aIv = atmPath[i] || atmLiveIv, pIv = sameD ? (atmPath[i - 1] || aIv) : aIv;
       return {
         vwap: sv, supertrend: sst, supertrend_dir: sdir, score: Number(approxScore.toFixed(1)),
         rsi: r, adx: a, net_oi_l: i === candles.length - 1 && evNow ? evNow.net_near_oi_l : Number((approxScore * 0.42).toFixed(1)),
+        atm_iv: aIv, ce_iv: cePath[i] || ceLiveIv, pe_iv: pePath[i] || peLiveIv,
+        india_vix: Number(((state.vix || atmLiveIv) + (aIv - atmLiveIv) * 0.85).toFixed(2)),
+        iv_chg: Number((aIv - pIv).toFixed(2)), iv_sess_chg: Number((aIv - sessOpenIv).toFixed(2)),
         signal: sg ? sg.signal : null, option_prices: sg ? sg.option_prices : null,
       };
     });
@@ -2703,7 +3001,8 @@
     if (!spotCandles || !spotCandles.length) return { ...leg, timeframeMin: tfMin, candles: [] };
     const tY = Math.max(state.dteDays, 0.15) / 365;
     const targetLtp = Math.max(0.05, Number(leg.ltp || 0.05));
-    const vol0 = Math.max(Number(leg.iv || 14) / 100, 0.04);
+    const legIvLive = Number(Number(leg.iv || state.vix || 14).toFixed(2));
+    const vol0 = Math.max(legIvLive / 100, 0.04);
     const lastSpot = spotCandles[spotCandles.length - 1].close;
     const pSpot = bsGreeks(lastSpot, leg.strike, tY, vol0, leg.option_type).price;
     const pFut = bsGreeks(lastSpot + state.futBasis, leg.strike, tY, vol0, leg.option_type).price;
@@ -2712,14 +3011,31 @@
     const effVol = Math.max(effIv / 100, 0.04);
     const pLast = bsGreeks(Math.max(1, lastSpot + uShift), leg.strike, tY, effVol, leg.option_type).price;
     const remAdj = targetLtp - pLast;
+    const sideIvKey = leg.option_type === 'CE' ? 'ce_iv' : 'pe_iv';
+    let baseSideIv = null;
+    if (state.barMeta && state.barMeta.length >= 2) {
+      if (spotCandles === state.candles && Math.abs(state.barMeta.length - spotCandles.length) <= 1) {
+        baseSideIv = spotCandles.map((_, i) => (i < state.barMeta.length && Number.isFinite(Number(state.barMeta[i]?.[sideIvKey]))) ? Number(state.barMeta[i][sideIvKey]) : legIvLive);
+      } else {
+        const ivByKey = {};
+        state.candles.forEach((sc, i) => {
+          const v = state.barMeta[i]?.[sideIvKey];
+          if (Number.isFinite(Number(v))) ivByKey[`${sc.date || state.sessionDate}|${nseBucketHHMM(hhmmToMins(sc.timestamp), tfMin)}`] = Number(v);
+        });
+        baseSideIv = spotCandles.map(sc => ivByKey[`${sc.date || state.sessionDate}|${sc.timestamp}`] ?? null);
+      }
+    }
+    const ivPath = synthesizeAnchoredIvPath(spotCandles, legIvLive, leg.option_type, baseSideIv);
 
     const cs = [];
     let prevDate = '', prevMins = -1;
+    let sessOpenIv = ivPath[0] || legIvLive;
     for (let idx = 0; idx < spotCandles.length; idx++) {
       const c = spotCandles[idx];
       const cDate = c.date || state.sessionDate;
       const curMins = hhmmToMins(c.timestamp);
       const sameSess = cs.length > 0 && (!prevDate || cDate === prevDate) && (prevMins < 0 || curMins >= prevMins);
+      if (!sameSess) sessOpenIv = ivPath[idx] || legIvLive;
       const uO = Math.max(1, c.open + uShift), uC = Math.max(1, c.close + uShift);
       const uH = Math.max(1, c.high + uShift), uL = Math.max(1, c.low + uShift);
       const po = Math.max(0.05, bsGreeks(uO, leg.strike, tY, effVol, leg.option_type).price + remAdj);
@@ -2738,6 +3054,8 @@
           lo = Math.max(0.05, Math.min(lo, rec.low));
         }
       }
+      const curIv = ivPath[idx] || legIvLive;
+      const prevIv = sameSess && idx > 0 ? (ivPath[idx - 1] || curIv) : curIv;
       cs.push({
         date: cDate,
         timestamp: c.timestamp,
@@ -2746,11 +3064,15 @@
         low: Number(lo.toFixed(2)),
         close: cl,
         volume: Math.round((c.volume || 0) * (leg.moneyness === 'ATM' ? 0.45 : 0.28)),
+        iv: curIv,
+        iv_chg: Number((curIv - prevIv).toFixed(2)),
+        iv_sess_chg: Number((curIv - sessOpenIv).toFixed(2)),
       });
       prevDate = cDate;
       if (curMins >= 0) prevMins = curMins;
     }
-    return { ...leg, timeframeMin: tfMin, candles: cs };
+    const lastC = cs[cs.length - 1] || { iv: legIvLive, iv_chg: 0, iv_sess_chg: 0 };
+    return { ...leg, iv: legIvLive, iv_chg: lastC.iv_chg, iv_sess_chg: lastC.iv_sess_chg, timeframeMin: tfMin, candles: cs };
   }
   function getOptionChartForTf(key, tfMin) {
     const lm = state.liveMoneyness;
@@ -3874,9 +4196,24 @@
       if (state.signalsLog.length > 20) state.signalsLog.pop();
     }
     const prevM = barIdx < state.barMeta.length ? state.barMeta[barIdx] : null;
+    const ceIvNow = Number((mb.ce.atm.iv || state.vix || 15).toFixed(2));
+    const peIvNow = Number((mb.pe.atm.iv || state.vix || 15.4).toFixed(2));
+    const atmIvNow = Number(((ceIvNow + peIvNow) / 2).toFixed(2));
+    const curD = c.date || state.sessionDate;
+    const prevBarM = (barIdx > 0 && state.barMeta[barIdx - 1] && (state.candles[barIdx - 1]?.date || state.sessionDate) === curD) ? state.barMeta[barIdx - 1] : null;
+    const prevAtmIv = Number(prevBarM?.atm_iv ?? atmIvNow);
+    let sessOpenIv = atmIvNow;
+    for (let si = barIdx; si >= 0; si--) {
+      if (si === 0 || (state.candles[si - 1]?.date || state.sessionDate) !== curD || state.candles[si].timestamp < state.candles[si - 1].timestamp) {
+        sessOpenIv = Number(state.barMeta[si]?.atm_iv ?? atmIvNow);
+        break;
+      }
+    }
     const meta = {
       vwap: ev.vwap, supertrend: ev.supertrend, supertrend_dir: ev.supertrend_dir, score: ev.composite_score,
       rsi: ev.rsi, adx: ev.adx, net_oi_l: ev.net_near_oi_l,
+      atm_iv: atmIvNow, ce_iv: ceIvNow, pe_iv: peIvNow, india_vix: Number((state.vix || atmIvNow).toFixed(2)),
+      iv_chg: Number((atmIvNow - prevAtmIv).toFixed(2)), iv_sess_chg: Number((atmIvNow - sessOpenIv).toFixed(2)),
       signal: stamped || (prevM && prevM.signal) || null,
       option_prices: stamped ? optPrices : ((prevM && prevM.signal) ? prevM.option_prices : optPrices),
       ce_snapshot: { itm: mb.ce.itm, atm: mb.ce.atm, otm: mb.ce.otm }, pe_snapshot: { itm: mb.pe.itm, atm: mb.pe.atm, otm: mb.pe.otm },
@@ -5487,6 +5824,16 @@
       ctx.globalAlpha = 1;
     }
 
+    // IV Expansion / Increase Overlay Ribbon (works on BOTH Index/Spot & Option charts)
+    const mainIvInfo = computeIvSeries(rawCandles, vp.barMeta || state.barMeta, isOpt ? spec : null);
+    ui.lastMainIv = mainIvInfo;
+    const mainIvRib = ui.showIv !== false ? drawIvOverlayRibbon(ctx, vp, col, mainIvInfo, scene, {
+      compact: false,
+      lineId: 'ind:iv_curve',
+      lblId: 'lbl:iv_now',
+      title: isOpt && spec ? `${spec.contract} IV (%)` : 'NIFTY ATM IV / VIX (%)',
+    }) : null;
+
     // Smart Money Background Zones
     if (ui.showSmartMoney !== false) {
       drawSmartMoneyZones(ctx, vp, col, sm, ui.smartFilter || 'all', scene);
@@ -5700,7 +6047,7 @@
     }
 
     // Signal Stamps (Selectable, Draggable, Copyable & Customizable)
-    const placed = [];
+    const placed = mainIvRib && mainIvRib.pillRect ? [mainIvRib.pillRect] : [];
     const boxHits = (bx, by, bw, bh) => placed.some(p => bx < p.x + p.w + 4 && bx + bw + 4 > p.x && by < p.y + p.h + 3 && by + bh + 3 > p.y);
     const plotTop = padT + 2, plotBottom = h - padB - 4;
     const calloutMode = cfg.calloutMode || 'auto';
@@ -5798,6 +6145,13 @@
     // Smart Money & Trading Psychology Callouts
     if (ui.showSmartMoney !== false) {
       drawSmartMoneyCallouts(ctx, vp, col, sm, placed, boxHits, plotTop, plotBottom, ui.smartFilter || 'all', scene);
+    }
+    if (ui.showIv !== false) {
+      drawIvSurgeBadges(ctx, vp, mainIvInfo, placed, boxHits, scene, {
+        compact: false,
+        maxBadges: 3,
+        idPrefix: isOpt ? `iv:${ui.chartInstrument}` : 'iv:spot',
+      });
     }
 
     ctx.restore(); // End clip
@@ -5982,6 +6336,66 @@
         }
         ctx.stroke();
       });
+    } else if (ui.activeSub === 'iv') {
+      const isOpt = ui.chartInstrument !== 'spot' && Boolean(state.optionCharts && state.optionCharts[ui.chartInstrument]);
+      const optSpec = isOpt ? getOptionChartForTf(ui.chartInstrument, subTf) : null;
+      const ivCs = isOpt && optSpec && optSpec.candles && optSpec.candles.length ? optSpec.candles : subCandles;
+      const ivInfo = computeIvSeries(ivCs, subMeta, isOpt ? optSpec : null);
+      const ivArr = ivInfo.iv || [], d1Arr = ivInfo.d1 || [], ceArr = ivInfo.ceIv || [], peArr = ivInfo.peIv || [];
+      let lo = Infinity, hi = -Infinity, maxD = 0.25;
+      for (let j = 0; j < len; j++) {
+        const idx = startIdx + j;
+        if (idx < ivArr.length) {
+          lo = Math.min(lo, ivArr[idx]); hi = Math.max(hi, ivArr[idx]);
+          if (!isOpt && idx < ceArr.length && idx < peArr.length) { lo = Math.min(lo, ceArr[idx], peArr[idx]); hi = Math.max(hi, ceArr[idx], peArr[idx]); }
+          maxD = Math.max(maxD, Math.abs(d1Arr[idx] || 0));
+        }
+      }
+      if (!Number.isFinite(lo)) { lo = 12; hi = 18; }
+      const padV = Math.max((hi - lo) * 0.16, 0.5), minV = Math.max(4, lo - padV), maxV = hi + padV;
+      const yIv = (v) => padT + ((maxV - v) / Math.max(maxV - minV, 0.2)) * plotH;
+      const yMid = padT + plotH * 0.54, bw = Math.max(3, (plotW / totalSlots) * 0.56);
+      for (const frac of [0, 0.5, 1]) {
+        const lv = maxV - frac * (maxV - minV), y = Math.round(yIv(lv)) + 0.5;
+        ctx.strokeStyle = col.border; ctx.setLineDash([4, 4]);
+        ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(w - padR, y); ctx.stroke();
+        ctx.fillStyle = col.muted; ctx.fillText(`${lv.toFixed(1)}%`, w - padR + 6, y + 4);
+      }
+      ctx.setLineDash([]);
+      if (ivInfo.sessOpen >= minV && ivInfo.sessOpen <= maxV) {
+        const yBase = Math.round(yIv(ivInfo.sessOpen)) + 0.5;
+        ctx.strokeStyle = 'rgba(217, 70, 239, 0.35)'; ctx.setLineDash([3, 3]);
+        ctx.beginPath(); ctx.moveTo(padL, yBase); ctx.lineTo(w - padR, yBase); ctx.stroke(); ctx.setLineDash([]);
+      }
+      const barScaleH = plotH * 0.38;
+      for (let j = 0; j < len; j++) {
+        const idx = startIdx + j, d = idx < d1Arr.length ? d1Arr[idx] : 0;
+        const bh = Math.max(1.5, (Math.abs(d) / Math.max(maxD, 0.2)) * barScaleH);
+        ctx.fillStyle = d >= 0.20 ? '#f59e0b' : d > 0.01 ? '#e879f9' : '#38bdf8';
+        ctx.globalAlpha = d > 0.01 ? 0.62 : 0.30;
+        ctx.fillRect(xOf(j) - bw / 2, d >= 0 ? yMid - bh : yMid, bw, bh);
+      }
+      ctx.globalAlpha = 1;
+      if (!isOpt && ceArr.length === ivArr.length && peArr.length === ivArr.length) {
+        for (const [arr, clr] of [[ceArr, col.bull], [peArr, col.bear]]) {
+          ctx.save(); ctx.strokeStyle = clr; ctx.lineWidth = 1.1; ctx.globalAlpha = 0.65; ctx.setLineDash([3, 2]);
+          ctx.beginPath();
+          for (let j = 0; j < len; j++) { const idx = startIdx + j; if (idx >= arr.length) break; j === 0 ? ctx.moveTo(xOf(j), yIv(arr[idx])) : ctx.lineTo(xOf(j), yIv(arr[idx])); }
+          ctx.stroke(); ctx.restore();
+        }
+      }
+      for (let j = 1; j < len; j++) {
+        const idx = startIdx + j; if (idx >= ivArr.length) break;
+        const rising = ivArr[idx] > ivArr[idx - 1] + 0.01;
+        ctx.strokeStyle = rising ? '#e879f9' : col.muted;
+        ctx.lineWidth = rising ? 2.1 : 1.3;
+        ctx.beginPath(); ctx.moveTo(xOf(j - 1), yIv(ivArr[idx - 1])); ctx.lineTo(xOf(j), yIv(ivArr[idx])); ctx.stroke();
+      }
+      if ($('subLegend') && ivArr.length) {
+        const sc = ivInfo.liveSessChg || 0, ar = sc > 0.03 ? '▲' : sc < -0.03 ? '▼' : '•';
+        const tag = isOpt && optSpec ? optSpec.contract : 'ATM IV';
+        $('subLegend').textContent = `${tag} ${ivInfo.liveIv.toFixed(1)}% (${ar}${sc >= 0 ? '+' : ''}${sc.toFixed(2)} pts) · ▲ Magenta = IV Increase · ▼ Cyan = IV Crush`;
+      }
     } else {
       let maxA = 10;
       for (let j = 0; j < len; j++) maxA = Math.max(maxA, Math.abs((subMeta[startIdx + j] || { net_oi_l: 0 }).net_oi_l));
@@ -6173,6 +6587,17 @@
       $('legVwapLbl').textContent = 'VWAP'; $('legVwap').textContent = m.vwap ? fmt(m.vwap, 1) : '--'; $('legVwap').style.color = '';
       $('legStLbl').textContent = 'ST'; $('legSt').textContent = m.supertrend ? fmt(m.supertrend, 1) : '--';
       $('legSt').style.color = m.supertrend_dir === 1 ? 'var(--success)' : 'var(--error)';
+    }
+    if ($('legIv') && c) {
+      const ivS = computeIvSeries(active.candles, active.meta || state.barMeta, active.isOpt ? active.spec : null);
+      const bIv = ivS.byBar[idx];
+      if (bIv) {
+        const sc = bIv.sessChg || 0;
+        const ar = sc > 0.03 ? '▲' : sc < -0.03 ? '▼' : '•';
+        if ($('legIvLbl')) $('legIvLbl').textContent = active.isOpt ? 'OPT IV' : 'ATM IV';
+        $('legIv').textContent = `${bIv.iv.toFixed(1)}% (${ar}${sc >= 0 ? '+' : ''}${sc.toFixed(2)})`;
+        $('legIv').style.color = (sc >= 0.05 || bIv.d1 >= 0.12) ? '#e879f9' : (sc <= -0.05 ? '#38bdf8' : 'var(--foreground)');
+      }
     }
 
     // Right Rail Confluence
@@ -7206,11 +7631,29 @@
       const k = cd ? `${cd.date || ''}|${cd.timestamp}` : '';
       if (k && m?.signal) oldByTs[k] = m;
     });
+    const spotNow = state.candles[state.candles.length - 1]?.close || 25893;
+    const atmRow = state.optionChain.length
+      ? state.optionChain.reduce((a, b) => Math.abs(b.strike - spotNow) < Math.abs(a.strike - spotNow) ? b : a, state.optionChain[0])
+      : null;
+    const liveCeIv = Number(atmRow?.ce_iv || state.vix || 15);
+    const livePeIv = Number(atmRow?.pe_iv || state.vix || 15.4);
+    const liveAtmIv = Number(((liveCeIv + livePeIv) / 2).toFixed(2));
+    const atmPath = synthesizeAnchoredIvPath(state.candles, liveAtmIv, null);
+    const cePath = synthesizeAnchoredIvPath(state.candles, liveCeIv, 'CE');
+    const pePath = synthesizeAnchoredIvPath(state.candles, livePeIv, 'PE');
+    let sessOpenIv = atmPath[0] || liveAtmIv;
+    let prevD = '';
     state.barMeta = state.candles.map((c, i) => {
+      const cDate = c.date || state.sessionDate;
+      if (i === 0 || (prevD && cDate !== prevD)) sessOpenIv = atmPath[i] || liveAtmIv;
+      const sameD = i > 0 && prevD === cDate;
+      prevD = cDate;
       const prev = oldByTs[`${c.date || ''}|${c.timestamp}`];
       const sv = vwap[i] || c.close, sst = st.st[i] || c.close, sdir = st.dirs[i] || 1;
       const r = rsiArr[i] || 50, a = adxArr[i] || 20;
       const approxSc = prev?.score ?? clamp(((r - 50) * 1.35 + (c.close >= sv ? 14 : -14) + (sdir === 1 ? 16 : -16)) * (a >= 20 ? 1.15 : 0.75), -95, 95);
+      const aIv = atmPath[i] || liveAtmIv;
+      const pIv = sameD ? (atmPath[i - 1] || aIv) : aIv;
       return {
         vwap: sv,
         supertrend: sst,
@@ -7219,6 +7662,12 @@
         rsi: r,
         adx: a,
         net_oi_l: prev?.net_oi_l ?? Number((approxSc * 0.42).toFixed(1)),
+        atm_iv: aIv,
+        ce_iv: cePath[i] || liveCeIv,
+        pe_iv: pePath[i] || livePeIv,
+        india_vix: Number(((state.vix || liveAtmIv) + (aIv - liveAtmIv) * 0.85).toFixed(2)),
+        iv_chg: Number((aIv - pIv).toFixed(2)),
+        iv_sess_chg: Number((aIv - sessOpenIv).toFixed(2)),
         signal: prev?.signal || null,
         option_prices: prev?.option_prices || null,
         ce_snapshot: prev?.ce_snapshot || null,
@@ -8530,11 +8979,19 @@
     }
 
     const twinSm = ui.showSmartMoney !== false ? analyzeSmartMoneyAndPsych(cs, { isOpt: true }) : null;
+    const twinIvInfo = computeIvSeries(cs, null, spec);
     const smFlt = ui.smartFilter || 'all';
     const smShow = (cat) => smFlt === 'all' || smFlt === cat;
 
     ctx.save();
     ctx.beginPath(); ctx.rect(padL, padT, plotW, vp.plotH); ctx.clip();
+
+    const twinIvRib = (ui.twinShowIv !== false && ui.showIv !== false) ? drawIvOverlayRibbon(ctx, vp, col, twinIvInfo, scene, {
+      compact: true,
+      lineId: `twin:${key}:iv_curve`,
+      lblId: `twin:${key}:iv_now`,
+      title: `${spec.contract} IV (%)`,
+    }) : null;
 
     // Twin Smart Money Background Zones (Consolidation Chop Boxes + Swept SL Liquidity Lines)
     if (twinSm) {
@@ -8654,7 +9111,7 @@
     const twinMeta = vp.tfMin === state.timeframeMin && state.barMeta.length === cs.length
       ? state.barMeta
       : getBarMetaForCandles(getSpotCandlesForTf(vp.tfMin), vp.tfMin);
-    const twinPlaced = [];
+    const twinPlaced = twinIvRib && twinIvRib.pillRect ? [twinIvRib.pillRect] : [];
     const twinHit = (bx, by, bw2, bh2) => twinPlaced.some(p => !(bx + bw2 + 3 < p.x || bx - 3 > p.x + p.w || by + bh2 + 2 < p.y || by - 2 > p.y + p.h));
     ctx.font = '700 9px sans-serif'; ctx.textAlign = 'center';
     for (let i = startIdx; i < endIdx; i++) {
@@ -8718,6 +9175,13 @@
         scene.items.push({ id: evId, kind: 'label', title: ev.psychTitle || tag, text: `${spec.contract} ${ev.line1} — ${ev.psychNote}`, customText: lCfg.customText, color: lCfg.color, scale: lCfg.rawScale, rect: { x: bx, y: chosenY, w: bw2, h: bh2 } });
         scene.domLabels.push({ id: evId, x: bx, y: chosenY, text: tag, color: lCfg.color, bg: lCfg.color });
       }
+    }
+    if (ui.twinShowIv !== false && ui.showIv !== false) {
+      drawIvSurgeBadges(ctx, vp, twinIvInfo, twinPlaced, twinHit, scene, {
+        compact: true,
+        maxBadges: 2,
+        idPrefix: `twin:${key}:iv`,
+      });
     }
     // Shift+Drag Measure Ruler inside Option Chart
     if (ui.twinMeasure && ui.twinMeasure.key === key && ui.twinMeasure.p1 && ui.twinMeasure.p2) {
@@ -8812,6 +9276,13 @@
     seg(`${c.date ? fmtDateShort(c.date) + ' ' : ''}${c.timestamp} (${fmtTf(vp.tfMin)})${modeTag}`, hovering ? col.fg : (vp.panOffset > 0 ? col.accent : sideClr));
     seg(`O ${c.open.toFixed(1)}`, col.muted); seg(`H ${c.high.toFixed(1)}`, col.muted); seg(`L ${c.low.toFixed(1)}`, col.muted);
     seg(`C ${c.close.toFixed(1)}`, col.fg); seg(`${chg >= 0 ? '+' : ''}${chg.toFixed(1)}%`, chg >= 0 ? upClr : downClr);
+    const ivBar = twinIvInfo && twinIvInfo.byBar ? twinIvInfo.byBar[li] : null;
+    if (ivBar) {
+      const sc = ivBar.sessChg || 0;
+      const ar = sc > 0.03 ? '▲' : sc < -0.03 ? '▼' : '';
+      const ivClr = sc >= 0.05 || ivBar.d1 >= 0.12 ? '#e879f9' : (sc <= -0.05 ? '#38bdf8' : col.muted);
+      seg(`IV ${ivBar.iv.toFixed(1)}%${ar ? `(${ar}${sc >= 0 ? '+' : ''}${sc.toFixed(1)})` : ''}`, ivClr);
+    }
     if (twinSm && twinSm.byBar[li]) {
       const tb = twinSm.byBar[li];
       if (tb.events && tb.events.length) seg(`[${tb.events[0].short1}]`, tb.events[0].side === 'bull' ? upClr : downClr);
@@ -8849,6 +9320,15 @@
     const skew = ce.ltp - pe.ltp;
     $('atmSkew').textContent = `${skew >= 0 ? '+' : ''}₹${skew.toFixed(1)}`;
     $('atmSkew').style.color = skew >= 0 ? 'var(--success)' : 'var(--error)';
+    if ($('atmTwinIv')) {
+      const atmIv = (Number(ce.iv || 15) + Number(pe.iv || 15)) / 2;
+      const ceSpec = state.optionCharts && state.optionCharts.ce_atm;
+      const peSpec = state.optionCharts && state.optionCharts.pe_atm;
+      const avgSess = ((Number(ceSpec?.iv_sess_chg) || 0) + (Number(peSpec?.iv_sess_chg) || 0)) / 2;
+      const ar = avgSess > 0.03 ? '▲' : avgSess < -0.03 ? '▼' : '';
+      $('atmTwinIv').textContent = `${atmIv.toFixed(1)}%${ar ? ` ${ar}${avgSess >= 0 ? '+' : ''}${avgSess.toFixed(1)}` : ''}`;
+      $('atmTwinIv').style.color = avgSess >= 0.05 ? '#e879f9' : (avgSess <= -0.05 ? '#38bdf8' : 'var(--foreground)');
+    }
     const mom = ce.chg_pct - pe.chg_pct;
     $('atmMomentum').textContent = mom > 2 ? 'CALLS ▲' : mom < -2 ? 'PUTS ▲' : 'BALANCED';
     $('atmMomentum').style.color = mom > 2 ? 'var(--success)' : mom < -2 ? 'var(--error)' : 'var(--muted-foreground)';
@@ -8861,11 +9341,17 @@
       const legBars = Math.round((ui.twinLegBars && ui.twinLegBars[leg.key]) || ui.twinBars || TWIN_BARS_DEFAULT);
       const cardTf = getChartTf(leg.key);
       const cardTfHtml = TF_OPTIONS.map(tf => `<button type="button" data-tf-target="${leg.key}" data-tf-val="${tf}" class="tf-pill ${cardTf === tf ? 'active' : ''}" title="Set ${leg.option_type} chart to ${fmtTf(tf)}${ui.syncTf ? ' (synced)' : ''}">${fmtTf(tf)}</button>`).join('');
+      const legSpec = state.optionCharts && state.optionCharts[leg.key];
+      const ivSc = Number(legSpec?.iv_sess_chg || 0);
+      const ivD1 = Number(legSpec?.iv_chg || 0);
+      const ivRising = ivSc >= 0.05 || ivD1 >= 0.12;
+      const ivAr = ivSc > 0.03 ? '▲' : ivSc < -0.03 ? '▼' : '';
+      const ivBadge = `<span style="color:${ivRising ? '#e879f9' : (ivSc <= -0.05 ? '#38bdf8' : 'inherit')};font-weight:${ivRising ? 700 : 500}" title="Option IV &amp; session ΔIV (${ivD1 >= 0 ? '+' : ''}${ivD1.toFixed(2)} this bar)">IV ${leg.iv.toFixed(1)}%${ivAr ? ` (${ivAr}${ivSc >= 0 ? '+' : ''}${ivSc.toFixed(1)})` : ''}${ivRising && (ivSc >= 0.35 || ivD1 >= 0.18) ? ' ⚡' : ''}</span>`;
       $(hdrId).innerHTML = `
         <div class="flex items-center gap-1.5 min-w-0"><strong class="truncate" style="color:${clr}">${leg.contract}</strong>${leg.optimal ? '<span style="color:var(--warning)" title="Optimal strike">★</span>' : ''}</div>
         <div class="flex items-center gap-1.5"><strong class="text-sm">₹${leg.ltp.toFixed(1)}</strong><span style="color:${leg.chg_pct >= 0 ? 'var(--success)' : 'var(--error)'}">${leg.chg_pct >= 0 ? '+' : ''}${leg.chg_pct.toFixed(1)}%</span></div>
         <div class="w-full flex items-center justify-between gap-1 text-[11px]">
-          <span class="text-[var(--muted-foreground)] truncate">Δ${leg.delta.toFixed(2)} · IV ${leg.iv.toFixed(1)}% · θ${leg.theta.toFixed(1)} · SL ₹${Math.round(leg.sl)} · T1 ₹${Math.round(leg.t1)}</span>
+          <span class="text-[var(--muted-foreground)] truncate">Δ${leg.delta.toFixed(2)} · ${ivBadge} · θ${leg.theta.toFixed(1)} · SL ₹${Math.round(leg.sl)} · T1 ₹${Math.round(leg.t1)}</span>
           <span class="font-bold shrink-0" style="color:${leg.active ? clr : 'var(--muted-foreground)'}">${leg.signal}</span>
         </div>
         <div class="w-full flex flex-wrap items-center justify-between gap-1 pt-0.5">
@@ -8907,6 +9393,17 @@
       $('legSt').textContent = m.supertrend ? fmt(m.supertrend, 1) : '--';
       $('legSt').style.color = m.supertrend_dir === 1 ? 'var(--success)' : 'var(--error)';
     }
+    if ($('legIv') && c) {
+      const ivS = computeIvSeries(active.candles, active.meta || state.barMeta, active.isOpt ? active.spec : null);
+      const bIv = ivS.byBar[idx];
+      if (bIv) {
+        const sc = bIv.sessChg || 0;
+        const ar = sc > 0.03 ? '▲' : sc < -0.03 ? '▼' : '•';
+        if ($('legIvLbl')) $('legIvLbl').textContent = active.isOpt ? 'OPT IV' : 'ATM IV';
+        $('legIv').textContent = `${bIv.iv.toFixed(1)}% (${ar}${sc >= 0 ? '+' : ''}${sc.toFixed(2)})`;
+        $('legIv').style.color = (sc >= 0.05 || bIv.d1 >= 0.12) ? '#e879f9' : (sc <= -0.05 ? '#38bdf8' : 'var(--foreground)');
+      }
+    }
   }
   function redrawCharts() { updateMainLegendBar(); drawMainChart(); drawSubChart(); drawAtmTwins(); updateToolUi(); }
   function setActiveTool(t) { ui.activeTool = t; ui.draftDrawing = null; ui.measureBox = null; ui.isShiftMeasure = false; redrawCharts(); }
@@ -8914,7 +9411,15 @@
   $('btnChartSpot').addEventListener('click', () => { ui.chartInstrument = 'spot'; ui.yScaleMult = 1; ui.yPanPrice = 0; ui.draftDrawing = null; ui.measureBox = null; renderAll(); });
   $('moneynessStrip').addEventListener('click', (e) => { const c = e.target.closest('[data-chart-key]'); if (!c) return; ui.chartInstrument = c.dataset.chartKey; ui.ticketMoneyness = c.dataset.mon; ui.yScaleMult = 1; ui.yPanPrice = 0; ui.draftDrawing = null; ui.measureBox = null; renderAll(); });
   document.querySelectorAll('.mon-pick-btn').forEach(b => b.addEventListener('click', () => { ui.ticketMoneyness = b.dataset.mon; if (ui.chartInstrument !== 'spot') { ui.chartInstrument = `${ui.chartInstrument.split('_')[0]}_${ui.ticketMoneyness}`; ui.yScaleMult = 1; ui.yPanPrice = 0; ui.draftDrawing = null; } renderAll(); }));
-  [['chkVwap', 'showVwap'], ['chkEma', 'showEma'], ['chkSt', 'showSt'], ['chkOiWalls', 'showOiWalls'], ['chkCpr', 'showCpr'], ['chkVol', 'showVolume'], ['chkSignals', 'showSignals'], ['chkSmartMoney', 'showSmartMoney']].forEach(([id, k]) => { const el = $(id); if (el) el.addEventListener('change', (e) => { ui[k] = e.target.checked; redrawCharts(); }); });
+  [['chkVwap', 'showVwap'], ['chkEma', 'showEma'], ['chkSt', 'showSt'], ['chkOiWalls', 'showOiWalls'], ['chkCpr', 'showCpr'], ['chkVol', 'showVolume'], ['chkSignals', 'showSignals'], ['chkSmartMoney', 'showSmartMoney'], ['chkIvOverlay', 'showIv']].forEach(([id, k]) => {
+    const el = $(id);
+    if (!el) return;
+    el.addEventListener('change', (e) => {
+      ui[k] = e.target.checked;
+      if (k === 'showIv' && $('chkTwinIv')) { ui.twinShowIv = e.target.checked; $('chkTwinIv').checked = e.target.checked; }
+      redrawCharts();
+    });
+  });
   [['chkBb', 'showBb', 'csShowBb'], ['chkVpvr', 'showVpvr', 'csShowVpvr'], ['chkOrb', 'showOrb', 'csShowOrb']].forEach(([id, cfgKey, modalId]) => {
     const el = $(id);
     if (!el) return;
@@ -8964,6 +9469,15 @@
       const on = x.dataset.sub === ui.activeSub;
       x.className = `sub-btn px-2 py-0.5 rounded-md font-semibold cursor-pointer ${on ? 'bg-[var(--primary)] text-[var(--primary-foreground)] border-0' : 'bg-[var(--secondary)] text-[var(--secondary-foreground)] border border-[var(--border)]'}`;
     });
+    if ($('subLegend')) {
+      $('subLegend').textContent = ui.activeSub === 'score'
+        ? '±45 Strong · ±21 Mod'
+        : ui.activeSub === 'rsiadx'
+          ? 'Blue: RSI(14) · Amber: ADX(14)'
+          : ui.activeSub === 'iv'
+            ? '▲ Magenta/Amber = IV Increase · ▼ Cyan = IV Crush'
+            : 'Green: Put Writing · Red: Call Writing';
+    }
     drawSubChart();
   }));
   function activateAnalyticsTab(tabName, scrollToPanel = false) {
@@ -9335,12 +9849,24 @@
         smHtml += `<div class="mt-1 pt-1 border-t border-[var(--border)]"><span style="background:rgba(245,158,11,0.22);color:var(--warning);padding:1px 5px;border-radius:3px;font-weight:800;font-size:10px">${bSm.zone.label}</span><div class="text-[10.5px] text-[var(--foreground)] mt-0.5 leading-snug">🧠 ${bSm.zone.psych}</div></div>`;
       }
     }
+    let ivHtml = '';
+    const bIv = ui.lastMainIv && ui.lastMainIv.byBar ? ui.lastMainIv.byBar[idx] : null;
+    if (bIv) {
+      const sc = bIv.sessChg || 0;
+      const d1 = bIv.d1 || 0;
+      const rising = d1 >= 0.04 || sc >= 0.05;
+      const ivClr = rising ? '#e879f9' : (sc <= -0.05 ? '#38bdf8' : 'var(--foreground)');
+      const tag = bIv.surging ? ' <span style="background:#d946ef;color:#fff;padding:0 4px;border-radius:3px;font-weight:800;font-size:9.5px">⚡ IV INCREASE</span>' : '';
+      const skewTxt = (!vp.isOpt && bIv.ceIv && bIv.peIv) ? ` · CE ${bIv.ceIv.toFixed(1)}% / PE ${bIv.peIv.toFixed(1)}%` : '';
+      ivHtml = `<div style="color:${ivClr}"><b>${vp.isOpt ? 'Option IV' : 'ATM IV'}: ${bIv.iv.toFixed(1)}%</b> (1b ${d1 >= 0 ? '+' : ''}${d1.toFixed(2)} · Sess ${sc >= 0 ? '+' : ''}${sc.toFixed(2)})${skewTxt}${tag}</div>`;
+    }
     tip.classList.toggle('align-right', cx < vp.padL + vp.plotW * 0.45);
     tip.classList.remove('hidden');
     tip.innerHTML = `<div><strong>${c.date ? fmtDateFull(c.date) + ' · ' : ''}${c.timestamp} IST (${fmtTf(vp.tfMin)})</strong> ${sigHtml} <span class="text-[var(--muted-foreground)]">@ ${pfx}${fmt(vp.priceFromY(cy), 1)}</span></div>
       ${vp.isOpt && vp.spec ? `<div style="color:var(--primary);font-weight:700">${vp.spec.contract} (${vp.spec.moneyness})</div>` : ''}
       <div class="text-[var(--muted-foreground)]">O ${pfx}${fmt(c.open, 1)} H ${pfx}${fmt(c.high, 1)} L ${pfx}${fmt(c.low, 1)} C <b class="text-[var(--foreground)]">${pfx}${fmt(c.close, 1)}</b></div>
       <div class="text-[var(--muted-foreground)]">Score ${(m.score || 0).toFixed(1)} · RSI ${(m.rsi || 50).toFixed(0)} · ADX ${(m.adx || 20).toFixed(0)} · Vol ${fmtInt(c.volume || 0)}</div>
+      ${ivHtml}
       ${m.ce_snapshot ? `<div style="color:var(--success)">CE: ITM ${m.ce_snapshot.itm.strike} ₹${Math.round(m.ce_snapshot.itm.ltp)} · ATM ${m.ce_snapshot.atm.strike} ₹${Math.round(m.ce_snapshot.atm.ltp)} · OTM ${m.ce_snapshot.otm.strike} ₹${Math.round(m.ce_snapshot.otm.ltp)}</div>` : ''}
       ${m.pe_snapshot ? `<div style="color:var(--error)">PE: ITM ${m.pe_snapshot.itm.strike} ₹${Math.round(m.pe_snapshot.itm.ltp)} · ATM ${m.pe_snapshot.atm.strike} ₹${Math.round(m.pe_snapshot.atm.ltp)} · OTM ${m.pe_snapshot.otm.strike} ₹${Math.round(m.pe_snapshot.otm.ltp)}</div>` : ''}${smHtml}`;
     redrawCharts();
@@ -10076,6 +10602,7 @@
   if ($('btnTwinRefresh')) $('btnTwinRefresh').addEventListener('click', (e) => refreshChartTarget('twins', e.currentTarget));
   if ($('btnRefreshMain')) $('btnRefreshMain').addEventListener('click', (e) => refreshChartTarget('main', e.currentTarget));
   $('chkTwinLevels').addEventListener('change', (e) => { ui.twinShowLevels = e.target.checked; drawAtmTwins(); });
+  if ($('chkTwinIv')) $('chkTwinIv').addEventListener('change', (e) => { ui.twinShowIv = e.target.checked; drawAtmTwins(); });
   $('chartPanel').addEventListener('mouseenter', () => { ui.chartFocus = true; });
   $('chartPanel').addEventListener('mouseleave', () => { ui.chartFocus = false; });
   applyTwinLayout(false);

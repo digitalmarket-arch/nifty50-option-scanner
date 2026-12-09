@@ -124,6 +124,7 @@
           <label><input type="checkbox" id="chkVol" checked /><span>Volume</span></label>
           <label><input type="checkbox" id="chkSignals" checked /><span>Signals</span></label>
           <label title="Annotate Institutional Bulk Buying/Selling, Consolidation Coils, Stoploss Hunting &amp; Trader Psychology Traps"><input type="checkbox" id="chkSmartMoney" checked /><span>Smart Money &amp; Psych</span></label>
+          <label title="Plot Implied Volatility (IV %) expansion ribbon &amp; ⚡ IV Increase surge markers on Index/Spot and Option charts"><input type="checkbox" id="chkIvOverlay" checked /><span style="color:#e879f9;font-weight:700">⚡ IV Increase</span></label>
         </div>
       </div>
 
@@ -173,6 +174,7 @@
             <span class="muted">C <b id="legC">--</b></span>
             <span class="muted"><span id="legVwapLbl">VWAP</span> <b id="legVwap">--</b></span>
             <span class="muted"><span id="legStLbl">ST</span> <b id="legSt">--</b></span>
+            <span class="muted" title="Implied Volatility &amp; session IV change for active Spot/Index or Option chart"><span id="legIvLbl">IV</span> <b id="legIv">--</b></span>
           </div>
           <span id="chartModeTag" class="status-pill warn-bg mono chart-selectable-text">SPOT + CE/PE SIGNALS</span>
         </div>
@@ -259,12 +261,13 @@
           </div>
         </div>
 
-        <div data-panel="subchart" data-panel-label="Sub-chart (Score · RSI · ΔOI)" style="display:flex;flex-direction:column;gap:inherit">
+        <div data-panel="subchart" data-panel-label="Sub-chart (Score · RSI · ΔOI · IV)" style="display:flex;flex-direction:column;gap:inherit">
         <div class="sub-bar chart-selectable-text">
           <div class="controls-group">
             <button data-sub="score" class="btn btn-sm btn-primary sub-btn">Composite Score</button>
             <button data-sub="rsiadx" class="btn btn-sm sub-btn">RSI (14) &amp; ADX (14)</button>
             <button data-sub="oiflow" class="btn btn-sm sub-btn">Intraday ΔOI Flow</button>
+            <button data-sub="iv" class="btn btn-sm sub-btn" title="Implied Volatility (IV %) curve &amp; ΔIV Expansion Histogram">⚡ IV &amp; ΔIV</button>
           </div>
           <div class="controls-group">
             <span id="subDateBadge" class="stream-date-pill mono muted">--</span>
@@ -297,8 +300,10 @@
               <div id="twinTfGroup" class="tf-pill-bar mono" role="group" aria-label="ATM Call and Put timeframe"></div>
               <span class="muted" title="ATM Straddle = CE + PE premium">Straddle <b id="atmStraddle">--</b></span>
               <span class="muted" title="CE premium minus PE premium">CE−PE <b id="atmSkew">--</b></span>
+              <span class="muted" title="ATM Implied Volatility &amp; session ΔIV increase/decrease">ATM IV <b id="atmTwinIv">--</b></span>
               <span class="muted" title="Which side's premium is gaining faster">Momentum <b id="atmMomentum">--</b></span>
               <label class="muted atm-chk"><input type="checkbox" id="chkTwinLevels" checked> SL/T1</label>
+              <label class="muted atm-chk" title="Show IV % expansion curve &amp; ⚡ IV Increase badges on ATM CE &amp; PE charts"><input type="checkbox" id="chkTwinIv" checked> <span style="color:#e879f9;font-weight:700">IV</span></label>
               <button type="button" id="btnTwinSyncPan" class="btn btn-sm twin-sync-btn on" title="Sync drag, pan &amp; zoom across ATM CE &amp; PE charts">🔗 Sync Drag</button>
               <span class="chart-ctrl-grp" role="group" aria-label="ATM charts horizontal zoom">
                 <button type="button" id="btnTwinZoomOut" class="chart-ctrl-btn" title="Contract candles / zoom out (more bars)">−</button>

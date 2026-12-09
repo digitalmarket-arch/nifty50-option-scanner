@@ -748,14 +748,33 @@ function getSpotSeriesForTf(data, tfMin) {
     if (!sigByBucket[k]) sigByBucket[k] = s;
   }
   const ev = data.evaluation || {};
+  const ceLiveIv = Number(data.live_moneyness?.ce?.atm?.iv || data.india_vix || 15);
+  const peLiveIv = Number(data.live_moneyness?.pe?.atm?.iv || data.india_vix || 15.4);
+  const atmLiveIv = Number(((ceLiveIv + peLiveIv) / 2).toFixed(2));
+  const atmPath = synthesizeAnchoredIvPath(candles, atmLiveIv, null);
+  const cePath = synthesizeAnchoredIvPath(candles, ceLiveIv, 'CE');
+  const pePath = synthesizeAnchoredIvPath(candles, peLiveIv, 'PE');
+  let sessOpenIv = atmPath[0] || atmLiveIv;
+  let prevD = '';
   const meta = candles.map((c, i) => {
-    const sg = sigByBucket[`${c.date || sDate}|${c.timestamp}`];
+    const cDate = c.date || sDate;
+    if (i === 0 || (prevD && cDate !== prevD)) sessOpenIv = atmPath[i] || atmLiveIv;
+    const sameD = i > 0 && prevD === cDate;
+    prevD = cDate;
+    const sg = sigByBucket[`${cDate}|${c.timestamp}`];
     const r = rsiArr[i] || 50, sdir = stObj.dirs[i] || 1, vw = vwap[i] || c.close;
     const sc = sg ? sg.score : (i === candles.length - 1 && Number.isFinite(ev.composite_score) ? ev.composite_score : Math.max(-95, Math.min(95, (r - 50) * 1.4 + (c.close >= vw ? 14 : -14) + (sdir === 1 ? 15 : -15))));
+    const aIv = atmPath[i] || atmLiveIv;
+    const pIv = sameD ? (atmPath[i - 1] || aIv) : aIv;
     return {
       vwap: vw, supertrend: stObj.st[i] || c.close, supertrend_dir: sdir,
       score: Number(sc.toFixed(1)), rsi: r, adx: 20 + Math.min(35, Math.abs(r - 50) * 0.9),
-      net_oi_l: Number((sc * 0.4).toFixed(1)), signal: sg ? sg.signal : null, option_prices: sg ? sg.option_prices : null,
+      net_oi_l: Number((sc * 0.4).toFixed(1)),
+      atm_iv: aIv, ce_iv: cePath[i] || ceLiveIv, pe_iv: pePath[i] || peLiveIv,
+      india_vix: Number(((Number(data.india_vix || atmLiveIv)) + (aIv - atmLiveIv) * 0.85).toFixed(2)),
+      iv_chg: Number((aIv - pIv).toFixed(2)),
+      iv_sess_chg: Number((aIv - sessOpenIv).toFixed(2)),
+      signal: sg ? sg.signal : null, option_prices: sg ? sg.option_prices : null,
     };
   });
   return { candles, meta };
@@ -774,6 +793,423 @@ function solveIvJs(marketPrice, spot, strike, tYears, optType) {
   return 0.5 * (lo + hi);
 }
 
+function synthesizeAnchoredIvPath(candles, targetIv, optType = null, baseSeries = null) {
+  const n = candles ? candles.length : 0;
+  if (!n) return [];
+  const tgt = Math.max(6, Math.min(95, Number(targetIv) || 15.0));
+  if (n === 1) return [Number(tgt.toFixed(2))];
+  const ranges = candles.map(c => (Math.max(c.high, c.low) - Math.min(c.high, c.low)) / Math.max(Math.abs(c.close || 1), 1));
+  const vols = candles.map(c => Math.max(1, Number(c.volume || 0)));
+  const avgRng = ranges.reduce((a, b) => a + b, 0) / n || 0.0025;
+  const avgVol = vols.reduce((a, b) => a + b, 0) / n || 1;
+  const raw = [];
+  let ema = 0;
+  for (let i = 0; i < n; i++) {
+    const c = candles[i];
+    const baseV = (Array.isArray(baseSeries) && i < baseSeries.length && Number.isFinite(Number(baseSeries[i]))) ? Number(baseSeries[i]) : null;
+    const relR = ranges[i] / Math.max(avgRng, 1e-5);
+    const relV = vols[i] / Math.max(avgVol, 1);
+    const ret = (c.close - c.open) / Math.max(Math.abs(c.open || 1), 1);
+    const rngImp = Math.max(-0.55, Math.min(1.85, (relR - 0.92) * 0.58 + (relV - 1.0) * 0.24));
+    let skewImp;
+    if (optType === 'CE') skewImp = ret > 0 ? Math.min(0.95, ret * 145) : Math.max(-0.4, ret * 55);
+    else if (optType === 'PE') skewImp = Math.max(-0.35, Math.min(1.25, -ret * 180));
+    else skewImp = Math.max(-0.3, Math.min(1.05, -ret * 120 + Math.abs(ret) * 48));
+    const imp = rngImp + skewImp;
+    ema = i === 0 ? imp : ema * 0.62 + imp * 0.38;
+    raw.push(baseV != null ? (baseV + ema * 0.42) : (tgt + ema * 0.95));
+  }
+  const shift = tgt - raw[n - 1];
+  return raw.map(v => Number(Math.max(6, Math.min(95, v + shift)).toFixed(2)));
+}
+
+function computeIvSeries(candles, meta, optSpec = null, data = null) {
+  const n = candles ? candles.length : 0;
+  if (!n) {
+    return {
+      isOpt: Boolean(optSpec), iv: [], ceIv: [], peIv: [], d1: [], d3: [], d3Pct: [],
+      sessOpen: 15, sessChg: [], sessChgPct: [], liveIv: 15, liveD1: 0, liveSessChg: 0,
+      liveSessChgPct: 0, surges: [], byBar: {},
+    };
+  }
+  const isOpt = Boolean(optSpec);
+  const optType = optSpec ? optSpec.option_type : null;
+  const ceLive = Number(data?.live_moneyness?.ce?.atm?.iv || data?.india_vix || 15);
+  const peLive = Number(data?.live_moneyness?.pe?.atm?.iv || data?.india_vix || 15.4);
+  const fallbackLive = isOpt
+    ? Number(optSpec.iv || (optType === 'CE' ? ceLive : peLive) || 15)
+    : Number(((ceLive + peLive) / 2).toFixed(2));
+
+  let iv = [];
+  let ceIv = [];
+  let peIv = [];
+  if (isOpt) {
+    const hasCandleIv = candles.every(c => Number.isFinite(Number(c.iv)) && Number(c.iv) > 0);
+    const minC = hasCandleIv ? Math.min(...candles.map(c => Number(c.iv))) : 0;
+    const maxC = hasCandleIv ? Math.max(...candles.map(c => Number(c.iv))) : 0;
+    if (hasCandleIv && maxC - minC > 0.02) {
+      iv = candles.map(c => Number(Number(c.iv).toFixed(2)));
+    } else {
+      iv = synthesizeAnchoredIvPath(candles, fallbackLive, optType);
+    }
+  } else {
+    const hasMetaIv = Array.isArray(meta) && meta.length === n && meta.every(m => m && Number.isFinite(Number(m.atm_iv)) && Number(m.atm_iv) > 0);
+    const minM = hasMetaIv ? Math.min(...meta.map(m => Number(m.atm_iv))) : 0;
+    const maxM = hasMetaIv ? Math.max(...meta.map(m => Number(m.atm_iv))) : 0;
+    if (hasMetaIv && maxM - minM > 0.02) {
+      iv = meta.map(m => Number(Number(m.atm_iv).toFixed(2)));
+      ceIv = meta.map(m => Number(Number(m.ce_iv || m.atm_iv).toFixed(2)));
+      peIv = meta.map(m => Number(Number(m.pe_iv || m.atm_iv).toFixed(2)));
+    } else {
+      iv = synthesizeAnchoredIvPath(candles, fallbackLive, null);
+      ceIv = synthesizeAnchoredIvPath(candles, ceLive, 'CE');
+      peIv = synthesizeAnchoredIvPath(candles, peLive, 'PE');
+    }
+  }
+
+  let sessStart = 0;
+  for (let i = n - 1; i > 0; i--) {
+    const curD = candles[i].date || '';
+    const prvD = candles[i - 1].date || '';
+    if ((curD && prvD && curD !== prvD) || candles[i].timestamp < candles[i - 1].timestamp) {
+      sessStart = i;
+      break;
+    }
+  }
+  const d1 = new Array(n).fill(0);
+  const d3 = new Array(n).fill(0);
+  const d3Pct = new Array(n).fill(0);
+  const sessChg = new Array(n).fill(0);
+  const sessChgPct = new Array(n).fill(0);
+  const byBar = {};
+  let curSessOpen = iv[0];
+  for (let i = 0; i < n; i++) {
+    const sameD = i > 0 && (!candles[i].date || !candles[i - 1].date || candles[i].date === candles[i - 1].date) && candles[i].timestamp >= candles[i - 1].timestamp;
+    if (!sameD) curSessOpen = iv[i];
+    d1[i] = sameD ? Number((iv[i] - iv[i - 1]).toFixed(2)) : 0;
+    const b3 = Math.max(sameD ? Math.max(0, i - 3) : i, i >= sessStart ? sessStart : 0);
+    d3[i] = Number((iv[i] - iv[b3]).toFixed(2));
+    d3Pct[i] = Number(((d3[i] / Math.max(iv[b3], 1)) * 100).toFixed(1));
+    sessChg[i] = Number((iv[i] - curSessOpen).toFixed(2));
+    sessChgPct[i] = Number(((sessChg[i] / Math.max(curSessOpen, 1)) * 100).toFixed(1));
+    byBar[i] = {
+      iv: iv[i],
+      ceIv: ceIv[i] ?? null,
+      peIv: peIv[i] ?? null,
+      d1: d1[i],
+      d3: d3[i],
+      d3Pct: d3Pct[i],
+      sessChg: sessChg[i],
+      sessChgPct: sessChgPct[i],
+      expanding: d1[i] >= 0.04,
+      surging: d1[i] >= 0.20 || d3[i] >= 0.42,
+    };
+  }
+
+  // Detect clearest IV-Increase surge peaks (spaced >= 5 bars apart so labels stay crisp)
+  const rawCands = [];
+  for (let i = 2; i < n; i++) {
+    const score = d1[i] * 1.45 + Math.max(0, d3[i]) * 0.72;
+    const isPeak = (i === n - 1 || d1[i] >= d1[i + 1] - 0.02) && d1[i] > 0.06;
+    if (isPeak && (d1[i] >= 0.16 || d3[i] >= 0.34)) {
+      const c = candles[i];
+      const upBar = c.close >= c.open;
+      let context;
+      if (isOpt) {
+        context = upBar ? 'Vega Tailwind (+ΔIV)' : 'IV Bid Cushion';
+      } else {
+        const rngPct = ((c.high - c.low) / Math.max(c.close, 1)) * 100;
+        context = !upBar ? 'Put Panic IV ↑' : (rngPct > 0.24 ? 'Breakout Call IV ↑' : 'Pre-Move IV Coil ↑');
+      }
+      const strong = d1[i] >= 0.35 || d3[i] >= 0.75;
+      const dispDelta = d3[i] > d1[i] * 1.15 ? d3[i] : d1[i];
+      rawCands.push({
+        idx: i,
+        score,
+        iv: iv[i],
+        d1: d1[i],
+        d3: d3[i],
+        dispDelta: Number(dispDelta.toFixed(2)),
+        dispPct: d3[i] > d1[i] * 1.15 ? d3Pct[i] : Number(((d1[i] / Math.max(iv[i - 1], 1)) * 100).toFixed(1)),
+        strong,
+        context,
+        shortTxt: `⚡ IV↑ +${dispDelta.toFixed(1)}`,
+        line1: `${strong ? '⚡ IV SURGE' : '⚡ IV ↑'} +${dispDelta.toFixed(2)}%`,
+        line2: `IV ${iv[i].toFixed(1)}% · ${context}`,
+      });
+    }
+  }
+  rawCands.sort((a, b) => b.score - a.score);
+  const surges = [];
+  for (const cand of rawCands) {
+    if (surges.some(s => Math.abs(s.idx - cand.idx) < 5)) continue;
+    surges.push(cand);
+    if (surges.length >= 6) break;
+  }
+  surges.sort((a, b) => a.idx - b.idx);
+
+  return {
+    isOpt,
+    iv,
+    ceIv,
+    peIv,
+    d1,
+    d3,
+    d3Pct,
+    sessOpen: iv[sessStart] ?? iv[0],
+    sessChg,
+    sessChgPct,
+    liveIv: iv[n - 1],
+    liveD1: d1[n - 1],
+    liveSessChg: sessChg[n - 1],
+    liveSessChgPct: sessChgPct[n - 1],
+    surges,
+    byBar,
+  };
+}
+
+function drawIvOverlayRibbon(ctx, vp, col, ivInfo, scene, cfg, opts = {}) {
+  if (!ivInfo || !ivInfo.iv || ivInfo.iv.length < 2) return null;
+  const { startIdx, endIdx, padL, padR, padT, padB, w, h, plotH, xOfBar } = vp;
+  const plotBottom = h - padB;
+  const compact = Boolean(opts.compact);
+  const bandH = Math.max(compact ? 26 : 38, Math.round(plotH * (compact ? 0.24 : 0.23)));
+  const bandBottom = plotBottom - 2;
+  const bandTop = Math.max(padT + 14, bandBottom - bandH);
+
+  let loIv = Infinity, hiIv = -Infinity;
+  for (let i = startIdx; i < endIdx; i++) {
+    const v = ivInfo.iv[i];
+    if (v < loIv) loIv = v;
+    if (v > hiIv) hiIv = v;
+  }
+  if (!Number.isFinite(loIv)) return null;
+  const span = Math.max(hiIv - loIv, 0.8);
+  const minIv = loIv - span * 0.14;
+  const maxIv = hiIv + span * 0.18;
+  const yIv = (v) => bandBottom - ((v - minIv) / Math.max(maxIv - minIv, 0.1)) * (bandBottom - bandTop);
+
+  const lineId = opts.lineId || 'ind:iv_curve';
+  const lblId = opts.lblId || 'lbl:iv_now';
+  const lineCfg = resolveLineCfg(cfg, lineId, '#e879f9', compact ? 1.5 : 1.9, 'solid');
+  if (lineCfg.hidden) return null;
+
+  ctx.save();
+  // Subtle session-open IV reference line inside the ribbon
+  if (ivInfo.sessOpen >= minIv && ivInfo.sessOpen <= maxIv) {
+    const yOpen = Math.round(yIv(ivInfo.sessOpen)) + 0.5;
+    ctx.strokeStyle = 'rgba(217, 70, 239, 0.26)';
+    ctx.lineWidth = 1;
+    ctx.setLineDash([3, 3]);
+    ctx.beginPath();
+    ctx.moveTo(padL, yOpen);
+    ctx.lineTo(w - padR, yOpen);
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+
+  const pts = [];
+  for (let i = startIdx; i < endIdx; i++) {
+    const x = xOfBar(i);
+    const y = yIv(ivInfo.iv[i]);
+    pts.push([x, y]);
+    if (i > startIdx) {
+      const px = xOfBar(i - 1);
+      const py = yIv(ivInfo.iv[i - 1]);
+      const d = ivInfo.iv[i] - ivInfo.iv[i - 1];
+      const rising = d > 0.015;
+      const sharp = d >= 0.20;
+
+      // Highlight IV INCREASE segments with glowing magenta/amber area fill
+      ctx.beginPath();
+      ctx.moveTo(px, py);
+      ctx.lineTo(x, y);
+      ctx.lineTo(x, bandBottom);
+      ctx.lineTo(px, bandBottom);
+      ctx.closePath();
+      if (sharp) {
+        ctx.fillStyle = 'rgba(245, 158, 11, 0.30)';
+      } else if (rising) {
+        ctx.fillStyle = 'rgba(217, 70, 239, 0.22)';
+      } else {
+        ctx.fillStyle = 'rgba(148, 163, 184, 0.05)';
+      }
+      ctx.fill();
+
+      ctx.beginPath();
+      ctx.moveTo(px, py);
+      ctx.lineTo(x, y);
+      ctx.strokeStyle = sharp ? '#fbbf24' : (rising ? lineCfg.color : 'rgba(168, 85, 247, 0.45)');
+      ctx.lineWidth = rising ? lineCfg.width + (sharp ? 0.5 : 0.15) : Math.max(1, lineCfg.width - 0.55);
+      ctx.setLineDash(rising ? lineCfg.dash : [3, 2]);
+      ctx.stroke();
+
+      if (sharp) {
+        ctx.setLineDash([]);
+        ctx.fillStyle = '#fbbf24';
+        ctx.beginPath();
+        ctx.arc(x, y, compact ? 2.4 : 3.0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+  }
+  ctx.setLineDash([]);
+  ctx.restore();
+
+  let pillRect = null;
+  if (scene) {
+    const lastIdx = endIdx - 1;
+    const chg = ivInfo.sessChg[lastIdx] || 0;
+    const sign = chg >= 0 ? '+' : '';
+    const title = opts.title || (ivInfo.isOpt ? 'Option Implied Volatility (IV %)' : 'NIFTY ATM IV / VIX (%)');
+    scene.items.push({
+      id: lineId,
+      styleKey: lineId,
+      kind: 'line',
+      title,
+      text: `${title}: ${ivInfo.iv[lastIdx].toFixed(1)}% (Sess ${sign}${chg.toFixed(2)} pts · 1b ${ivInfo.d1[lastIdx] >= 0 ? '+' : ''}${ivInfo.d1[lastIdx].toFixed(2)})`,
+      color: lineCfg.color,
+      width: lineCfg.width,
+      dash: lineCfg.dashName,
+      points: pts,
+    });
+
+    // Right-edge compact IV value tag (selectable + draggable)
+    const lCfg = resolveLabelCfg(cfg, lblId, 'cat:iv', chg >= 0.05 ? '#d946ef' : (chg <= -0.05 ? '#38bdf8' : '#a855f7'));
+    if (!lCfg.hidden && pts.length) {
+      const [lx, ly] = pts[pts.length - 1];
+      const arrow = chg > 0.03 ? '▲' : chg < -0.03 ? '▼' : '•';
+      const pillTxt = lCfg.customText || `IV ${ivInfo.iv[lastIdx].toFixed(1)}% ${arrow}${sign}${chg.toFixed(1)}`;
+      ctx.save();
+      const fs = compact ? 8.5 : 9.5;
+      ctx.font = `700 ${fs}px ui-monospace, monospace`;
+      const bw = Math.ceil(ctx.measureText(pillTxt).width) + 9;
+      const bh = compact ? 13 : 15;
+      const bx = Math.max(padL + 2, Math.min(w - padR - bw - 3, Math.min(lx + 4, w - padR - bw - 4) + lCfg.dx));
+      const by = Math.max(bandTop, Math.min(bandBottom - bh, ly - bh / 2 + lCfg.dy));
+      pillRect = { x: bx, y: by, w: bw, h: bh };
+      ctx.fillStyle = lCfg.color;
+      ctx.globalAlpha = 0.90;
+      ctx.beginPath();
+      ctx.roundRect(bx, by, bw, bh, 3);
+      ctx.fill();
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = '#ffffff';
+      ctx.textAlign = 'center';
+      ctx.fillText(pillTxt, bx + bw / 2, by + (compact ? 9.5 : 11));
+      ctx.restore();
+      scene.items.push({
+        id: lblId,
+        kind: 'label',
+        categoryKey: 'cat:iv',
+        title,
+        text: `${title}: ${ivInfo.iv[lastIdx].toFixed(1)}% (${arrow}${sign}${chg.toFixed(2)} pts vs open)`,
+        customText: lCfg.customText,
+        color: lCfg.color,
+        scale: lCfg.rawScale,
+        rect: pillRect,
+      });
+      scene.domLabels.push({ id: lblId, x: bx, y: by, text: pillTxt, color: lCfg.color, bg: lCfg.color });
+    }
+  }
+  return { yIv, bandTop, bandBottom, pillRect };
+}
+
+function drawIvSurgeBadges(ctx, vp, ivInfo, placedBoxes, boxHits, scene, cfg, opts = {}) {
+  if (!ivInfo || !ivInfo.surges || !ivInfo.surges.length) return;
+  const { startIdx, endIdx, padL, padR, padT, padB, w, h, xOfBar, yOf } = vp;
+  const plotBottom = h - padB;
+  const compact = Boolean(opts.compact);
+  const maxBadges = opts.maxBadges || (compact ? 2 : 3);
+  const cs = vp.dispCandles || vp.dispCs || vp.rawCandles || vp.cs;
+  const rawCs = vp.rawCandles || vp.cs || cs;
+  const visSurges = ivInfo.surges
+    .filter(s => s.idx >= startIdx && s.idx < endIdx)
+    .sort((a, b) => b.score - a.score)
+    .slice(0, maxBadges);
+
+  for (const s of visSurges) {
+    const c = cs[s.idx];
+    const rc = rawCs[s.idx] || c;
+    if (!c) continue;
+    const id = `${opts.idPrefix || 'iv:surge'}:${rc.timestamp}`;
+    const bgDefault = s.strong ? '#d946ef' : '#a855f7';
+    const lCfg = resolveLabelCfg(cfg, id, 'cat:iv', bgDefault);
+    if (lCfg.hidden) continue;
+    const x = xOfBar(s.idx);
+    const l1 = lCfg.customText || (compact ? s.shortTxt : s.line1);
+    const l2 = (!compact && !lCfg.customText) ? s.line2 : '';
+    ctx.save();
+    const f1 = Math.max(8, Math.round((compact ? 8.5 : 9.5) * lCfg.scale));
+    const f2 = Math.max(7.5, Math.round(8.2 * lCfg.scale));
+    ctx.font = `700 ${f1}px ui-monospace, monospace`;
+    const w1 = ctx.measureText(l1).width;
+    ctx.font = `600 ${f2}px ui-monospace, monospace`;
+    const w2 = l2 ? ctx.measureText(l2).width : 0;
+    const bw = Math.ceil(Math.max(w1, w2)) + (compact ? 8 : 12);
+    const bh = l2 ? Math.round(f1 + f2 + 9) : Math.round(f1 + 6);
+    const bx0 = Math.max(padL + 2, Math.min(w - padR - bw - 2, x - bw / 2));
+
+    let chosenY = null;
+    const topAnchor = yOf(c.high) - bh - 6;
+    const botAnchor = yOf(c.low) + 6;
+    for (let k = 0; k < 4 && chosenY == null; k++) {
+      for (const cand of [topAnchor - k * (bh + 4), botAnchor + k * (bh + 4)]) {
+        if (cand < padT + 2 || cand + bh > plotBottom - 2) continue;
+        if (!boxHits(bx0, cand, bw, bh)) { chosenY = cand; break; }
+      }
+    }
+    if (chosenY == null) { ctx.restore(); continue; }
+    const bx = Math.max(padL + 1, Math.min(w - padR - bw - 1, bx0 + lCfg.dx));
+    const by = Math.max(padT + 1, Math.min(plotBottom - bh - 1, chosenY + lCfg.dy));
+    placedBoxes.push({ x: bx, y: by, w: bw, h: bh });
+
+    const above = by + bh <= yOf(c.high) + 4;
+    const tipY = above ? yOf(c.high) - 2 : yOf(c.low) + 2;
+    const joinY = above ? by + bh : by;
+    ctx.strokeStyle = lCfg.color;
+    ctx.lineWidth = 1.1;
+    ctx.globalAlpha = 0.85;
+    ctx.beginPath();
+    ctx.moveTo(x, tipY);
+    ctx.lineTo(Math.max(bx + 4, Math.min(bx + bw - 4, x)), joinY);
+    ctx.stroke();
+
+    ctx.fillStyle = lCfg.color;
+    ctx.globalAlpha = 0.92;
+    ctx.beginPath();
+    ctx.roundRect(bx, by, bw, bh, 4);
+    ctx.fill();
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = '#ffffff';
+    ctx.textAlign = 'center';
+    ctx.font = `700 ${f1}px ui-monospace, monospace`;
+    ctx.fillText(l1, bx + bw / 2, by + (l2 ? f1 + 2 : bh / 2 + f1 * 0.34));
+    if (l2) {
+      ctx.font = `600 ${f2}px ui-monospace, monospace`;
+      ctx.fillStyle = 'rgba(255,255,255,0.92)';
+      ctx.fillText(l2, bx + bw / 2, by + f1 + f2 + 4.5);
+    }
+    ctx.restore();
+
+    if (scene) {
+      const fullTxt = `${s.line1} (${s.dispPct >= 0 ? '+' : ''}${s.dispPct}%) · ${s.line2} · ${rc.timestamp} IST`;
+      scene.items.push({
+        id,
+        kind: 'label',
+        categoryKey: 'cat:iv',
+        title: 'IV Expansion / Increase Surge',
+        text: fullTxt,
+        customText: lCfg.customText,
+        color: lCfg.color,
+        scale: lCfg.rawScale,
+        rect: { x: bx, y: by, w: bw, h: bh },
+      });
+      scene.domLabels.push({ id, x: bx, y: by, text: l1, color: lCfg.color, bg: lCfg.color });
+    }
+  }
+}
+
 function getOptionSpecForTf(data, key, tfMin) {
   if (!data || !data.option_charts || !data.option_charts[key]) return null;
   const baseSpec = data.option_charts[key];
@@ -785,7 +1221,8 @@ function getOptionSpecForTf(data, key, tfMin) {
   const [side, mon] = String(key).split('_');
   const leg = data.live_moneyness?.[side]?.[mon] || baseSpec;
   const targetLtp = Math.max(0.05, Number(baseSpec.ltp || leg.ltp || 0.05));
-  const vol0 = Math.max(Number(leg.iv || 15) / 100, 0.04);
+  const legIvLive = Number(Number(leg.iv || baseSpec.iv || data.india_vix || 15).toFixed(2));
+  const vol0 = Math.max(legIvLive / 100, 0.04);
   const tY = Math.max(Number(data.dte_days || 5), 0.15) / 365;
   const { candles: spotCs } = getSpotSeriesForTf(data, tf);
   if (!spotCs.length) return { ...baseSpec, candles: [] };
@@ -798,14 +1235,17 @@ function getOptionSpecForTf(data, key, tfMin) {
   const effVol = Math.max(solveIvJs(targetLtp, Math.max(1, lastSpot + uShift), baseSpec.strike, tY, baseSpec.option_type), 0.04);
   const pLast = bsPriceJs(Math.max(1, lastSpot + uShift), baseSpec.strike, tY, effVol, baseSpec.option_type);
   const remAdj = targetLtp - pLast;
+  const ivPath = synthesizeAnchoredIvPath(spotCs, legIvLive, baseSpec.option_type);
 
   const cs = [];
   let prevDate = '', prevMins = -1;
+  let sessOpenIv = ivPath[0] || legIvLive;
   for (let idx = 0; idx < spotCs.length; idx++) {
     const c = spotCs[idx];
     const cDate = c.date || sDate;
     const curMins = hhmmToMins(c.timestamp);
     const sameSess = cs.length > 0 && (!prevDate || cDate === prevDate) && (prevMins < 0 || curMins >= prevMins);
+    if (!sameSess) sessOpenIv = ivPath[idx] || legIvLive;
     const uO = Math.max(1, c.open + uShift), uC = Math.max(1, c.close + uShift);
     const uH = Math.max(1, c.high + uShift), uL = Math.max(1, c.low + uShift);
     const po = Math.max(0.05, bsPriceJs(uO, baseSpec.strike, tY, effVol, baseSpec.option_type) + remAdj);
@@ -814,6 +1254,8 @@ function getOptionSpecForTf(data, key, tfMin) {
     const pl = Math.max(0.05, bsPriceJs(baseSpec.option_type === 'CE' ? uL : uH, baseSpec.strike, tY, effVol, baseSpec.option_type) + remAdj);
     const o = sameSess ? cs[cs.length - 1].close : Number(po.toFixed(2));
     const cl = idx === spotCs.length - 1 ? Number(targetLtp.toFixed(2)) : Number(pc.toFixed(2));
+    const curIv = ivPath[idx] || legIvLive;
+    const prevIv = sameSess && idx > 0 ? (ivPath[idx - 1] || curIv) : curIv;
     cs.push({
       date: cDate,
       timestamp: c.timestamp,
@@ -822,11 +1264,15 @@ function getOptionSpecForTf(data, key, tfMin) {
       low: Number(Math.max(0.05, Math.min(o, cl, pl)).toFixed(2)),
       close: cl,
       volume: Math.round((c.volume || 0) * (baseSpec.moneyness === 'ATM' ? 0.45 : 0.28)),
+      iv: curIv,
+      iv_chg: Number((curIv - prevIv).toFixed(2)),
+      iv_sess_chg: Number((curIv - sessOpenIv).toFixed(2)),
     });
     prevDate = cDate;
     if (curMins >= 0) prevMins = curMins;
   }
-  return { ...baseSpec, candles: cs };
+  const lastC = cs[cs.length - 1] || { iv: legIvLive, iv_chg: 0, iv_sess_chg: 0 };
+  return { ...baseSpec, iv: legIvLive, iv_chg: lastC.iv_chg, iv_sess_chg: lastC.iv_sess_chg, candles: cs };
 }
 
 function findBarIdxForHover(candles, ui, tfMin) {
@@ -2429,6 +2875,16 @@ function drawMainChart(canvas, data, ui) {
     ctx.globalAlpha = 1;
   }
 
+  // IV Expansion / Increase Overlay Ribbon (works on BOTH Index/Spot & Option charts)
+  const mainIvInfo = computeIvSeries(rawCandles, meta, isOptionChart ? optSpec : null, data);
+  ui.lastMainIv = mainIvInfo;
+  const mainIvRib = ui.showIv !== false ? drawIvOverlayRibbon(ctx, vp, col, mainIvInfo, scene, cfg, {
+    compact: false,
+    lineId: 'ind:iv_curve',
+    lblId: 'lbl:iv_now',
+    title: isOptionChart && optSpec ? `${optSpec.contract} IV (%)` : 'NIFTY ATM IV / VIX (%)',
+  }) : null;
+
   // Smart Money Background Zones
   if (ui.showSmartMoney !== false) {
     drawSmartMoneyZones(ctx, vp, col, sm, ui.smartFilter || 'all', scene, cfg);
@@ -2753,7 +3209,7 @@ function drawMainChart(canvas, data, ui) {
   // =========================================================================
   // ON-CHART SIGNAL MARKERS WITH CE / PE ITM · ATM · OTM PRICES (SELECTABLE & DRAGGABLE)
   // =========================================================================
-  const placedBoxes = [];
+  const placedBoxes = mainIvRib && mainIvRib.pillRect ? [mainIvRib.pillRect] : [];
   const boxHits = (bx, by, bw, bh) => placedBoxes.some((p) =>
     bx < p.x + p.w + 4 && bx + bw + 4 > p.x && by < p.y + p.h + 3 && by + bh + 3 > p.y);
   const plotTop = padT + 2;
@@ -2885,6 +3341,13 @@ function drawMainChart(canvas, data, ui) {
 
   if (ui.showSmartMoney !== false) {
     drawSmartMoneyCallouts(ctx, vp, col, sm, placedBoxes, boxHits, plotTop, plotBottom, ui.smartFilter || 'all', scene, cfg);
+  }
+  if (ui.showIv !== false) {
+    drawIvSurgeBadges(ctx, vp, mainIvInfo, placedBoxes, boxHits, scene, cfg, {
+      compact: false,
+      maxBadges: 3,
+      idPrefix: isOptionChart ? `iv:${ui.chartInstrument}` : 'iv:spot',
+    });
   }
 
   ctx.restore(); // end main plot clip
@@ -3170,6 +3633,109 @@ function drawSubChart(canvas, data, ui) {
       j === 0 ? ctx.moveTo(xOf(j), yOf(v)) : ctx.lineTo(xOf(j), yOf(v));
     }
     ctx.stroke();
+  } else if (ui.activeSub === 'iv') {
+    const isOpt = Boolean(ui.chartInstrument && ui.chartInstrument !== 'spot' && data.option_charts && data.option_charts[ui.chartInstrument]);
+    const optSpec = isOpt ? getOptionSpecForTf(data, ui.chartInstrument, subTf) : null;
+    const ivCs = isOpt && optSpec && optSpec.candles && optSpec.candles.length ? optSpec.candles : subCandles;
+    const ivInfo = computeIvSeries(ivCs, meta, isOpt ? optSpec : null, data);
+    const ivArr = ivInfo.iv || [];
+    const d1Arr = ivInfo.d1 || [];
+    const ceArr = ivInfo.ceIv || [];
+    const peArr = ivInfo.peIv || [];
+    let lo = Infinity, hi = -Infinity, maxD = 0.25;
+    for (let j = 0; j < len; j++) {
+      const idx = startIdx + j;
+      if (idx < ivArr.length) {
+        lo = Math.min(lo, ivArr[idx]);
+        hi = Math.max(hi, ivArr[idx]);
+        if (!isOpt && idx < ceArr.length && idx < peArr.length) {
+          lo = Math.min(lo, ceArr[idx], peArr[idx]);
+          hi = Math.max(hi, ceArr[idx], peArr[idx]);
+        }
+        maxD = Math.max(maxD, Math.abs(d1Arr[idx] || 0));
+      }
+    }
+    if (!Number.isFinite(lo)) { lo = 12; hi = 18; }
+    const padV = Math.max((hi - lo) * 0.16, 0.5);
+    const minV = Math.max(4, lo - padV);
+    const maxV = hi + padV;
+    const yIv = (v) => padT + ((maxV - v) / Math.max(maxV - minV, 0.2)) * plotH;
+    const yMid = padT + plotH * 0.54;
+    const bw = Math.max(3, (plotW / totalSlots) * 0.56);
+
+    // Subtle grid + right-axis IV % labels
+    for (const frac of [0, 0.5, 1]) {
+      const lv = maxV - frac * (maxV - minV);
+      const y = Math.round(yIv(lv)) + 0.5;
+      ctx.strokeStyle = col.border;
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(w - padR, y); ctx.stroke();
+      ctx.fillStyle = col.muted;
+      ctx.fillText(`${lv.toFixed(1)}%`, w - padR + 6, y + 4);
+    }
+    ctx.setLineDash([]);
+
+    // Session Open IV baseline
+    if (ivInfo.sessOpen >= minV && ivInfo.sessOpen <= maxV) {
+      const yBase = Math.round(yIv(ivInfo.sessOpen)) + 0.5;
+      ctx.strokeStyle = 'rgba(217, 70, 239, 0.35)';
+      ctx.setLineDash([3, 3]);
+      ctx.beginPath(); ctx.moveTo(padL, yBase); ctx.lineTo(w - padR, yBase); ctx.stroke();
+      ctx.setLineDash([]);
+    }
+
+    // ΔIV Expansion Histogram (UP = Magenta/Amber IV Increase, DOWN = Cyan IV Crush)
+    const barScaleH = plotH * 0.38;
+    for (let j = 0; j < len; j++) {
+      const idx = startIdx + j;
+      const d = idx < d1Arr.length ? d1Arr[idx] : 0;
+      const bh = Math.max(1.5, (Math.abs(d) / Math.max(maxD, 0.2)) * barScaleH);
+      ctx.fillStyle = d >= 0.20 ? '#f59e0b' : d > 0.01 ? '#e879f9' : '#38bdf8';
+      ctx.globalAlpha = d > 0.01 ? 0.62 : 0.30;
+      ctx.fillRect(xOf(j) - bw / 2, d >= 0 ? yMid - bh : yMid, bw, bh);
+    }
+    ctx.globalAlpha = 1;
+
+    // On Spot chart, overlay dashed CE IV (green) & PE IV (red) skew curves
+    if (!isOpt && ceArr.length === ivArr.length && peArr.length === ivArr.length) {
+      const drawSkew = (arr, clr) => {
+        ctx.save();
+        ctx.strokeStyle = clr; ctx.lineWidth = 1.1; ctx.globalAlpha = 0.65; ctx.setLineDash([3, 2]);
+        ctx.beginPath();
+        for (let j = 0; j < len; j++) {
+          const idx = startIdx + j;
+          if (idx >= arr.length) break;
+          j === 0 ? ctx.moveTo(xOf(j), yIv(arr[idx])) : ctx.lineTo(xOf(j), yIv(arr[idx]));
+        }
+        ctx.stroke();
+        ctx.restore();
+      };
+      drawSkew(ceArr, col.bull);
+      drawSkew(peArr, col.bear);
+    }
+
+    // Primary IV % curve (thick bright magenta/amber on rising segments)
+    for (let j = 1; j < len; j++) {
+      const idx = startIdx + j;
+      if (idx >= ivArr.length) break;
+      const rising = ivArr[idx] > ivArr[idx - 1] + 0.01;
+      ctx.strokeStyle = rising ? '#e879f9' : col.muted;
+      ctx.lineWidth = rising ? 2.1 : 1.3;
+      ctx.beginPath();
+      ctx.moveTo(xOf(j - 1), yIv(ivArr[idx - 1]));
+      ctx.lineTo(xOf(j), yIv(ivArr[idx]));
+      ctx.stroke();
+    }
+
+    if (typeof document !== 'undefined') {
+      const legEl = document.getElementById('subLegend');
+      if (legEl && ivArr.length) {
+        const sc = ivInfo.liveSessChg || 0;
+        const arrow = sc > 0.03 ? '▲' : sc < -0.03 ? '▼' : '•';
+        const tag = isOpt && optSpec ? optSpec.contract : 'ATM IV';
+        legEl.textContent = `${tag} ${ivInfo.liveIv.toFixed(1)}% (${arrow}${sc >= 0 ? '+' : ''}${sc.toFixed(2)} pts) · ▲ Magenta = IV Increase · ▼ Cyan = IV Crush`;
+      }
+    }
   } else {
     let maxA = 10;
     for (let j = 0; j < len; j++) maxA = Math.max(maxA, Math.abs((meta[startIdx + j] || { net_oi_l: 0 }).net_oi_l));
@@ -3500,11 +4066,19 @@ function drawAtmTwinChart(canvas, data, ui, key) {
   }
 
   const twinSm = ui.showSmartMoney !== false ? analyzeSmartMoneyAndPsych(cs, { isOpt: true }) : null;
+  const twinIvInfo = computeIvSeries(cs, meta, spec, data);
   const smFlt = ui.smartFilter || 'all';
   const smShow = (cat) => smFlt === 'all' || smFlt === cat;
 
   ctx.save();
   ctx.beginPath(); ctx.rect(padL, padT, plotW, vp.plotH); ctx.clip();
+
+  const twinIvRib = (ui.twinShowIv !== false && ui.showIv !== false) ? drawIvOverlayRibbon(ctx, vp, col, twinIvInfo, scene, cfg, {
+    compact: true,
+    lineId: `twin:${key}:iv_curve`,
+    lblId: `twin:${key}:iv_now`,
+    title: `${spec.contract} IV (%)`,
+  }) : null;
 
   if (twinSm) {
     const bwHalf = Math.max(2, (plotW / vp.totalSlots) * 0.42);
@@ -3632,7 +4206,7 @@ function drawAtmTwinChart(canvas, data, ui, key) {
     }
   }
 
-  const twinPlaced = [];
+  const twinPlaced = twinIvRib && twinIvRib.pillRect ? [twinIvRib.pillRect] : [];
   const twinHit = (bx, by, bw2, bh2) => twinPlaced.some(p => !(bx + bw2 + 3 < p.x || bx - 3 > p.x + p.w || by + bh2 + 2 < p.y || by - 2 > p.y + p.h));
   ctx.font = '700 9px sans-serif'; ctx.textAlign = 'center';
   for (let i = startIdx; i < endIdx; i++) {
@@ -3703,6 +4277,13 @@ function drawAtmTwinChart(canvas, data, ui, key) {
       scene.items.push({ id: smId, kind: 'label', categoryKey: `cat:${ev.category}`, title: ev.psychTitle || 'Smart Money', text: `${spec.contract} ${ev.line1} (${cs[ev.idx].timestamp} IST)`, customText: lCfg.customText, color: lCfg.color, scale: lCfg.rawScale, rect: { x: bx, y: by, w: bw2, h: bh2 } });
       scene.domLabels.push({ id: smId, x: bx, y: by, text: tag, color: lCfg.color, bg: lCfg.color });
     }
+  }
+  if (ui.twinShowIv !== false && ui.showIv !== false) {
+    drawIvSurgeBadges(ctx, vp, twinIvInfo, twinPlaced, twinHit, scene, cfg, {
+      compact: true,
+      maxBadges: 2,
+      idPrefix: `twin:${key}:iv`,
+    });
   }
   // Shift+Drag Measure Ruler inside Option Chart
   if (ui.twinMeasure && ui.twinMeasure.key === key && ui.twinMeasure.p1 && ui.twinMeasure.p2) {
@@ -3799,6 +4380,13 @@ function drawAtmTwinChart(canvas, data, ui, key) {
   seg(`${c.date ? fmtDateShort(c.date) + ' ' : ''}${c.timestamp} (${fmtTf(vp.tfMin)})${modeTag}`, hovering ? col.fg : (vp.panOffset > 0 ? col.accent : sideClr));
   seg(`O ${c.open.toFixed(1)}`, col.muted); seg(`H ${c.high.toFixed(1)}`, col.muted); seg(`L ${c.low.toFixed(1)}`, col.muted);
   seg(`C ${c.close.toFixed(1)}`, col.fg); seg(`${chg >= 0 ? '+' : ''}${chg.toFixed(1)}%`, chg >= 0 ? upClr : downClr);
+  const ivBar = twinIvInfo && twinIvInfo.byBar ? twinIvInfo.byBar[li] : null;
+  if (ivBar) {
+    const sc = ivBar.sessChg || 0;
+    const ar = sc > 0.03 ? '▲' : sc < -0.03 ? '▼' : '';
+    const ivClr = sc >= 0.05 || ivBar.d1 >= 0.12 ? '#e879f9' : (sc <= -0.05 ? '#38bdf8' : col.muted);
+    seg(`IV ${ivBar.iv.toFixed(1)}%${ar ? `(${ar}${sc >= 0 ? '+' : ''}${sc.toFixed(1)})` : ''}`, ivClr);
+  }
   if (twinSm && twinSm.byBar[li]) {
     const tb = twinSm.byBar[li];
     if (tb.events && tb.events.length) seg(`[${tb.events[0].short1}]`, tb.events[0].side === 'bull' ? upClr : downClr);
@@ -4536,6 +5124,9 @@ const ui = {
   showVolume: true,
   showSignals: true,
   showSmartMoney: true,
+  showIv: true,
+  twinShowIv: true,
+  lastMainIv: null,
   smartFilter: 'all',
   lastSmartMoney: null,
   activeTool: 'crosshair',
@@ -4847,6 +5438,17 @@ function renderHeader(data) {
       const stEl = $('legSt');
       stEl.textContent = m.supertrend ? fmt(m.supertrend, 1) : '--';
       stEl.className = m.supertrend_dir === 1 ? 'bull' : 'bear';
+    }
+  }
+  if ($('legIv') && c) {
+    const ivSeries = computeIvSeries(active.candles, active.meta || data.bar_meta || [], active.isOpt ? active.spec : null, data);
+    const bIv = ivSeries.byBar[idx];
+    if (bIv) {
+      const sc = bIv.sessChg || 0;
+      const ar = sc > 0.03 ? '▲' : sc < -0.03 ? '▼' : '•';
+      if ($('legIvLbl')) $('legIvLbl').textContent = active.isOpt ? 'OPT IV' : 'ATM IV';
+      $('legIv').textContent = `${bIv.iv.toFixed(1)}% (${ar}${sc >= 0 ? '+' : ''}${sc.toFixed(2)})`;
+      $('legIv').style.color = (sc >= 0.05 || bIv.d1 >= 0.12) ? '#e879f9' : (sc <= -0.05 ? '#38bdf8' : 'var(--fg)');
     }
   }
 }
@@ -5448,6 +6050,15 @@ function renderAtmTwinHeaders(data) {
   const skew = ce.ltp - pe.ltp;
   $('atmSkew').textContent = `${skew >= 0 ? '+' : ''}₹${skew.toFixed(1)}`;
   $('atmSkew').className = skew >= 0 ? 'bull' : 'bear';
+  if ($('atmTwinIv')) {
+    const atmIv = (Number(ce.iv || 15) + Number(pe.iv || 15)) / 2;
+    const ceSpec = data.option_charts && data.option_charts.ce_atm;
+    const peSpec = data.option_charts && data.option_charts.pe_atm;
+    const avgSess = ((Number(ceSpec?.iv_sess_chg) || 0) + (Number(peSpec?.iv_sess_chg) || 0)) / 2;
+    const ar = avgSess > 0.03 ? '▲' : avgSess < -0.03 ? '▼' : '';
+    $('atmTwinIv').textContent = `${atmIv.toFixed(1)}%${ar ? ` ${ar}${avgSess >= 0 ? '+' : ''}${avgSess.toFixed(1)}` : ''}`;
+    $('atmTwinIv').style.color = avgSess >= 0.05 ? '#e879f9' : (avgSess <= -0.05 ? '#38bdf8' : 'var(--fg)');
+  }
   const mom = (ce.chg_pct || 0) - (pe.chg_pct || 0);
   $('atmMomentum').textContent = mom > 2 ? 'CALLS ▲' : mom < -2 ? 'PUTS ▲' : 'BALANCED';
   $('atmMomentum').className = mom > 2 ? 'bull' : mom < -2 ? 'bear' : 'muted';
@@ -5459,10 +6070,16 @@ function renderAtmTwinHeaders(data) {
     const cardEl = $(cardId);
     const isCardExp = Boolean($('atmTwinGrid') && $('atmTwinGrid').classList.contains('cz-one-card') && cardEl && !cardEl.classList.contains('cz-card-off'));
     cardEl.classList.toggle('selected', ui.chartInstrument === leg.key);
+    const legSpec = data.option_charts && data.option_charts[leg.key];
+    const ivSc = Number(legSpec?.iv_sess_chg || 0);
+    const ivD1 = Number(legSpec?.iv_chg || 0);
+    const ivRising = ivSc >= 0.05 || ivD1 >= 0.12;
+    const ivAr = ivSc > 0.03 ? '▲' : ivSc < -0.03 ? '▼' : '';
+    const ivBadge = `<span style="color:${ivRising ? '#e879f9' : (ivSc <= -0.05 ? '#38bdf8' : 'inherit')};font-weight:${ivRising ? 700 : 500}" title="Option IV &amp; session ΔIV (${ivD1 >= 0 ? '+' : ''}${ivD1.toFixed(2)} this bar)">IV ${Number(leg.iv).toFixed(1)}%${ivAr ? ` (${ivAr}${ivSc >= 0 ? '+' : ''}${ivSc.toFixed(1)})` : ''}${ivRising && (ivSc >= 0.35 || ivD1 >= 0.18) ? ' ⚡' : ''}</span>`;
     $(hdrId).innerHTML = `
       <strong class="${side}">${leg.contract}${leg.optimal ? ' <span style="color:var(--warn)" title="Optimal strike">★</span>' : ''}</strong>
       <span><strong>₹${Number(leg.ltp).toFixed(1)}</strong> <span class="${leg.chg_pct >= 0 ? 'bull' : 'bear'}">${leg.chg_pct >= 0 ? '+' : ''}${Number(leg.chg_pct).toFixed(1)}%</span></span>
-      <div class="row"><span class="muted">Δ${Number(leg.delta).toFixed(2)} · IV ${Number(leg.iv).toFixed(1)}% · θ${Number(leg.theta).toFixed(1)} · SL ₹${Math.round(leg.sl)} · T1 ₹${Math.round(leg.t1)}</span>
+      <div class="row"><span class="muted">Δ${Number(leg.delta).toFixed(2)} · ${ivBadge} · θ${Number(leg.theta).toFixed(1)} · SL ₹${Math.round(leg.sl)} · T1 ₹${Math.round(leg.t1)}</span>
         <strong class="${leg.active ? side : 'muted'}">${leg.signal}</strong></div>
       <div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:4px">
         <span style="display:inline-flex;gap:4px;flex-wrap:wrap">
@@ -6432,12 +7049,16 @@ $('btnTheme').addEventListener('click', () => {
 [
   ['chkVwap', 'showVwap'], ['chkEma', 'showEma'], ['chkSt', 'showSt'],
   ['chkOiWalls', 'showOiWalls'], ['chkCpr', 'showCpr'], ['chkVol', 'showVolume'],
-  ['chkSignals', 'showSignals'], ['chkSmartMoney', 'showSmartMoney'],
+  ['chkSignals', 'showSignals'], ['chkSmartMoney', 'showSmartMoney'], ['chkIvOverlay', 'showIv'],
 ].forEach(([id, key]) => {
   const el = $(id);
   if (!el) return;
   el.addEventListener('change', (e) => {
     ui[key] = e.target.checked;
+    if (key === 'showIv' && $('chkTwinIv')) {
+      ui.twinShowIv = e.target.checked;
+      $('chkTwinIv').checked = e.target.checked;
+    }
     if (ui.latestData) redrawCharts();
   });
 });
@@ -6491,7 +7112,9 @@ document.querySelectorAll('.sub-btn').forEach((b) => {
       ? 'Thresholds: ±45 Strong · ±21 Moderate (Regime & Session Adaptive)'
       : ui.activeSub === 'rsiadx'
         ? 'Blue: RSI (14) · Amber: ADX (14) — Trend Filter > 18'
-        : 'Green: Put Writing · Red: Call Writing (ATM ±3 Strikes)';
+        : ui.activeSub === 'iv'
+          ? '▲ Magenta/Amber = IV Increase · ▼ Cyan = IV Crush · Dashed = CE/PE Skew'
+          : 'Green: Put Writing · Red: Call Writing (ATM ±3 Strikes)';
     if (ui.latestData) drawSubChart($('subChart'), ui.latestData, ui);
   });
 });
@@ -6915,6 +7538,18 @@ function updateHoverTooltip(vp, data, px, py) {
     }
   }
 
+  let ivHtml = '';
+  const bIv = ui.lastMainIv && ui.lastMainIv.byBar ? ui.lastMainIv.byBar[ui.hoverIdx] : null;
+  if (bIv) {
+    const sc = bIv.sessChg || 0;
+    const d1 = bIv.d1 || 0;
+    const rising = d1 >= 0.04 || sc >= 0.05;
+    const ivClr = rising ? '#e879f9' : (sc <= -0.05 ? '#38bdf8' : 'var(--fg)');
+    const tag = bIv.surging ? ' <span style="background:#d946ef;color:#fff;padding:0 4px;border-radius:3px;font-weight:800;font-size:9.5px">⚡ IV INCREASE</span>' : '';
+    const skewTxt = (!vp.isOptionChart && bIv.ceIv && bIv.peIv) ? ` · CE ${bIv.ceIv.toFixed(1)}% / PE ${bIv.peIv.toFixed(1)}%` : '';
+    ivHtml = `<div style="color:${ivClr}"><b>${vp.isOptionChart ? 'Option IV' : 'ATM IV'}: ${bIv.iv.toFixed(1)}%</b> (1b ${d1 >= 0 ? '+' : ''}${d1.toFixed(2)} · Sess ${sc >= 0 ? '+' : ''}${sc.toFixed(2)})${skewTxt}${tag}</div>`;
+  }
+
   // Smart auto-flipping: move tooltip to top-right when cursor is on left 45%
   const onLeftHalf = px < vp.padL + vp.plotW * 0.45;
   tooltip.classList.toggle('align-right', onLeftHalf);
@@ -6924,6 +7559,7 @@ function updateHoverTooltip(vp, data, px, py) {
     ${vp.isOptionChart && vp.optSpec ? `<div style="color:var(--accent);font-weight:700">${vp.optSpec.contract} (${vp.optSpec.moneyness})</div>` : ''}
     <div class="muted">O ${pfx}${fmt(c.open, 1)} · H ${pfx}${fmt(c.high, 1)} · L ${pfx}${fmt(c.low, 1)} · C <b style="color:var(--fg)">${pfx}${fmt(c.close, 1)}</b></div>
     <div class="muted">Score: <b style="color:var(--fg)">${m.score >= 0 ? '+' : ''}${Number(m.score || 0).toFixed(1)}</b> · RSI ${Number(m.rsi || 50).toFixed(1)} · ADX ${Number(m.adx || 20).toFixed(1)} · Vol ${fmtInt(c.volume || 0)}</div>
+    ${ivHtml}
     ${ceS ? `<div class="bull">CE: ITM ${ceS.itm.strike} ₹${ceS.itm.ltp.toFixed(0)} · ATM ${ceS.atm.strike} ₹${ceS.atm.ltp.toFixed(0)} · OTM ${ceS.otm.strike} ₹${ceS.otm.ltp.toFixed(0)}</div>` : ''}
     ${peS ? `<div class="bear">PE: ITM ${peS.itm.strike} ₹${peS.itm.ltp.toFixed(0)} · ATM ${peS.atm.strike} ₹${peS.atm.ltp.toFixed(0)} · OTM ${peS.otm.strike} ₹${peS.otm.ltp.toFixed(0)}</div>` : ''}${smHtml}`;
 }
@@ -8187,6 +8823,7 @@ $('btnTwinZoomOut').addEventListener('click', () => setTwinBars(ui.twinBars * 1.
 if ($('btnTwinRefresh')) $('btnTwinRefresh').addEventListener('click', (e) => refreshChartTargetWeb('twins', e.currentTarget));
 if ($('btnRefreshMain')) $('btnRefreshMain').addEventListener('click', (e) => refreshChartTargetWeb('main', e.currentTarget));
 $('chkTwinLevels').addEventListener('change', (e) => { ui.twinShowLevels = e.target.checked; drawAtmTwins(); });
+if ($('chkTwinIv')) $('chkTwinIv').addEventListener('change', (e) => { ui.twinShowIv = e.target.checked; drawAtmTwins(); });
 $('chartPanel').addEventListener('mouseenter', () => { ui.chartFocus = true; });
 $('chartPanel').addEventListener('mouseleave', () => { ui.chartFocus = false; });
 applyTwinLayoutWeb(false);

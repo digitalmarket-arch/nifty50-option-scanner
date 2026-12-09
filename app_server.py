@@ -70,6 +70,7 @@ from scoring_engine import (
     compute_vwap_bands,
     evaluate_scanner,
     score_strike_efficiency,
+    session_start_index,
 )
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -682,8 +683,56 @@ class LiveScannerEngine:
         pe[best_pe]["optimal"] = True
         return {"atm_strike": atm, "ce": ce, "pe": pe}
 
+    def _derive_iv_path(
+        self,
+        candles: List[Candle],
+        target_iv: float,
+        opt_type: Optional[str] = None,
+        base_series: Optional[List[Optional[float]]] = None,
+    ) -> List[float]:
+        """Compute a smooth, realistic intraday IV% path anchored strictly to target_iv on the live bar."""
+        n = len(candles)
+        if n == 0:
+            return []
+        tgt = max(6.0, min(95.0, float(target_iv or self.vix or 15.0)))
+        if n == 1:
+            return [round(tgt, 2)]
+
+        # Compute rolling average range and volume so expansion bars lift IV organically
+        ranges = [(c.high - c.low) / max(c.close, 1.0) for c in candles]
+        vols = [max(1.0, float(c.volume or 0.0)) for c in candles]
+        avg_rng = sum(ranges) / n or 0.0025
+        avg_vol = sum(vols) / n or 1.0
+
+        raw_vals: List[float] = []
+        ema_imp = 0.0
+        for i, c in enumerate(candles):
+            base_v = base_series[i] if (base_series and i < len(base_series) and base_series[i] is not None) else None
+            rel_rng = ranges[i] / max(avg_rng, 1e-5)
+            rel_vol = vols[i] / max(avg_vol, 1.0)
+            bar_ret = (c.close - c.open) / max(c.open, 1.0)
+            # Range + volume expansion impulse (positive during breakouts, panic drops & vol expansions)
+            rng_imp = max(-0.55, min(1.85, (rel_rng - 0.92) * 0.58 + (rel_vol - 1.0) * 0.24))
+            # Leverage / skew effect: red bars lift PE & ATM IV harder; strong green bars lift CE IV call-skew
+            if opt_type == "CE":
+                skew_imp = max(-0.35, min(0.95, bar_ret * 145.0)) if bar_ret > 0 else max(-0.4, bar_ret * 55.0)
+            elif opt_type == "PE":
+                skew_imp = max(-0.35, min(1.25, -bar_ret * 180.0))
+            else:
+                skew_imp = max(-0.30, min(1.05, -bar_ret * 120.0 + abs(bar_ret) * 48.0))
+            impulse = rng_imp + skew_imp
+            ema_imp = impulse if i == 0 else (ema_imp * 0.62 + impulse * 0.38)
+            if base_v is not None:
+                raw_vals.append(float(base_v) + ema_imp * 0.42)
+            else:
+                raw_vals.append(tgt + ema_imp * 0.95)
+
+        # Anchor final bar strictly to live observed IV without distorting bar-to-bar changes
+        shift = tgt - raw_vals[-1]
+        return [round(max(6.0, min(95.0, v + shift)), 2) for v in raw_vals]
+
     def _build_option_candle_series(self, moneyness_bundle: Dict[str, Any]) -> Dict[str, Any]:
-        """Derive synchronized, gap-free live OHLC premium candle histories for all 6 CE/PE ITM/ATM/OTM strikes."""
+        """Derive synchronized, gap-free live OHLC premium candle histories with per-bar IV for all 6 CE/PE ITM/ATM/OTM strikes."""
         t_years = max(self.dte_days, 0.15) / 365.0
         charts: Dict[str, Any] = {}
         legs = [
@@ -695,11 +744,14 @@ class LiveScannerEngine:
             moneyness_bundle["pe"]["otm"],
         ]
         last_spot = self.candles[-1].close if self.candles else 25893.25
+        meta_ce_iv = [m.get("ce_iv") for m in self.bar_meta] if len(self.bar_meta) == len(self.candles) else None
+        meta_pe_iv = [m.get("pe_iv") for m in self.bar_meta] if len(self.bar_meta) == len(self.candles) else None
         for leg in legs:
             k = leg["strike"]
             opt_type = leg["option_type"]
             target_ltp = max(0.05, float(leg["ltp"]))
-            vol0 = max(float(leg["iv"]) / 100.0, 0.04)
+            leg_iv_live = round(float(leg.get("iv", self.vix)), 2)
+            vol0 = max(leg_iv_live / 100.0, 0.04)
             # Detect whether live market LTP reflects futures basis vs spot so historical bars align with live LTP
             p_spot = black_scholes_greeks(last_spot, k, t_years, vol0, option_type=opt_type)[0]
             p_fut = black_scholes_greeks(last_spot + self.fut_basis, k, t_years, vol0, option_type=opt_type)[0]
@@ -709,13 +761,19 @@ class LiveScannerEngine:
             p_last = black_scholes_greeks(max(1.0, last_spot + u_shift), k, t_years, eff_vol, option_type=opt_type)[0]
             rem_adj = target_ltp - p_last
 
+            base_side_iv = meta_ce_iv if opt_type == "CE" else meta_pe_iv
+            iv_path = self._derive_iv_path(self.candles, leg_iv_live, opt_type=opt_type, base_series=base_side_iv)
+
             opt_candles: List[Dict[str, Any]] = []
             prev_date = ""
             prev_mins = -1
+            sess_open_iv = iv_path[0] if iv_path else leg_iv_live
             for idx, c in enumerate(self.candles):
                 c_date = c.date or self._session_date
                 cur_mins = self._hhmm_to_mins(c.timestamp)
                 same_session = bool(opt_candles) and (not prev_date or c_date == prev_date) and (prev_mins < 0 or cur_mins >= prev_mins)
+                if not same_session:
+                    sess_open_iv = iv_path[idx] if idx < len(iv_path) else leg_iv_live
                 u_o = max(1.0, c.open + u_shift)
                 u_c = max(1.0, c.close + u_shift)
                 u_h = max(1.0, c.high + u_shift)
@@ -732,6 +790,8 @@ class LiveScannerEngine:
                 c_px = round(target_ltp, 2) if idx == len(self.candles) - 1 else round(p_c, 2)
                 h_px = round(max(o_px, c_px, p_h), 2)
                 l_px = round(max(0.05, min(o_px, c_px, p_l)), 2)
+                cur_iv = iv_path[idx] if idx < len(iv_path) else leg_iv_live
+                prev_iv = iv_path[idx - 1] if (same_session and idx > 0) else cur_iv
                 opt_candles.append({
                     "date": c_date,
                     "timestamp": c.timestamp,
@@ -740,16 +800,23 @@ class LiveScannerEngine:
                     "low": l_px,
                     "close": c_px,
                     "volume": round(c.volume * (0.45 if leg["moneyness"] == "ATM" else 0.28), 0),
+                    "iv": cur_iv,
+                    "iv_chg": round(cur_iv - prev_iv, 2),
+                    "iv_sess_chg": round(cur_iv - sess_open_iv, 2),
                 })
                 prev_date = c_date
                 if cur_mins >= 0:
                     prev_mins = cur_mins
+            last_oc = opt_candles[-1] if opt_candles else {"iv": leg_iv_live, "iv_chg": 0.0, "iv_sess_chg": 0.0}
             charts[leg["key"]] = {
                 "strike": k,
                 "option_type": opt_type,
                 "moneyness": leg["moneyness"],
                 "contract": leg["contract"],
                 "ltp": leg["ltp"],
+                "iv": leg_iv_live,
+                "iv_chg": last_oc["iv_chg"],
+                "iv_sess_chg": last_oc["iv_sess_chg"],
                 "sl": leg["sl"],
                 "t1": leg["t1"],
                 "t2": leg["t2"],
@@ -758,7 +825,7 @@ class LiveScannerEngine:
         return charts
 
     def _rebuild_bar_meta_series(self, old_sig_by_key: Optional[Dict[str, Dict[str, Any]]] = None) -> None:
-        """Recompute real intraday VWAP, SuperTrend, RSI, ADX & composite score curve across self.candles."""
+        """Recompute real intraday VWAP, SuperTrend, RSI, ADX, ATM/CE/PE IV & composite score curve across self.candles."""
         if not self.candles:
             self.bar_meta = []
             return
@@ -782,9 +849,30 @@ class LiveScannerEngine:
         st_vals, st_dirs = compute_supertrend(self.candles, 10, 3.0)
         closes = [c.close for c in self.candles]
         rsis = compute_rsi(closes, 14)
+
+        # Anchor live ATM CE & PE IV from active option chain (fallback to India VIX)
+        spot_now = self.candles[-1].close
+        atm_row = min(self.option_chain, key=lambda r: abs(r.strike - spot_now)) if self.option_chain else None
+        live_ce_iv = float(atm_row.ce_iv) if atm_row else float(self.vix)
+        live_pe_iv = float(atm_row.pe_iv) if atm_row else float(self.vix + 0.4)
+        live_atm_iv = round((live_ce_iv + live_pe_iv) / 2.0, 2)
+        base_atm = [sig_map.get(f"{c.date or self._session_date}|{c.timestamp}", {}).get("atm_iv") for c in self.candles]
+        base_ce = [sig_map.get(f"{c.date or self._session_date}|{c.timestamp}", {}).get("ce_iv") for c in self.candles]
+        base_pe = [sig_map.get(f"{c.date or self._session_date}|{c.timestamp}", {}).get("pe_iv") for c in self.candles]
+        atm_iv_path = self._derive_iv_path(self.candles, live_atm_iv, opt_type=None, base_series=base_atm)
+        ce_iv_path = self._derive_iv_path(self.candles, live_ce_iv, opt_type="CE", base_series=base_ce)
+        pe_iv_path = self._derive_iv_path(self.candles, live_pe_iv, opt_type="PE", base_series=base_pe)
+
         new_meta: List[Dict[str, Any]] = []
+        sess_start_idx = session_start_index(self.candles)
+        sess_open_iv = atm_iv_path[sess_start_idx] if sess_start_idx < len(atm_iv_path) else live_atm_iv
+        prev_d = ""
         for idx, c in enumerate(self.candles):
-            c_key = f"{c.date or self._session_date}|{c.timestamp}"
+            c_date = c.date or self._session_date
+            if idx == 0 or (prev_d and c_date != prev_d):
+                sess_open_iv = atm_iv_path[idx]
+            prev_d = c_date
+            c_key = f"{c_date}|{c.timestamp}"
             prev_m = sig_map.get(c_key)
             vw = round(vwaps[idx], 2) if idx < len(vwaps) else c.close
             st_v = round(st_vals[idx], 2) if idx < len(st_vals) else c.close
@@ -796,6 +884,8 @@ class LiveScannerEngine:
             else:
                 raw_sc = ((rsi_v - 50.0) * 1.35 + (14.0 if c.close >= vw else -14.0) + (16.0 if st_d == 1 else -16.0)) * (1.15 if adx_v >= 20.0 else 0.75)
                 sc = round(max(-95.0, min(95.0, raw_sc)), 1)
+            cur_atm_iv = atm_iv_path[idx]
+            prev_atm_iv = atm_iv_path[idx - 1] if idx > 0 and (self.candles[idx - 1].date or self._session_date) == c_date else cur_atm_iv
             new_meta.append({
                 "vwap": vw,
                 "supertrend": st_v,
@@ -804,6 +894,12 @@ class LiveScannerEngine:
                 "rsi": rsi_v,
                 "adx": adx_v,
                 "net_oi_l": round(float(prev_m.get("net_oi_l", sc * 0.42)), 2) if prev_m else round(sc * 0.42, 2),
+                "atm_iv": cur_atm_iv,
+                "ce_iv": ce_iv_path[idx],
+                "pe_iv": pe_iv_path[idx],
+                "india_vix": round(float(self.vix + (cur_atm_iv - live_atm_iv) * 0.85), 2),
+                "iv_chg": round(cur_atm_iv - prev_atm_iv, 2),
+                "iv_sess_chg": round(cur_atm_iv - sess_open_iv, 2),
                 "signal": prev_m.get("signal") if prev_m else None,
                 "option_prices": prev_m.get("option_prices") if prev_m else None,
                 "ce_snapshot": prev_m.get("ce_snapshot") if prev_m else None,
@@ -1343,6 +1439,17 @@ class LiveScannerEngine:
 
         atm = ev.atm_strike
         near_oi = sum(r.pe_chg_oi - r.ce_chg_oi for r in self.option_chain if abs(r.strike - atm) <= 150) / 1e5
+        ce_iv_now = round(float(moneyness_now["ce"]["atm"].get("iv", self.vix)), 2)
+        pe_iv_now = round(float(moneyness_now["pe"]["atm"].get("iv", self.vix)), 2)
+        atm_iv_now = round((ce_iv_now + pe_iv_now) / 2.0, 2)
+        cur_date = self.candles[bar_idx].date or self._session_date
+        prev_bar_meta = self.bar_meta[bar_idx - 1] if (bar_idx > 0 and bar_idx - 1 < len(self.bar_meta) and (self.candles[bar_idx - 1].date or self._session_date) == cur_date) else None
+        prev_atm_iv = float(prev_bar_meta.get("atm_iv", atm_iv_now)) if prev_bar_meta else atm_iv_now
+        sess_idx = session_start_index(self.candles[: bar_idx + 1])
+        if sess_idx < len(self.bar_meta) and self.bar_meta[sess_idx].get("atm_iv") is not None:
+            sess_open_iv = float(self.bar_meta[sess_idx]["atm_iv"])
+        else:
+            sess_open_iv = atm_iv_now
         meta = {
             "vwap": ev.vwap,
             "supertrend": ev.supertrend,
@@ -1351,6 +1458,12 @@ class LiveScannerEngine:
             "rsi": ev.rsi,
             "adx": ev.adx,
             "net_oi_l": round(near_oi, 2),
+            "atm_iv": atm_iv_now,
+            "ce_iv": ce_iv_now,
+            "pe_iv": pe_iv_now,
+            "india_vix": round(float(self.vix), 2),
+            "iv_chg": round(atm_iv_now - prev_atm_iv, 2),
+            "iv_sess_chg": round(atm_iv_now - sess_open_iv, 2),
             "signal": stamped,
             "option_prices": stamped_opt_prices,
             "ce_snapshot": {
