@@ -1019,21 +1019,57 @@ tr.atm-row { background: var(--surface-hover); font-weight: 700; }
 }
 
 .atm-twin-panel { display: flex; flex-direction: column; gap: 6px; padding-top: 6px; }
+.atm-twin-panel.twin-collapsed #atmTwinGrid,
+.atm-twin-panel.twin-collapsed #atmTwinResizeBar,
+.atm-twin-panel.twin-collapsed .atm-twin-help { display: none !important; }
 .atm-twin-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; }
 .atm-twin-title { text-transform: uppercase; letter-spacing: 0.05em; }
 .atm-chip { padding: 1px 6px; border: 1px solid var(--border); border-radius: 6px; }
 .atm-chk { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
-.atm-twin-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-@media (max-width: 760px) { .atm-twin-grid { grid-template-columns: 1fr; } }
+.twin-sync-btn.on { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent); }
+.atm-twin-grid { display: grid; grid-template-columns: minmax(0, var(--twin-left, 50fr)) 8px minmax(0, var(--twin-right, 50fr)); column-gap: 2px; row-gap: 8px; align-items: stretch; }
+.atm-twin-grid.twin-stacked,
+.atm-twin-grid.cz-twin-stack,
+.atm-twin-grid.cz-one-card { grid-template-columns: minmax(0, 1fr) !important; }
+.atm-twin-grid.twin-stacked #atmTwinSplitter,
+.atm-twin-grid.cz-twin-stack #atmTwinSplitter,
+.atm-twin-grid.cz-one-card #atmTwinSplitter { display: none !important; }
+@media (max-width: 760px) {
+  .atm-twin-grid { grid-template-columns: minmax(0, 1fr); }
+  .atm-twin-splitter { display: none !important; }
+}
+.atm-twin-splitter { position: relative; cursor: col-resize; display: flex; align-items: center; justify-content: center; touch-action: none; user-select: none; border-radius: 4px; }
+.atm-twin-splitter::before { content: ''; width: 3px; height: 42px; border-radius: 999px; background: var(--border); transition: background 120ms ease, height 120ms ease, width 120ms ease; }
+.atm-twin-splitter:hover::before, .atm-twin-splitter.dragging::before { background: var(--accent); height: 78px; width: 4px; }
+.atm-twin-resize-bar { position: relative; height: 18px; margin-top: -2px; cursor: ns-resize; display: flex; align-items: center; justify-content: center; gap: 8px; touch-action: none; user-select: none; border-radius: 6px; border: 1px dashed transparent; transition: background 120ms ease, border-color 120ms ease; }
+.atm-twin-resize-bar:hover, .atm-twin-resize-bar.dragging { background: color-mix(in srgb, var(--accent) 10%, transparent); border-color: color-mix(in srgb, var(--accent) 45%, transparent); }
+.atm-twin-resize-grip { width: 52px; height: 4px; border-radius: 999px; background: var(--border-strong); transition: width 120ms ease, background 120ms ease; }
+.atm-twin-resize-bar:hover .atm-twin-resize-grip, .atm-twin-resize-bar.dragging .atm-twin-resize-grip { width: 84px; background: var(--accent); }
+.atm-twin-resize-tip { font-size: 10px; color: var(--fg-muted); opacity: 0.72; transition: opacity 120ms ease, color 120ms ease; }
+.atm-twin-resize-bar:hover .atm-twin-resize-tip, .atm-twin-resize-bar.dragging .atm-twin-resize-tip { opacity: 1; color: var(--accent); }
+#atmTwinPanel.cz-max #atmTwinResizeBar { display: none !important; }
 .atm-twin-card { border: 1px solid var(--border); border-radius: var(--radius-sm); overflow: hidden; background: var(--surface-2); transition: border-color 140ms ease, box-shadow 140ms ease; }
 .atm-twin-card.selected { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
 .atm-twin-hdr { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 2px 8px; padding: 5px 8px; font-size: 12px; border-bottom: 1px solid var(--border); }
 .atm-twin-hdr .row { width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 11px; }
-.atm-twin-wrap { height: 205px; border: 0; border-radius: 0; }
-.atm-twin-wrap canvas { cursor: crosshair; }
+.atm-twin-wrap { position: relative; height: var(--twin-h, 230px); border: 0; border-radius: 0; transition: height 90ms ease-out; }
+.atm-twin-panel.twin-resizing .atm-twin-wrap { transition: none; }
+.atm-twin-wrap canvas { cursor: grab; touch-action: none; }
+.atm-twin-wrap canvas.cursor-grab { cursor: grab; }
+.atm-twin-wrap canvas.cursor-grabbing { cursor: grabbing; }
+.atm-twin-wrap canvas.cursor-ns { cursor: ns-resize; }
+.atm-twin-wrap canvas.cursor-ew { cursor: ew-resize; }
+.atm-twin-wrap canvas.cursor-crosshair { cursor: crosshair; }
+.atm-twin-wrap canvas.cursor-move { cursor: move; }
+.twin-float-pill { position: absolute; z-index: 10; padding: 2px 7px; border-radius: 6px; font-size: 10px; font-weight: 700; cursor: pointer; border: 1px solid var(--accent); background: color-mix(in srgb, var(--surface) 92%, #000); color: var(--accent); box-shadow: 0 4px 12px rgba(0,0,0,0.42); transition: background 110ms ease, color 110ms ease; }
+.twin-float-pill:hover { background: var(--accent); color: var(--accent-fg); }
+.twin-live-pill { right: 70px; bottom: 26px; }
+.twin-autoy-pill { right: 70px; top: 24px; border-color: var(--warn); color: var(--warn); }
+.twin-autoy-pill:hover { background: var(--warn); color: #000; }
 .atm-twin-help { font-size: 11px; }
 .twin-btn { padding: 2px 8px; border-radius: 6px; font-size: 11px; font-weight: 700; cursor: pointer; border: 1px solid var(--border); background: var(--surface); color: var(--fg); }
 .twin-btn:hover { border-color: var(--accent); }
+.twin-btn.active { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 18%, transparent); color: var(--accent); }
 .twin-btn.buy-ce { background: var(--bull-soft); border-color: var(--bull); color: var(--bull); }
 .twin-btn.buy-pe { background: var(--bear-soft); border-color: var(--bear); color: var(--bear); }
 .atm-live-dot { width: 9px; height: 9px; border-radius: 999px; background: var(--bull); display: inline-block; }

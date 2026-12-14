@@ -20,11 +20,11 @@ test('call and put navigation and annotations are independent', () => {
   const ui = {};
   const call = twinView(ui, 'ce_atm');
   call.end = '2026-12-08|09:25';
-  call.scale = 1.6;
+  call.yScaleMult = 1.6;
   call.marks.push({ tool: 'level' });
   const put = twinView(ui, 'pe_atm');
   assert.equal(put.end, null);
-  assert.equal(put.scale, 1);
+  assert.equal(put.yScaleMult, 1);
   assert.deepEqual(put.marks, []);
   assert.equal(twinView(ui, 'ce_atm'), call);
 });

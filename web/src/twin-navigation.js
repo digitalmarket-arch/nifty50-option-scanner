@@ -5,8 +5,12 @@ function twinBound(value, low, high) {
 }
 
 export function twinView(ui, key) {
-  ui.twinViews ??= {};
-  return ui.twinViews[key] ??= { end: null, scale: 1, shift: 0, marks: [], annotations: new Map(), draft: null, contract: '' };
+  ui.twinView ??= {};
+  const view = ui.twinView[key] ??= { panOffset: 0, yScaleMult: 1, yPanPrice: 0 };
+  if (!view.annotations) {
+    Object.assign(view, { end: null, marks: [], annotations: new Map(), draft: null, contract: '' });
+  }
+  return view;
 }
 
 export function twinEndIndex(candles, count, end) {
@@ -59,7 +63,20 @@ export function drawTwinAnnotations(ctx, vp, view, color) {
   ctx.restore();
 }
 
-export function bindTwinNavigation({ canvas, view, viewport, controls, redraw, setBars, resetBars, minBars, maxBars, inspect, clearHover, select }) {
+export function bindTwinNavigation({
+  ui, key, canvas, viewport, controls, redraw, setBars, resetBars, minBars, maxBars,
+  inspect, clearHover, select, hitAt, chartConfig, saveConfig,
+}) {
+  const view = twinView(ui, key);
+  function setEnd(end) {
+    view.end = end;
+    view.panOffset = 0;
+    if (ui.twinSyncPan) {
+      const other = twinView(ui, key === 'ce_atm' ? 'pe_atm' : 'ce_atm');
+      other.end = end;
+      other.panOffset = 0;
+    }
+  }
   const tool = controls.querySelector('select');
   const undo = controls.querySelector('[data-undo]');
   const pointers = new Map();
@@ -75,19 +92,20 @@ export function bindTwinNavigation({ canvas, view, viewport, controls, redraw, s
   });
   function position(vp, count, start) {
     const end = twinBound(Math.round(start) + count, count, vp.total);
-    view.end = end === vp.total ? null : twinStamp(vp.cs[end - 1]);
+    setEnd(end === vp.total ? null : twinStamp(vp.cs[end - 1]));
   }
   function zoom(vp, anchor, x, bars) {
     const n = twinBound(Math.round(bars), minBars, maxBars);
     const count = Math.min(n, vp.total);
     const fraction = twinBound((x - vp.padL) / vp.plotW, 0, 1);
-    position(vp, count, anchor + 0.5 - fraction * (count + 3));
+    position(vp, count, anchor + 0.5 - fraction * (count + vp.rightPadBars));
     setBars(n);
   }
   function reset() {
-    view.end = null;
-    view.scale = 1;
-    view.shift = 0;
+    setEnd(null);
+    view.yScaleMult = 1;
+    view.yPanPrice = 0;
+    ui.twinMeasure = null;
     clearHover();
     resetBars();
   }
@@ -100,13 +118,23 @@ export function bindTwinNavigation({ canvas, view, viewport, controls, redraw, s
     e.preventDefault();
     const p = local(e);
     if (p.x >= vp.w - vp.padR) {
-      view.scale = twinBound(view.scale * (e.deltaY > 0 ? 1.15 : 1 / 1.15), 0.2, 6);
+      view.yScaleMult = twinBound(view.yScaleMult * (e.deltaY > 0 ? 1 / 1.15 : 1.15), 0.25, 5);
       redraw();
     } else {
       zoom(vp, vp.barFromX(p.x), p.x, vp.count * (e.deltaY > 0 ? 1.18 : 1 / 1.18));
     }
   }, { passive: false });
-  canvas.addEventListener('dblclick', e => { e.preventDefault(); if (tool.value === 'pan') reset(); });
+  canvas.addEventListener('dblclick', e => {
+    e.preventDefault();
+    const vp = viewport(), p = local(e);
+    if (!vp) return;
+    if (p.x >= vp.w - vp.padR) {
+      view.yScaleMult = 1;
+      view.yPanPrice = 0;
+      redraw();
+    } else if (p.y >= vp.h - vp.padB) resetBars();
+    else if (tool.value === 'pan') reset();
+  });
   canvas.addEventListener('pointerdown', e => {
     if (e.button !== 0 || pointers.size >= 2) return;
     const vp = viewport();
@@ -121,10 +149,21 @@ export function bindTwinNavigation({ canvas, view, viewport, controls, redraw, s
       gesture = { mode: 'pinch', vp, distance: Math.max(1, Math.hypot(a.x - b.x, a.y - b.y)), anchor: vp.barFromX((a.x + b.x) / 2) };
       return;
     }
-    let mode = e.shiftKey ? 'measure' : tool.value;
+    let mode = e.shiftKey ? 'ruler' : tool.value;
     if (p.x >= vp.w - vp.padR) mode = 'scale';
     else if (p.y >= vp.h - vp.padB) mode = 'timeScale';
-    gesture = { mode, vp, p, scale: view.scale, shift: view.shift, moved: false, contract: view.contract };
+    const hit = mode === 'pan' ? hitAt(p) : null;
+    if (hit?.kind === 'label' && ui.selectedChartObj?.chart === key && ui.selectedChartObj.id === hit.id) mode = 'label';
+    gesture = { mode, vp, p, scale: view.yScaleMult, shift: view.yPanPrice, moved: false, contract: view.contract };
+    ui.twinDrag = { key, mode: mode === 'scale' ? 'yscale' : mode === 'timeScale' ? 'xscale' : mode };
+    if (ui.twinMeasure?.key === key) ui.twinMeasure = null;
+    if (mode === 'label') {
+      gesture.id = hit.id;
+      gesture.offset = chartConfig().labelOffsets[hit.id] || { dx: 0, dy: 0 };
+    } else if (mode === 'ruler') {
+      const start = { idx: bar(vp, p.x), price: point(vp, p).price };
+      ui.twinMeasure = { key, p1: start, p2: start };
+    }
     if (['trend', 'level', 'measure'].includes(mode)) {
       const a = point(vp, p);
       view.draft = { tool: mode, a, b: a };
@@ -153,14 +192,20 @@ export function bindTwinNavigation({ canvas, view, viewport, controls, redraw, s
       // Drag right to spread candles apart. Use the initial viewport throughout
       // the gesture so repeated move events don't compound the zoom.
       const count = vp.count * Math.exp(-2 * dx / vp.plotW);
-      if (mode === 'stretch') view.scale = twinBound(gesture.scale * Math.exp(dy / 100), 0.2, 6);
+      if (mode === 'stretch') view.yScaleMult = twinBound(gesture.scale * Math.exp(-dy / 100), 0.25, 5);
       zoom(vp, vp.barFromX(gesture.p.x), gesture.p.x, count);
       return;
     }
-    if (mode === 'scale') view.scale = twinBound(gesture.scale * Math.exp(dy / 100), 0.2, 6);
-    else if (mode === 'pan') {
+    if (mode === 'scale') view.yScaleMult = twinBound(gesture.scale * Math.exp(-dy / 100), 0.25, 5);
+    else if (mode === 'label') {
+      chartConfig().labelOffsets[gesture.id] = {
+        dx: Math.round(gesture.offset.dx + dx), dy: Math.round(gesture.offset.dy + dy),
+      };
+    } else if (mode === 'ruler' && ui.twinMeasure) {
+      ui.twinMeasure.p2 = { idx: bar(vp, p.x), price: point(vp, p).price };
+    } else if (mode === 'pan') {
       position(vp, vp.count, vp.startIdx - dx * vp.totalSlots / vp.plotW);
-      view.shift = gesture.shift + dy * (vp.maxP - vp.minP) / vp.plotH;
+      view.yPanPrice = gesture.shift + dy * (vp.maxP - vp.minP) / vp.plotH;
     }
     else if (view.draft && mode !== 'level') view.draft.b = point(vp, p);
     redraw();
@@ -168,6 +213,8 @@ export function bindTwinNavigation({ canvas, view, viewport, controls, redraw, s
   function release(e, cancelled) {
     if (!pointers.delete(e.pointerId)) return;
     const finished = gesture;
+    if (ui.twinDrag?.key === key) ui.twinDrag = null;
+    if (finished?.mode === 'label' && finished.moved) saveConfig();
     gesture = null;
     if (view.draft && !cancelled && finished?.contract === view.contract &&
         (finished.mode === 'level' || finished.moved)) {
@@ -184,7 +231,7 @@ export function bindTwinNavigation({ canvas, view, viewport, controls, redraw, s
   canvas.addEventListener('pointerup', e => release(e, false));
   canvas.addEventListener('pointercancel', e => release(e, true));
   canvas.addEventListener('lostpointercapture', e => release(e, true));
-  canvas.addEventListener('pointerleave', () => { if (!pointers.size) clearHover(); });
+  canvas.addEventListener('pointerleave', () => { if (!pointers.size) { ui.twinHoverZone = null; clearHover(); } });
   canvas.addEventListener('keydown', e => {
     const vp = viewport();
     if (!vp || e.altKey) return;
