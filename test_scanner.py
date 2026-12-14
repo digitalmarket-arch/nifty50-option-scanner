@@ -193,6 +193,27 @@ class TestIndianBrokerAdapters(unittest.TestCase):
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0].pe_chg_oi, 600000)
 
+    def test_futures_quote_and_missing_side_provenance(self) -> None:
+        adapter = ZerodhaKiteAdapter(BrokerConfig(broker="zerodha", expiry_iso="2026-12-08"))
+        spot = 25900.0
+        symbols = {25900: ("call", "put")}
+        quotes = {"call": {"last_price": 88.0}, "put": {"last_price": 80.0}}
+
+        def snapshot(price):
+            rows = adapter.parse_zerodha_quotes(quotes, symbols, spot, dte_days=5)
+            return adapter._finalize_snapshot(spot, spot, spot, spot, price, 0, 0, 15, 0,
+                                              [], rows, adapter._default_fundamentals(), "NFO:NIFTY-FUT")
+
+        quoted = snapshot(spot + 15)
+        self.assertEqual((quoted.futures_source, quoted.futures_price, quoted.futures_contract),
+                         ("quoted", 25915, "NFO:NIFTY-FUT"))
+        synthetic = snapshot(None)
+        self.assertEqual((synthetic.futures_source, synthetic.futures_price), ("synthetic", 25908))
+        del quotes["put"]
+        missing = snapshot(None)
+        self.assertFalse(missing.option_chain[0].pe_has_price)
+        self.assertEqual((missing.futures_source, missing.futures_contract), ("estimated", ""))
+
     def test_dhan_v2_option_chain_parser(self) -> None:
         payload = {
             "data": {
@@ -645,6 +666,9 @@ class TestIndianBrokerAdapters(unittest.TestCase):
                 ["optionchain", "optionchain", "quotes", "intraday_v3", "historical_v3"],
             )
             self.assertEqual(sdk_calls[1][1][1], "current_week")
+            self.assertIn("2026-12-10", snap.entry_block_reason)
+            self.assertIn("2026-12-08", snap.entry_block_reason)
+            self.assertEqual(evaluate_scanner(snap).signal, "NEUTRAL")
             self.assertEqual(snap.spot, 25910.0)
             self.assertEqual(snap.india_vix, 14.8)
             self.assertEqual(len(snap.candles), 20)

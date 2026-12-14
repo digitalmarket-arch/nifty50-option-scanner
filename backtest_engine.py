@@ -25,6 +25,7 @@ from scoring_engine import (
     MarketSnapshot,
     NIFTY_LOT_SIZE,
     NIFTY_STRIKE_STEP,
+    nearest_atm_strike,
     OptionStrikeRow,
     black_scholes_greeks,
     evaluate_scanner,
@@ -60,7 +61,7 @@ def _make_chain_for_bar(
     dte: float,
     iv_crush: bool = False,
 ) -> List[OptionStrikeRow]:
-    atm = int(round(spot / NIFTY_STRIKE_STEP) * NIFTY_STRIKE_STEP)
+    atm = nearest_atm_strike(spot)
     t_years = max(dte, 0.25) / 365.0
     rows: List[OptionStrikeRow] = []
     for off in range(-6, 7):
@@ -210,6 +211,7 @@ def _generate_multi_session_dataset(sessions: int = 5, seed: int = 2026) -> List
                 pdl=pdl,
                 pdc=prev_close,
                 futures_price=round(c + bias * 22.0, 2),
+                futures_source="simulated",
                 futures_oi=1_48_00_000,
                 futures_oi_chg_pct=round(abs(bias) * 3.8, 2),
                 india_vix=vix,

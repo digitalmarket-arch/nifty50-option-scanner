@@ -1,3 +1,4 @@
+import { twinView, twinEndIndex, drawTwinAnnotations } from './twin-navigation.js';
 /**
  * High-DPI TradingView-Grade Interactive Canvas Chart Renderer for:
  *  1. NIFTY 50 Spot Chart with ON-CHART CE/PE ITM · ATM · OTM Signal Price Callouts
@@ -3808,15 +3809,7 @@ export const TWIN_BARS_MAX = 150;
 export const TWIN_BARS_DEFAULT = 42;
 
 export function ensureTwinView(ui, key) {
-  if (!ui) return { panOffset: 0, yScaleMult: 1.0, yPanPrice: 0 };
-  if (!ui.twinView || typeof ui.twinView !== 'object') {
-    ui.twinView = {
-      ce_atm: { panOffset: 0, yScaleMult: 1.0, yPanPrice: 0 },
-      pe_atm: { panOffset: 0, yScaleMult: 1.0, yPanPrice: 0 },
-    };
-  }
-  if (!ui.twinView[key]) ui.twinView[key] = { panOffset: 0, yScaleMult: 1.0, yPanPrice: 0 };
-  return ui.twinView[key];
+  return twinView(ui || {}, key);
 }
 
 export function getTwinViewport(canvas, data, ui, key) {
@@ -3834,7 +3827,8 @@ export function getTwinViewport(canvas, data, ui, key) {
   const count = Math.min(total, Math.max(TWIN_BARS_MIN, Math.round(legBars)));
   const tv = ensureTwinView(ui, key);
   const maxPan = Math.max(0, total - count);
-  const panOffset = Math.max(0, Math.min(maxPan, Math.round(tv.panOffset || 0)));
+  const panOffset = tv.end ? total - twinEndIndex(rawCs, count, tv.end)
+      : Math.max(0, Math.min(maxPan, Math.round(tv.panOffset || 0)));
   tv.panOffset = panOffset;
   const endIdx = Math.max(count, total - panOffset);
   const startIdx = Math.max(0, endIdx - count);
@@ -4196,6 +4190,14 @@ export function drawAtmTwinChart(canvas, data, ui, key) {
   }
   ctx.restore();
 
+  const view = twinView(ui, key);
+  drawTwinAnnotations(ctx, vp, view, col.accent);
+  const controls = document.getElementById(key + '-tools');
+  controls.querySelector('[data-undo]').disabled = !view.marks.length;
+  const last = cs[endIdx - 1];
+  const status = (vp.panOffset ? 'History' : 'Live') + ' · ' + cs[startIdx].timestamp + '–' + last.timestamp + ' IST';
+  const output = controls.querySelector('output');
+  if (output.textContent !== status) output.textContent = status;
   const liveLast = cs[cs.length - 1];
   const lyRaw = yOf(liveLast.close);
   const ly = Math.max(padT + 2, Math.min(plotBottom - 2, lyRaw));
@@ -4214,7 +4216,7 @@ export function drawAtmTwinChart(canvas, data, ui, key) {
   ctx.fillStyle = '#ffffff'; ctx.font = '700 11px ui-monospace, monospace'; ctx.textAlign = 'left';
   ctx.fillText(`₹${liveLast.close.toFixed(1)}`, w - padR + 6, pillY + 13);
   const legCd = countdownForTf(data, vp.tfMin);
-  if (legCd && pillY + 34 <= h) {
+  if (vp.panOffset === 0 && legCd && pillY + 34 <= h) {
     ctx.fillStyle = col.surface; ctx.strokeStyle = sideClr;
     ctx.beginPath(); ctx.roundRect(w - padR + 2, pillY + 20, padR - 4, 15, 3); ctx.fill(); ctx.stroke();
     ctx.fillStyle = col.fg; ctx.font = '600 10px ui-monospace, monospace'; ctx.textAlign = 'center';

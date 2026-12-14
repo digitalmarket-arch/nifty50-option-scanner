@@ -49,6 +49,7 @@ from scoring_engine import (
     FundamentalMacroState,
     MarketSnapshot,
     NIFTY_STRIKE_STEP,
+    nearest_atm_strike,
     OptionStrikeRow,
     black_scholes_greeks,
     evaluate_scanner,
@@ -129,7 +130,7 @@ def build_synthetic_snapshot(
         price = c
 
     spot = candles[-1].close
-    atm = int(round(spot / NIFTY_STRIKE_STEP) * NIFTY_STRIKE_STEP)
+    atm = nearest_atm_strike(spot)
     dte_days = 5.0
     t_years = dte_days / 365.0
 
@@ -282,6 +283,7 @@ def build_synthetic_snapshot(
         pdl=pdl,
         pdc=pdc,
         futures_price=round(spot + fut_basis, 2),
+        futures_source="simulated",
         futures_oi=1_48_50_000,
         futures_oi_chg_pct=fut_oi_chg,
         india_vix=vix,
@@ -329,27 +331,20 @@ def parse_nse_public_snapshot(raw_nse: dict, expiry_iso: str) -> Optional[Market
     spot = float(records.get("underlyingValue", 0.0) or 0.0)
     if spot <= 0:
         return None
-    atm = int(round(spot / NIFTY_STRIKE_STEP) * NIFTY_STRIKE_STEP)
+    atm = nearest_atm_strike(spot)
     dte = compute_dte_days(expiry_iso)
     t_years = dte / 365.0
 
-    # Pick near expiry rows from filtered or records (filtering out multi-expiry duplicates)
-    filtered_rows = raw_nse.get("filtered", {}).get("data")
-    if filtered_rows:
-        data_rows = filtered_rows
-    else:
-        all_rows = records.get("data", [])
-        exp_dates = records.get("expiryDates") or []
-        target_exp = None
-        try:
-            iso_fmt = datetime.strptime(expiry_iso, "%Y-%m-%d").strftime("%d-%b-%Y")
-            if iso_fmt in exp_dates:
-                target_exp = iso_fmt
-        except Exception:
-            pass
-        if not target_exp and exp_dates:
-            target_exp = exp_dates[0]
-        data_rows = [r for r in all_rows if not target_exp or not r.get("expiryDate") or r.get("expiryDate") == target_exp] or all_rows
+    # NSE's filtered view can point to a different week than the requested contract.
+    target = datetime.strptime(expiry_iso, "%Y-%m-%d").strftime("%d-%b-%Y")
+    exp_dates = records.get("expiryDates") or []
+    data_rows = []
+    for rows in (records.get("data") or [], raw_nse.get("filtered", {}).get("data") or []):
+        data_rows = [row for row in rows if row.get("expiryDate") in (target, expiry_iso)]
+        if not data_rows and (not exp_dates or exp_dates == [target]):
+            data_rows = [row for row in rows if not row.get("expiryDate")]
+        if data_rows:
+            break
 
     chain_by_strike: Dict[int, OptionStrikeRow] = {}
     for item in data_rows:
@@ -365,6 +360,8 @@ def parse_nse_public_snapshot(raw_nse: dict, expiry_iso: str) -> Optional[Market
         _, ce_d, ce_g, ce_th = black_scholes_greeks(spot, k, t_years, ce_iv / 100.0, option_type="CE")
         _, pe_d, pe_g, pe_th = black_scholes_greeks(spot, k, t_years, pe_iv / 100.0, option_type="PE")
         chain_by_strike[k] = OptionStrikeRow(
+            ce_has_price=float(ce.get("lastPrice") or 0) > 0,
+            pe_has_price=float(pe.get("lastPrice") or 0) > 0,
             strike=k,
             ce_oi=int((ce.get("openInterest", 0) or 0) * 65),
             ce_chg_oi=int((ce.get("changeinOpenInterest", 0) or 0) * 65),
@@ -414,6 +411,8 @@ def parse_nse_public_snapshot(raw_nse: dict, expiry_iso: str) -> Optional[Market
         pdl=round(min(spot - 50, sim_base.pdl + delta_px), 2),
         pdc=prev_cl,
         futures_price=round(spot + 15.0, 2),
+        futures_source="estimated",
+        entry_block_reason="NSE public prices are for display only. Candle history is simulated.",
         futures_oi=sim_base.futures_oi,
         futures_oi_chg_pct=0.0,
         india_vix=round(atm_r.ce_iv, 2),
@@ -481,6 +480,8 @@ class ScannerService:
 
         if snap is None:
             snap = build_synthetic_snapshot(regime=self.regime)
+            if self.broker != "sim":
+                snap.entry_block_reason = "Live prices are unavailable. Simulator fallback is for display only."
 
         evaluation = evaluate_scanner(snap)
         return {
@@ -494,6 +495,8 @@ class ScannerService:
             "pdh": snap.pdh,
             "pdl": snap.pdl,
             "futures": snap.futures_price,
+            "futures_source": snap.futures_source,
+            "futures_contract": snap.futures_contract,
             "futures_oi_chg_pct": snap.futures_oi_chg_pct,
             "india_vix": snap.india_vix,
             "india_vix_chg_pct": snap.india_vix_chg_pct,
@@ -502,6 +505,7 @@ class ScannerService:
             "candles": [asdict(c) for c in snap.candles],
             "option_chain": [asdict(r) for r in snap.option_chain],
             "fundamentals": asdict(snap.fundamentals),
+            "entry_block_reason": snap.entry_block_reason,
             "evaluation": evaluation.to_dict(),
         }
 

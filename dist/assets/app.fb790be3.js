@@ -119,6 +119,269 @@ function connectLiveStream(onMessage, onStatus) {
   };
 }
 
+/* --- twin-navigation.js --- */
+// A null end time follows the feed. A historical view stays on its candle as the buffer rolls.
+const twinStamp = candle => (candle.date || '') + '|' + candle.timestamp;
+function twinBound(value, low, high) {
+  return Math.max(low, Math.min(high, value));
+}
+
+function twinView(ui, key) {
+  ui.twinView ??= {};
+  const view = ui.twinView[key] ??= { panOffset: 0, yScaleMult: 1, yPanPrice: 0 };
+  if (!view.annotations) {
+    Object.assign(view, { end: null, marks: [], annotations: new Map(), draft: null, contract: '' });
+  }
+  return view;
+}
+
+function twinEndIndex(candles, count, end) {
+  if (!end) return candles.length;
+  const next = candles.findIndex(c => twinStamp(c) > end);
+  return Math.max(count, next < 0 ? candles.length : next);
+}
+
+function drawTwinAnnotations(ctx, vp, view, color) {
+  // Each annotation belongs to the option contract and candle interval it was drawn on.
+  const contract = vp.spec.contract + '|' + vp.tfMin;
+  if (contract !== view.contract) {
+    if (view.marks.length) view.annotations.set(view.contract, view.marks);
+    else view.annotations.delete(view.contract);
+    view.contract = contract;
+    view.marks = view.annotations.get(contract) || [];
+    view.draft = null;
+  }
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(vp.padL, vp.padT, vp.plotW, vp.plotH);
+  ctx.clip();
+  ctx.strokeStyle = color;
+  ctx.fillStyle = color;
+  ctx.lineWidth = 2;
+  ctx.font = 'bold 11px monospace';
+  ctx.textAlign = 'left';
+  for (const mark of view.draft ? [...view.marks, view.draft] : view.marks) {
+    const y1 = vp.yOf(mark.a.price), y2 = vp.yOf(mark.b.price);
+    let x1 = vp.padL, x2 = vp.w - vp.padR;
+    if (mark.tool !== 'level') {
+      const i = vp.cs.findIndex(c => twinStamp(c) === mark.a.time);
+      const j = vp.cs.findIndex(c => twinStamp(c) === mark.b.time);
+      if (i < 0 || j < 0) continue;
+      x1 = vp.xOfBar(i);
+      x2 = vp.xOfBar(j);
+    }
+    ctx.beginPath();
+    ctx.moveTo(x1, y1);
+    ctx.lineTo(x2, y2);
+    ctx.stroke();
+    if (mark.tool === 'measure') {
+      const diff = mark.b.price - mark.a.price;
+      const label = (diff >= 0 ? '+' : '') + diff.toFixed(2) + ' pts (' + (100 * diff / mark.a.price).toFixed(2) + '%)';
+      ctx.fillText(label, twinBound(x2, vp.padL, vp.w - vp.padR - ctx.measureText(label).width), twinBound(y2 - 5, vp.padT + 12, vp.h - vp.padB));
+    } else if (mark.tool === 'level') {
+      ctx.fillText('₹' + mark.a.price.toFixed(2), x1 + 5, y1 - 4);
+    }
+  }
+  ctx.restore();
+}
+
+function bindTwinNavigation({
+  ui, key, canvas, viewport, controls, redraw, setBars, resetBars, minBars, maxBars,
+  inspect, clearHover, select, hitAt, chartConfig, saveConfig,
+}) {
+  const view = twinView(ui, key);
+  function setEnd(end) {
+    view.end = end;
+    view.panOffset = 0;
+    if (ui.twinSyncPan) {
+      const other = twinView(ui, key === 'ce_atm' ? 'pe_atm' : 'ce_atm');
+      other.end = end;
+      other.panOffset = 0;
+    }
+  }
+  const tool = controls.querySelector('select');
+  const undo = controls.querySelector('[data-undo]');
+  const pointers = new Map();
+  let gesture;
+  const local = e => {
+    const rect = canvas.getBoundingClientRect();
+    return { x: e.clientX - rect.left, y: e.clientY - rect.top };
+  };
+  const bar = (vp, x) => twinBound(Math.round(vp.barFromX(x)), vp.startIdx, vp.endIdx - 1);
+  const point = (vp, p) => ({
+    time: twinStamp(vp.cs[bar(vp, p.x)]),
+    price: Math.max(0.05, vp.priceFromY(twinBound(p.y, vp.padT, vp.h - vp.padB))),
+  });
+  function position(vp, count, start) {
+    const end = twinBound(Math.round(start) + count, count, vp.total);
+    setEnd(end === vp.total ? null : twinStamp(vp.cs[end - 1]));
+  }
+  function zoom(vp, anchor, x, bars) {
+    const n = twinBound(Math.round(bars), minBars, maxBars);
+    const count = Math.min(n, vp.total);
+    const fraction = twinBound((x - vp.padL) / vp.plotW, 0, 1);
+    position(vp, count, anchor + 0.5 - fraction * (count + vp.rightPadBars));
+    setBars(n);
+  }
+  function reset() {
+    setEnd(null);
+    view.yScaleMult = 1;
+    view.yPanPrice = 0;
+    ui.twinMeasure = null;
+    clearHover();
+    resetBars();
+  }
+  controls.querySelector('[data-live]').addEventListener('click', reset);
+  undo.addEventListener('click', () => { view.marks.pop(); redraw(); });
+  tool.addEventListener('change', () => { view.draft = null; canvas.focus({ preventScroll: true }); redraw(); });
+  canvas.addEventListener('wheel', e => {
+    const vp = viewport();
+    if (!vp) return;
+    e.preventDefault();
+    const p = local(e);
+    if (p.x >= vp.w - vp.padR) {
+      view.yScaleMult = twinBound(view.yScaleMult * (e.deltaY > 0 ? 1 / 1.15 : 1.15), 0.25, 5);
+      redraw();
+    } else {
+      zoom(vp, vp.barFromX(p.x), p.x, vp.count * (e.deltaY > 0 ? 1.18 : 1 / 1.18));
+    }
+  }, { passive: false });
+  canvas.addEventListener('dblclick', e => {
+    e.preventDefault();
+    const vp = viewport(), p = local(e);
+    if (!vp) return;
+    if (p.x >= vp.w - vp.padR) {
+      view.yScaleMult = 1;
+      view.yPanPrice = 0;
+      redraw();
+    } else if (p.y >= vp.h - vp.padB) resetBars();
+    else if (tool.value === 'pan') reset();
+  });
+  canvas.addEventListener('pointerdown', e => {
+    if (e.button !== 0 || pointers.size >= 2) return;
+    const vp = viewport();
+    if (!vp) return;
+    canvas.focus({ preventScroll: true });
+    canvas.setPointerCapture(e.pointerId);
+    const p = local(e);
+    pointers.set(e.pointerId, p);
+    if (pointers.size === 2) {
+      const [a, b] = pointers.values();
+      view.draft = null;
+      gesture = { mode: 'pinch', vp, distance: Math.max(1, Math.hypot(a.x - b.x, a.y - b.y)), anchor: vp.barFromX((a.x + b.x) / 2) };
+      return;
+    }
+    let mode = e.shiftKey ? 'ruler' : tool.value;
+    if (p.x >= vp.w - vp.padR) mode = 'scale';
+    else if (p.y >= vp.h - vp.padB) mode = 'timeScale';
+    const hit = mode === 'pan' ? hitAt(p) : null;
+    if (hit?.kind === 'label' && ui.selectedChartObj?.chart === key && ui.selectedChartObj.id === hit.id) mode = 'label';
+    gesture = { mode, vp, p, scale: view.yScaleMult, shift: view.yPanPrice, moved: false, contract: view.contract };
+    ui.twinDrag = { key, mode: mode === 'scale' ? 'yscale' : mode === 'timeScale' ? 'xscale' : mode };
+    if (ui.twinMeasure?.key === key) ui.twinMeasure = null;
+    if (mode === 'label') {
+      gesture.id = hit.id;
+      gesture.offset = chartConfig().labelOffsets[hit.id] || { dx: 0, dy: 0 };
+    } else if (mode === 'ruler') {
+      const start = { idx: bar(vp, p.x), price: point(vp, p).price };
+      ui.twinMeasure = { key, p1: start, p2: start };
+    }
+    if (['trend', 'level', 'measure'].includes(mode)) {
+      const a = point(vp, p);
+      view.draft = { tool: mode, a, b: a };
+      redraw();
+    }
+  });
+  canvas.addEventListener('pointermove', e => {
+    const p = local(e);
+    if (!pointers.has(e.pointerId)) {
+      if (!pointers.size) inspect(p);
+      return;
+    }
+    pointers.set(e.pointerId, p);
+    if (!gesture) return;
+    const { vp, mode } = gesture;
+    if (mode === 'pinch') {
+      const [a, b] = pointers.values();
+      const distance = Math.max(1, Math.hypot(a.x - b.x, a.y - b.y));
+      zoom(vp, gesture.anchor, (a.x + b.x) / 2, vp.count * gesture.distance / distance);
+      return;
+    }
+    const dx = p.x - gesture.p.x, dy = p.y - gesture.p.y;
+    gesture.moved ||= Math.hypot(dx, dy) > 4;
+    if (!gesture.moved) return;
+    if (mode === 'timeScale' || mode === 'stretch') {
+      // Drag right to spread candles apart. Use the initial viewport throughout
+      // the gesture so repeated move events don't compound the zoom.
+      const count = vp.count * Math.exp(-2 * dx / vp.plotW);
+      if (mode === 'stretch') view.yScaleMult = twinBound(gesture.scale * Math.exp(-dy / 100), 0.25, 5);
+      zoom(vp, vp.barFromX(gesture.p.x), gesture.p.x, count);
+      return;
+    }
+    if (mode === 'scale') view.yScaleMult = twinBound(gesture.scale * Math.exp(-dy / 100), 0.25, 5);
+    else if (mode === 'label') {
+      chartConfig().labelOffsets[gesture.id] = {
+        dx: Math.round(gesture.offset.dx + dx), dy: Math.round(gesture.offset.dy + dy),
+      };
+    } else if (mode === 'ruler' && ui.twinMeasure) {
+      ui.twinMeasure.p2 = { idx: bar(vp, p.x), price: point(vp, p).price };
+    } else if (mode === 'pan') {
+      position(vp, vp.count, vp.startIdx - dx * vp.totalSlots / vp.plotW);
+      view.yPanPrice = gesture.shift + dy * (vp.maxP - vp.minP) / vp.plotH;
+    }
+    else if (view.draft && mode !== 'level') view.draft.b = point(vp, p);
+    redraw();
+  });
+  function release(e, cancelled) {
+    if (!pointers.delete(e.pointerId)) return;
+    const finished = gesture;
+    if (ui.twinDrag?.key === key) ui.twinDrag = null;
+    if (finished?.mode === 'label' && finished.moved) saveConfig();
+    gesture = null;
+    if (view.draft && !cancelled && finished?.contract === view.contract &&
+        (finished.mode === 'level' || finished.moved)) {
+      view.marks.push(view.draft);
+    }
+    view.draft = null;
+    if (finished?.mode === 'pan' && !finished.moved && !cancelled) {
+      const p = local(e);
+      inspect(p);
+      select(p);
+    }
+    redraw();
+  }
+  canvas.addEventListener('pointerup', e => release(e, false));
+  canvas.addEventListener('pointercancel', e => release(e, true));
+  canvas.addEventListener('lostpointercapture', e => release(e, true));
+  canvas.addEventListener('pointerleave', () => { if (!pointers.size) { ui.twinHoverZone = null; clearHover(); } });
+  canvas.addEventListener('keydown', e => {
+    const vp = viewport();
+    if (!vp || e.altKey) return;
+    if (e.metaKey || e.ctrlKey) {
+      if (e.key.toLowerCase() === 'z' && view.marks.length) {
+        view.marks.pop();
+        redraw();
+        e.preventDefault();
+        e.stopPropagation();
+      }
+      return;
+    }
+    switch (e.key) {
+      case 'End': reset(); break;
+      case 'Home': position(vp, vp.count, 0); redraw(); break;
+      case 'ArrowLeft': case 'ArrowRight':
+        position(vp, vp.count, vp.startIdx + (e.key === 'ArrowLeft' ? -1 : 1) * (e.shiftKey ? 10 : 1));
+        redraw(); break;
+      case '+': case '=': case '-':
+        zoom(vp, vp.startIdx + vp.count / 2, vp.xOfBar(vp.startIdx + vp.count / 2), vp.count * (e.key === '-' ? 1.25 : 0.8));
+        break;
+      default: return;
+    }
+    e.preventDefault();
+    e.stopPropagation();
+  });
+}
+
 /* --- chart.js --- */
 /**
  * High-DPI TradingView-Grade Interactive Canvas Chart Renderer for:
@@ -3930,15 +4193,7 @@ const TWIN_BARS_MAX = 150;
 const TWIN_BARS_DEFAULT = 42;
 
 function ensureTwinView(ui, key) {
-  if (!ui) return { panOffset: 0, yScaleMult: 1.0, yPanPrice: 0 };
-  if (!ui.twinView || typeof ui.twinView !== 'object') {
-    ui.twinView = {
-      ce_atm: { panOffset: 0, yScaleMult: 1.0, yPanPrice: 0 },
-      pe_atm: { panOffset: 0, yScaleMult: 1.0, yPanPrice: 0 },
-    };
-  }
-  if (!ui.twinView[key]) ui.twinView[key] = { panOffset: 0, yScaleMult: 1.0, yPanPrice: 0 };
-  return ui.twinView[key];
+  return twinView(ui || {}, key);
 }
 
 function getTwinViewport(canvas, data, ui, key) {
@@ -3956,7 +4211,8 @@ function getTwinViewport(canvas, data, ui, key) {
   const count = Math.min(total, Math.max(TWIN_BARS_MIN, Math.round(legBars)));
   const tv = ensureTwinView(ui, key);
   const maxPan = Math.max(0, total - count);
-  const panOffset = Math.max(0, Math.min(maxPan, Math.round(tv.panOffset || 0)));
+  const panOffset = tv.end ? total - twinEndIndex(rawCs, count, tv.end)
+      : Math.max(0, Math.min(maxPan, Math.round(tv.panOffset || 0)));
   tv.panOffset = panOffset;
   const endIdx = Math.max(count, total - panOffset);
   const startIdx = Math.max(0, endIdx - count);
@@ -4318,6 +4574,14 @@ function drawAtmTwinChart(canvas, data, ui, key) {
   }
   ctx.restore();
 
+  const view = twinView(ui, key);
+  drawTwinAnnotations(ctx, vp, view, col.accent);
+  const controls = document.getElementById(key + '-tools');
+  controls.querySelector('[data-undo]').disabled = !view.marks.length;
+  const last = cs[endIdx - 1];
+  const status = (vp.panOffset ? 'History' : 'Live') + ' · ' + cs[startIdx].timestamp + '–' + last.timestamp + ' IST';
+  const output = controls.querySelector('output');
+  if (output.textContent !== status) output.textContent = status;
   const liveLast = cs[cs.length - 1];
   const lyRaw = yOf(liveLast.close);
   const ly = Math.max(padT + 2, Math.min(plotBottom - 2, lyRaw));
@@ -4336,7 +4600,7 @@ function drawAtmTwinChart(canvas, data, ui, key) {
   ctx.fillStyle = '#ffffff'; ctx.font = '700 11px ui-monospace, monospace'; ctx.textAlign = 'left';
   ctx.fillText(`₹${liveLast.close.toFixed(1)}`, w - padR + 6, pillY + 13);
   const legCd = countdownForTf(data, vp.tfMin);
-  if (legCd && pillY + 34 <= h) {
+  if (vp.panOffset === 0 && legCd && pillY + 34 <= h) {
     ctx.fillStyle = col.surface; ctx.strokeStyle = sideClr;
     ctx.beginPath(); ctx.roundRect(w - padR + 2, pillY + 20, padR - 4, 15, 3); ctx.fill(); ctx.stroke();
     ctx.fillStyle = col.fg; ctx.font = '600 10px ui-monospace, monospace'; ctx.textAlign = 'center';
@@ -4408,6 +4672,403 @@ function drawAtmTwinChart(canvas, data, ui, key) {
       if (isManY) autoYBtn.textContent = `↕ Auto Y (${vp.yScale.toFixed(1)}x)`;
     }
   }
+}
+
+/* --- payoff.js --- */
+// Expiry intrinsic values and last-price entries. All contract prices are per unit.
+const payoffFmt = new Intl.NumberFormat('en-IN', { maximumFractionDigits: 2 });
+const payoffAxis = new Intl.NumberFormat('en-IN', { notation: 'compact', maximumFractionDigits: 1 });
+const payoffRs = value => Number.isFinite(value) ? '₹' + payoffFmt.format(value) : 'Unbounded';
+
+function futuresLabel(source) {
+  return ({ quoted: 'Fut · quote', simulated: 'Fut · sim', synthetic: 'Fut · parity', estimated: 'Fut · estimate' })[source] || 'Fut · unverified';
+}
+
+function makePayoff(market, strategy, strike, qty) {
+  if (!Number.isInteger(qty) || qty <= 0) return { error: 'Enter a positive whole number of lots.' };
+  if (strategy === 'futureLong' || strategy === 'futureShort') {
+    if (!['quoted', 'simulated'].includes(market.source) || !(market.future > 0)) {
+      return { error: 'A quoted or simulated futures contract is required for this scenario.' };
+    }
+    const sign = strategy === 'futureLong' ? 1 : -1;
+    return {
+      pnl: exit => sign * (exit - market.future) * qty,
+      levels: [market.future], breaks: [market.future], debit: null,
+      loss: sign > 0 ? market.future * qty : Infinity,
+      gain: sign > 0 ? Infinity : market.future * qty,
+      legs: (sign > 0 ? 'Long ' : 'Short ') + (market.contract || 'index future') + ' @ ' + payoffRs(market.future),
+    };
+  }
+
+  const row = market.rows.find(r => r.strike === strike);
+  if (!row) return { error: 'This strike is absent from the current chain.' };
+  const legs = [];
+  const put = strategy === 'put' || strategy === 'bearSpread';
+  const spread = strategy === 'bullSpread' || strategy === 'bearSpread';
+  const side = put ? 'pe' : 'ce';
+  legs.push({ row, side, sign: 1 });
+  if (strategy === 'straddle') legs.push({ row, side: 'pe', sign: 1 });
+  if (spread) {
+    const idx = market.rows.indexOf(row) + (put ? -1 : 1);
+    if (!market.rows[idx]) return { error: 'The spread needs a further out-of-the-money strike in the chain.' };
+    legs.push({ row: market.rows[idx], side, sign: -1 });
+  }
+  for (const leg of legs) {
+    if (optionPremium(leg.row, leg.side) === null) {
+      return { error: 'Missing premium for ' + leg.row.strike + ' ' + leg.side.toUpperCase() + '.' };
+    }
+  }
+  const debit = legs.reduce((sum, l) => sum + l.sign * l.row[l.side + '_ltp'], 0);
+  const width = spread ? Math.abs(strike - legs[1].row.strike) : 0;
+  if (spread && (debit <= 0 || debit >= width)) return { error: 'Last prices do not give a debit between zero and the spread width.' };
+  const pnl = exit => qty * legs.reduce((sum, l) => {
+    const intrinsic = Math.max(0, l.side === 'ce' ? exit - l.row.strike : l.row.strike - exit);
+    return sum + l.sign * (intrinsic - l.row[l.side + '_ltp']);
+  }, 0);
+  const breaks = strategy === 'straddle' ? [strike - debit, strike + debit] : [strike + (put ? -debit : debit)];
+  const gain = spread ? (width - debit) * qty : put ? Math.max(0, pnl(0)) : Infinity;
+  return {
+    pnl, levels: legs.map(l => l.row.strike), breaks: breaks.filter(k => k >= 0),
+    debit: debit * qty, loss: debit * qty, gain,
+    legs: legs.map(l => (l.sign > 0 ? 'Buy ' : 'Sell ') + payoffFmt.format(l.row.strike) + ' ' + l.side.toUpperCase() + ' @ ' + payoffRs(l.row[l.side + '_ltp'])).join('  ·  '),
+  };
+}
+
+// Use CSS pixel coordinates on both standard and high-density displays.
+function payoffCanvas(canvas) {
+  const w = canvas.clientWidth, h = canvas.clientHeight;
+  if (!w || !h) return null;
+  const ratio = window.devicePixelRatio || 1;
+  if (canvas.width !== Math.round(w * ratio) || canvas.height !== Math.round(h * ratio)) {
+    canvas.width = Math.round(w * ratio);
+    canvas.height = Math.round(h * ratio);
+  }
+  const ctx = canvas.getContext('2d');
+  ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+  ctx.font = '12px monospace';
+  return { ctx, w, h };
+}
+
+function optionPremium(row, side) {
+  const price = row[side + '_ltp'];
+  return row[side + '_has_price'] !== false && Number.isFinite(price) && price > 0 ? price : null;
+}
+
+function drawPremiumCurve(canvas, market, selected, ink) {
+  const surface = payoffCanvas(canvas);
+  if (!surface || !market.rows.length) return;
+  const { ctx, w, h } = surface;
+  const rows = market.rows;
+  const low = rows[0].strike, high = rows.at(-1).strike;
+  const x = strike => high === low ? w / 2 : 50 + (w - 68) * (strike - low) / (high - low);
+  const peak = Math.max(1, ...rows.flatMap(r => [optionPremium(r, 'ce'), optionPremium(r, 'pe')]));
+  const y = price => h - 23 - (h - 48) * price / peak;
+
+  ctx.fillStyle = ink;
+  for (const value of [0, peak / 2, peak]) {
+    ctx.fillText(String(Math.round(value)), 3, y(value) + 3);
+    ctx.strokeStyle = '#8794a644';
+    ctx.beginPath(); ctx.moveTo(45, y(value)); ctx.lineTo(w - 12, y(value)); ctx.stroke();
+  }
+  ctx.fillText(payoffFmt.format(low), x(low) - 20, h - 4);
+  if (high !== low) {
+    ctx.textAlign = 'right';
+    ctx.fillText(payoffFmt.format(high), w - 4, h - 4);
+    ctx.textAlign = 'left';
+  }
+  for (const [price, color] of [[market.spot, '#90a0b5'], [market.future, '#c38cff']]) {
+    if (!(price >= low && price <= high)) continue;
+    ctx.strokeStyle = color;
+    ctx.setLineDash([4, 3]);
+    ctx.beginPath(); ctx.moveTo(x(price), 12); ctx.lineTo(x(price), h - 23); ctx.stroke();
+  }
+  ctx.setLineDash([]);
+  for (const [side, color] of [['ce', '#159f83'], ['pe', '#e88243']]) {
+    ctx.strokeStyle = ctx.fillStyle = color;
+    ctx.lineWidth = 2;
+    let previous = null;
+    for (const row of rows) {
+      const price = optionPremium(row, side);
+      if (price === null) { previous = null; continue; }
+      const px = x(row.strike), py = y(price);
+      if (previous) {
+        ctx.beginPath(); ctx.moveTo(...previous); ctx.lineTo(px, py); ctx.stroke();
+      }
+      ctx.beginPath(); ctx.arc(px, py, row.strike === selected ? 4.5 : 2, 0, 2 * Math.PI); ctx.fill();
+      previous = [px, py];
+    }
+  }
+  ctx.lineWidth = 1;
+}
+
+function createPayoffDesk(host, lotSize) {
+  const root = host.attachShadow({ mode: 'open' });
+  root.innerHTML = `
+    <style>
+      :host{display:block;margin:12px 0 16px;color:var(--fg,var(--foreground,inherit));font:inherit}
+      section{border:1px solid var(--border,#526278);border-radius:10px;padding:14px}
+      header,.controls,.stats,.scenario{display:flex;align-items:center;gap:10px 18px;flex-wrap:wrap}
+      header{justify-content:space-between}h3{margin:0;font-size:16px}
+      label,.metric{display:grid;gap:4px}small,label,.terms{font-size:12px}
+      select,button,input{font:inherit;color:inherit}select,button,input[type=number]{padding:5px 8px;border:1px solid var(--border,#536178);border-radius:5px;background:var(--surface-2,var(--card,#172538))}
+      button{cursor:pointer}input[type=number]{width:5em}input[type=range]{flex:1;min-width:100px}
+      .controls,.stats,.terms{margin-top:10px}.stats{align-items:start}.metric{min-width:80px}
+      .metric span,.terms,small{color:var(--fg-muted,var(--muted-foreground,#94a3b8))}.metric strong,output{font-variant-numeric:tabular-nums}
+      canvas{display:block;width:100%;height:185px;cursor:crosshair;touch-action:pan-y}
+      .scenario{font-size:13px}.error{padding:12px 0}output{font-weight:bold}
+      #premiums{height:145px}#premiumRead{display:block;min-height:1.5em}
+      .legend{display:flex;gap:12px;flex-wrap:wrap;font-size:12px}.legend b{margin-right:3px}
+      .curve{margin:10px 0 16px;border-bottom:1px solid var(--border);padding-bottom:12px}
+    </style>
+    <section aria-label="Derivatives scenario analysis">
+      <header><h3>Derivatives pricing</h3><button type="button" id="hold" aria-pressed="false">Freeze prices</button></header>
+      <small id="market"></small>
+      <div class="curve"><div class="legend" aria-label="Premium chart legend"><strong>Premium by strike (₹)</strong>
+        <span><b style="color:#159f83">●</b>Call</span><span><b style="color:#e88243">●</b>Put</span>
+        <span><b style="color:#90a0b5">┊</b>Spot</span><span><b style="color:#c38cff">┊</b>Futures reference</span>
+      </div><canvas id="premiums" aria-label="Call and put premiums by strike. Click to select a strike or use the Buy strike selector below."></canvas>
+      <output id="premiumRead"></output></div>
+      <h3>Strategy payoff</h3><div class="controls">
+        <label>Strategy<select id="strategy">
+          <option value="call">Long call</option><option value="put">Long put</option><option value="straddle">Long straddle</option>
+          <option value="bullSpread">Bull call spread</option><option value="bearSpread">Bear put spread</option>
+          <option value="futureLong">Long future</option><option value="futureShort">Short future</option>
+        </select></label>
+        <label>Buy strike<select id="strike"></select></label>
+        <label>Lots<input id="lots" type="number" min="1" max="1000" step="1" value="1"></label>
+      </div>
+      <p class="terms" id="legs"></p>
+      <div id="result"><div class="stats">
+        <div class="metric"><span>Premium paid</span><strong id="debit"></strong></div>
+        <div class="metric"><span>Breakeven</span><strong id="breaks"></strong></div>
+        <div class="metric"><span>Max loss</span><strong id="loss"></strong></div>
+        <div class="metric"><span>Max profit</span><strong id="gain"></strong></div>
+      </div>
+      <canvas id="payoff" aria-label="Scenario profit and loss curve. Use the exit price slider to inspect values."></canvas>
+      <div class="scenario"><label for="exit" id="exitLabel">Expiry spot</label><input type="range" id="exit" step="0.05">
+        <output id="reading" for="exit"></output><button type="button" id="reset">Recenter</button></div>
+      <small>Gross P&amp;L at the selected exit price. Excludes fees, slippage and funding.</small></div>
+    </section>`;
+  const el = id => root.getElementById(id);
+  const canvas = el('payoff');
+  const premiums = el('premiums');
+  let hoverStrike = null, activeStrike;
+  const money = payoffFmt.format;
+  let market, latest, identity, frozen = false, strikeList, scenario = null, model, range;
+  const futureMode = () => el('strategy').value.startsWith('future');
+  function hold(value) {
+    frozen = value;
+    el('hold').textContent = frozen ? 'Resume prices' : 'Freeze prices';
+    el('hold').setAttribute('aria-pressed', String(frozen));
+  }
+  function render() {
+    if (!market) return;
+    const { rows, spot, future, source, expiry } = market;
+    const strikes = rows.map(r => r.strike);
+    const pinned = el('strike').value || 'atm';
+    const listKey = strikes.join(',');
+    if (listKey !== strikeList) {
+      strikeList = listKey;
+      el('strike').replaceChildren(new Option('Follow ATM', 'atm'));
+      for (const k of strikes) el('strike').add(new Option(money(k), String(k)));
+      if (pinned !== 'atm' && !strikes.includes(Number(pinned))) el('strike').add(new Option(money(Number(pinned)) + ' (missing)', pinned));
+      el('strike').value = pinned;
+    }
+    const atm = rows.reduce((best, r) => !best || Math.abs(r.strike - spot) < Math.abs(best.strike - spot) ? r : best, null);
+    const strike = pinned === 'atm' ? atm?.strike : Number(pinned);
+    activeStrike = strike;
+    drawPremiums();
+    const lots = el('lots').valueAsNumber;
+    el('market').textContent = [expiry, 'Spot ' + money(spot), futuresLabel(source) + ' ' + (future > 0 ? money(future) : '—'),
+      'Basis ' + (future > 0 ? money(future - spot) + ' pts' : '—'), frozen ? 'Prices frozen' : 'Latest prices'].filter(Boolean).join('  ·  ');
+    el('strike').disabled = futureMode();
+    model = makePayoff(market, el('strategy').value, strike, Number.isInteger(lots) && lots <= 1000 ? lotSize * lots : 0);
+    el('legs').textContent = model.error || model.legs + '  ·  ' + money(lotSize * lots) + ' units';
+    el('result').hidden = Boolean(model.error);
+    if (model.error) return;
+    el('debit').textContent = model.debit === null ? '—' : payoffRs(model.debit);
+    el('breaks').textContent = model.breaks.map(money).join(' / ') || 'None';
+    el('loss').textContent = payoffRs(model.loss);
+    el('gain').textContent = payoffRs(model.gain);
+    el('exitLabel').textContent = futureMode() ? 'Futures exit price' : 'Expiry spot';
+    const center = futureMode() ? future : spot;
+    const pad = Math.max(center * 0.008, 50);
+    range = [Math.max(0, Math.floor((Math.min(center, ...model.levels, ...model.breaks) - pad) / 10) * 10),
+      Math.ceil((Math.max(center, ...model.levels, ...model.breaks) + pad) / 10) * 10];
+    el('exit').min = range[0]; el('exit').max = range[1];
+    el('exit').value = scenario ?? center;
+    draw();
+  }
+  function draw() {
+    if (!model || model.error) return;
+    const exit = el('exit').valueAsNumber;
+    el('reading').textContent = money(exit) + '  →  ' + payoffRs(model.pnl(exit));
+    const surface = payoffCanvas(canvas);
+    if (!surface) return;
+    const { ctx, w, h } = surface;
+    const [lo, hi] = range;
+    const left = 60, right = w - 16;
+    const prices = [lo, ...model.levels, ...model.breaks, hi].sort((a, b) => a - b);
+    const outcomes = prices.map(model.pnl);
+    const bottom = Math.min(0, ...outcomes), top = Math.max(0, ...outcomes);
+    const x = price => left + (right - left) * (price - lo) / (hi - lo);
+    const y = pnl => h - 26 - (h - 54) * (pnl - bottom) / (top - bottom || 1);
+
+    function line(x1, y1, x2, y2, color, width = 1) {
+      ctx.strokeStyle = color;
+      ctx.lineWidth = width;
+      ctx.beginPath();
+      ctx.moveTo(x1, y1);
+      ctx.lineTo(x2, y2);
+      ctx.stroke();
+    }
+    function dot(price, pnl, color, radius) {
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.arc(x(price), y(pnl), radius, 0, 2 * Math.PI);
+      ctx.fill();
+    }
+
+    ctx.fillStyle = getComputedStyle(el('market')).color;
+    ctx.fillText('P&L (₹)', 2, 14);
+    ctx.fillText(money(lo), left, h - 6);
+    ctx.textAlign = 'right';
+    ctx.fillText(money(hi), right, h - 6);
+    for (const value of [top, bottom]) {
+      ctx.fillText(payoffAxis.format(value), left - 6, y(value) + 4);
+      line(left, y(value), right, y(value), '#8794a644');
+    }
+    ctx.textAlign = 'left';
+    line(left, y(0), right, y(0), '#8392a7');
+    for (let i = 1; i < prices.length; i++) {
+      const color = outcomes[i] + outcomes[i - 1] >= 0 ? '#14aa84' : '#e06464';
+      line(x(prices[i - 1]), y(outcomes[i - 1]), x(prices[i]), y(outcomes[i]), color, 2.5);
+    }
+    for (const be of model.breaks) dot(be, 0, '#8594aa', 3);
+    line(x(exit), 20, x(exit), h - 23, '#8092a9');
+    const pnl = model.pnl(exit);
+    dot(exit, pnl, pnl >= 0 ? '#14aa84' : '#e06464', 4);
+  }
+  canvas.addEventListener('pointermove', inspect);
+  canvas.addEventListener('pointerdown', inspect);
+  function inspect(e) {
+    if (!model || model.error) return;
+    const rect = canvas.getBoundingClientRect();
+    const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left - 60) / Math.max(1, rect.width - 76)));
+    el('exit').value = range[0] + ratio * (range[1] - range[0]);
+    scenario = el('exit').valueAsNumber;
+    draw();
+  }
+  el('exit').addEventListener('input', () => { scenario = el('exit').valueAsNumber; draw(); });
+  el('reset').addEventListener('click', () => { scenario = null; render(); });
+  for (const id of ['strategy','strike','lots']) el(id).addEventListener('input', render);
+  el('hold').addEventListener('click', () => {
+    hold(!frozen);
+    if (!frozen) market = latest;
+    render();
+  });
+  function drawPremiums() {
+    if (!market) return;
+    const selected = market.rows.find(r => r.strike === (hoverStrike ?? activeStrike));
+    const price = side => selected ? optionPremium(selected, side) : null;
+    const call = price('ce'), put = price('pe');
+    const show = v => v === null ? '—' : payoffRs(v);
+    el('premiumRead').textContent = selected ? money(selected.strike) + ' strike · Call ' + show(call) +
+      ' · Put ' + show(put) + ' · Straddle ' + show(call !== null && put !== null ? call + put : null) : 'No strike selected';
+    drawPremiumCurve(premiums, market, selected?.strike, getComputedStyle(el('market')).color);
+  }
+  function strikeAtPointer(event) {
+    const rows = market?.rows;
+    if (!rows?.length) return null;
+    const bounds = premiums.getBoundingClientRect();
+    const ratio = (event.clientX - bounds.left - 50) / Math.max(1, bounds.width - 68);
+    const target = rows[0].strike + ratio * (rows.at(-1).strike - rows[0].strike);
+    return rows.reduce((a, b) => Math.abs(a.strike - target) <= Math.abs(b.strike - target) ? a : b).strike;
+  }
+  premiums.addEventListener('pointermove', event => { hoverStrike = strikeAtPointer(event); drawPremiums(); });
+  premiums.addEventListener('pointerleave', () => { hoverStrike = null; drawPremiums(); });
+  premiums.addEventListener('click', event => {
+    const strike = strikeAtPointer(event);
+    if (strike === null) return;
+    el('strike').value = String(strike);
+    render();
+  });
+  new ResizeObserver(draw).observe(canvas);
+  new ResizeObserver(drawPremiums).observe(premiums);
+  return snapshot => {
+    const key = [snapshot.expiry, snapshot.feed, snapshot.source, snapshot.contract].join('|');
+    if (key !== identity) {
+      identity = key;
+      scenario = null;
+      hoverStrike = null;
+      hold(false);
+      el('strike').value = 'atm';
+    }
+    latest = { ...snapshot, rows: [...snapshot.rows].sort((a, b) => a.strike - b.strike) };
+    if (!frozen) { market = latest; render(); }
+  };
+}
+
+/* --- signal-audit.js --- */
+// Keep the native disclosure and its focus intact as snapshots arrive.
+function renderSignalAudit(ev, showRisk = false) {
+  const panel = document.getElementById('strongAudit');
+  const risk = document.getElementById('gatesAuditList');
+  const checks = Object.entries(ev.gates || {});
+  const ready = checks.length && ev.gate_details && Number.isFinite(ev.strong_threshold);
+  panel.hidden = !ready;
+  if (!ready) {
+    if (showRisk) risk.textContent = 'Waiting for scanner checks.';
+    return;
+  }
+  const failed = checks.filter(([, ok]) => !ok).map(([name]) => name);
+  const sign = ev.strong_side === 'PE' ? '≤ −' : '≥ +';
+  const title = `Strong ${ev.strong_side} checks`;
+  const target = `Score ${sign}${ev.strong_threshold.toFixed(1)}`;
+  const count = `${checks.length - failed.length}/${checks.length}`;
+  const reason = ev.entry_block_reason || (failed.length
+    ? `Pending · ${failed.slice(0, 2).join(' · ')}${failed.length > 2 ? ` +${failed.length - 2}` : ''}`
+    : 'All checks passed');
+  const plan = ev.threshold_adjustments || {};
+  const changes = [['session', 'session'], ['range', 'late entry'], ['flow', '15m flow']]
+    .filter(([key]) => plan[key])
+    .map(([key, label]) => `${plan[key] > 0 ? '+' : '−'}${Math.abs(plan[key]).toFixed(1)} ${label}`);
+  const explanation = ['Base 45.0', ...changes].join(' · ');
+  const node = (tag, className, text) => {
+    const el = document.createElement(tag);
+    el.className = className;
+    if (text != null) el.textContent = text;
+    return el;
+  };
+  const summary = panel.querySelector('summary');
+  const header = node('span', 'signal-audit-line');
+  header.append(node('strong', '', title), node('b', 'mono', count), node('span', 'mono', target));
+  const segments = node('span', 'signal-audit-meter');
+  segments.setAttribute('aria-hidden', 'true');
+  for (const [name, ok] of checks) {
+    const segment = node('span', ok ? 'met' : 'pending');
+    segment.title = name;
+    segments.append(segment);
+  }
+  summary.replaceChildren(header, segments, node('span', failed.length ? 'pending' : 'met', reason));
+
+  function writeChecks(host, heading) {
+    const rows = document.createDocumentFragment();
+    if (heading) rows.append(node('strong', '', `${title} · ${count} · ${target}`));
+    rows.append(node('div', 'signal-audit-adjustments', explanation));
+    for (const [name, ok] of checks) {
+      const row = node('div', 'signal-audit-row');
+      const status = node('b', ok ? 'met' : 'pending', ok ? 'PASS' : 'HOLD');
+      row.append(node('strong', '', name), status, node('span', '', ev.gate_details[name]));
+      rows.append(row);
+    }
+    host.replaceChildren(rows);
+  }
+  const details = panel.querySelector('.signal-audit-details');
+  panel.ontoggle = () => { if (panel.open) writeChecks(details, false); };
+  if (panel.open) writeChecks(details, false);
+  if (showRisk) writeChecks(risk, true);
 }
 
 /* --- customize.js --- */
@@ -5051,6 +5712,7 @@ button:focus-visible,select:focus-visible,input:focus-visible,[tabindex]:focus-v
 
 /* --- app.js --- */
 const LOT_SIZE = 65;
+const renderPayoffDesk = createPayoffDesk(document.getElementById('payoffDesk'), LOT_SIZE);
 
 const BROKER_CRED_SPEC = {
   sim: [],
@@ -5169,15 +5831,13 @@ const ui = {
     ce_atm: { panOffset: 0, yScaleMult: 1.0, yPanPrice: 0 },
     pe_atm: { panOffset: 0, yScaleMult: 1.0, yPanPrice: 0 },
   },
-  twinSyncPan: true,
+  twinSyncPan: false,
   twinDrag: null,
   twinHoverZone: null,
   twinMeasure: null,
   twinTouchStart: null,
   twinLayout: { heightPx: 230, collapsed: false, splitPct: 50, stack: false },
   chartFocus: false,
-  twinPinchDist: 0,
-  twinPinchBars: 42,
 };
 
 const TWIN_LAYOUT_KEY = 'nifty_twin_layout_v1';
@@ -5299,6 +5959,11 @@ function renderMoneynessStrip(data) {
   $('moneynessStrip').innerHTML = legs.map((leg) => {
     const isSel = ui.chartInstrument === leg.key;
     const isCe = leg.option_type === 'CE';
+    if (!quotedLeg(leg)) return `
+      <button type="button" data-chart-key="${leg.key}" data-mon="${leg.moneyness.toLowerCase()}" class="mon-card ${isSel ? 'selected' : ''}">
+        <strong>${leg.strike} ${leg.option_type} · ${leg.moneyness}</strong>
+        <div class="mon-sig muted">Quote unavailable</div>
+      </button>`;
     const actCls = leg.active ? (isCe ? 'active-ce' : 'active-pe') : '';
     const sigCls = leg.active ? (isCe ? 'bull' : 'bear') : 'muted';
     const chgCls = leg.chg_pct >= 0 ? 'bull' : 'bear';
@@ -5330,6 +5995,8 @@ function renderHeader(data) {
   sc.textContent = `${chg >= 0 ? '+' : ''}${chg.toFixed(1)} (${chgPct >= 0 ? '+' : ''}${chgPct.toFixed(2)}%)`;
   sc.className = chg >= 0 ? 'bull' : 'bear';
 
+  $('hdrFutLabel').textContent = futuresLabel(data.futures_source);
+  $('hdrFutLabel').title = data.futures_contract || '';
   $('hdrFut').textContent = fmt(data.futures, 2);
   $('hdrBasis').textContent = `(${data.fut_basis >= 0 ? '+' : ''}${Number(data.fut_basis).toFixed(1)})`;
   $('hdrVix').textContent = Number(data.india_vix).toFixed(2);
@@ -5346,6 +6013,7 @@ function renderHeader(data) {
   $('hdrMaxPain').textContent = fmtInt(ev.max_pain || 0);
   $('hdrGexFlip').textContent = fmtInt(ev.gamma_flip_strike || ev.atm_strike || 0);
 
+  $('hdrHtfLabel').textContent = `${ev.htf_minutes || 3 * (data.timeframe_min || 5)}m HTF`;
   const htfEl = $('hdrHtfBias');
   const htf = ev.htf_bias || 'NEUTRAL';
   htfEl.textContent = htf;
@@ -5407,7 +6075,7 @@ function renderHeader(data) {
   if (active.isOpt) {
     const s = active.spec;
     $('chartTitle').textContent = `${s.contract} (${s.moneyness}) · ${tfLbl}${styleBadge}`;
-    modeTag.textContent = `${s.option_type} ${s.moneyness} LIVE PREMIUM CHART`;
+    modeTag.textContent = `${s.option_type} ${s.moneyness} MODELLED PREMIUM OHLC`;
     modeTag.className = `status-pill mono ${s.option_type === 'CE' ? 'bull-bg' : 'bear-bg'}`;
     if (c) {
       $('legO').textContent = `₹${Number(c.open).toFixed(1)}`;
@@ -5469,6 +6137,17 @@ function getSelectedTicketLeg(data) {
   return null;
 }
 
+function quotedLeg(leg) {
+  return leg?.has_price !== false && Number.isFinite(leg?.ltp) && leg.ltp > 0;
+}
+
+function paperBlock(data) {
+  if (data.entry_block_reason) return data.entry_block_reason;
+  if (data.paper_book?.risk_guard?.breaker_state === 'LOCKED') return 'Circuit breaker locked';
+  const [hh, mm] = (data.candles?.at(-1)?.timestamp || '').split(':').map(Number);
+  return hh * 60 + mm >= 15 * 60 + 20 ? 'End of day square-off at 15:20 IST' : '';
+}
+
 function renderRightRail(data) {
   const ev = data.evaluation;
   if (!ev) return;
@@ -5493,10 +6172,10 @@ function renderRightRail(data) {
   if ($('ocConfidenceVal')) {
     const ocC = Number(ev.oc_confidence || 0);
     const ocR = Number(ev.oc_flow_recent || 0);
-    $('ocConfidenceVal').textContent = `${ocC.toFixed(0)}%`;
+    $('ocConfidenceVal').textContent = `${ocC.toFixed(1)}%`;
     $('ocConfidenceVal').style.color = ocC >= 65 ? 'var(--bull)' : ocC >= 45 ? 'var(--warn)' : 'var(--bear)';
     const rTxt = `${ocR >= 0 ? '+' : ''}${(ocR * 100).toFixed(0)}`;
-    $('ocRecentVal').textContent = ev.oc_flow_reversal ? `REVERSAL ${rTxt}` : rTxt;
+    $('ocRecentVal').textContent = ev.oc_flow_available === false ? '—' : ev.oc_flow_reversal ? `REVERSAL ${rTxt}` : rTxt;
     $('ocRecentVal').style.color = ev.oc_flow_reversal ? 'var(--bear)' : ocR > 0.1 ? 'var(--bull)' : ocR < -0.1 ? 'var(--bear)' : '';
   }
 
@@ -5550,21 +6229,14 @@ function renderRightRail(data) {
   pbMeta.textContent = metaParts.join(' · ');
 
   // Multi-leg Playbook 1-Click Deploy Button (Debit Spread or Iron Condor)
-  const breakerLocked = Boolean(data.paper_book && data.paper_book.risk_guard && data.paper_book.risk_guard.breaker_state === 'LOCKED');
-  const lastTs = data.candles && data.candles.length ? data.candles[data.candles.length - 1].timestamp : '10:00';
-  const [lHh, lMm] = String(lastTs || '10:00').split(':').map(Number);
-  const isEodCut = Number.isFinite(lHh) && Number.isFinite(lMm) && (lHh * 60 + lMm >= 15 * 60 + 20);
-  const blockTrade = breakerLocked || isEodCut;
+  const feedBlock = paperBlock(data);
+  const singleBlock = feedBlock || (!quotedLeg(leg) ? 'Quote unavailable' : '');
   if (t.strategy_kind === 'DEBIT_SPREAD' || t.strategy_kind === 'IRON_CONDOR') {
     stratBtn.classList.remove('hidden');
-    stratBtn.disabled = blockTrade;
-    stratBtn.textContent = breakerLocked
-      ? 'Circuit Breaker Locked (Reset in Paper Desk)'
-      : isEodCut
-        ? 'EOD Square-Off Active (15:20 IST)'
-        : t.strategy_kind === 'IRON_CONDOR'
-          ? `Paper Deploy 4-Leg Iron Condor (Cr ₹${Number(t.net_credit || t.ltp).toFixed(1)})`
-          : `Paper Deploy ${t.option_type} Debit Spread (Net ₹${Number(t.spread_net_debit || t.ltp).toFixed(1)})`;
+    stratBtn.disabled = Boolean(feedBlock);
+    stratBtn.textContent = feedBlock || (t.strategy_kind === 'IRON_CONDOR'
+      ? `Paper Deploy 4-Leg Iron Condor (Cr ₹${Number(t.net_credit || t.ltp).toFixed(2)})`
+      : `Paper Deploy ${t.option_type} Debit Spread (Net ₹${Number(t.spread_net_debit || t.ltp).toFixed(2)})`);
   } else {
     stratBtn.classList.add('hidden');
   }
@@ -5583,9 +6255,13 @@ function renderRightRail(data) {
     $('ticketGreeks').textContent = `${Number(leg.delta).toFixed(2)} / ${Number(leg.theta).toFixed(0)} / ${Number(leg.iv).toFixed(1)}%`;
     $('ticketNote').textContent = t.note || `${leg.moneyness} ${leg.option_type} selected. T1 books 50% & trails SL to Breakeven; 35m dead-trade Time-Stop.`;
 
-    execBtn.disabled = blockTrade;
-    execBtn.className = blockTrade ? 'btn' : `btn ${isCe ? 'btn-bull' : 'btn-bear'}`;
-    execBtn.textContent = breakerLocked ? 'Circuit Breaker Locked' : isEodCut ? 'EOD Square-Off (15:20 IST)' : `Paper Buy ${leg.strike} ${leg.option_type} (${leg.moneyness})`;
+    if (!quotedLeg(leg)) {
+      for (const field of ['Ltp', 'Sl', 'T1', 'T2', 'Cap', 'Risk', 'Greeks']) $('ticket' + field).textContent = '—';
+      $('ticketNote').textContent = 'A price is required for this strike.';
+    }
+    execBtn.disabled = Boolean(singleBlock);
+    execBtn.className = singleBlock ? 'btn' : `btn ${isCe ? 'btn-bull' : 'btn-bear'}`;
+    execBtn.textContent = singleBlock || `Paper Buy ${leg.strike} ${leg.option_type} (${leg.moneyness})`;
   } else {
     tag.textContent = t.action;
     tag.className = 'status-pill warn-bg';
@@ -5600,7 +6276,7 @@ function renderRightRail(data) {
     $('ticketNote').textContent = t.note;
     execBtn.disabled = true;
     execBtn.className = 'btn';
-    execBtn.textContent = isEodCut ? 'EOD Square-Off (15:20 IST)' : (t.strategy_kind === 'IRON_CONDOR' ? 'No Naked Buy (Use Condor ↓)' : 'Wait for Signal (Chop)');
+    execBtn.textContent = feedBlock || (t.strategy_kind === 'IRON_CONDOR' ? 'Use the condor playbook' : 'Wait for signal');
   }
 
   // Signal Tape with ITM / ATM / OTM option prices at trigger
@@ -5635,6 +6311,7 @@ function renderActiveTab(data) {
   const ev = data.evaluation;
   if (!ev) return;
 
+  renderSignalAudit(ev, ui.activeTab === 'risk');
   const pb = data.paper_book || { positions: [] };
   $('paperCountTab').textContent = String((pb.positions || []).length);
   renderJournalCountsWeb();
@@ -5674,6 +6351,10 @@ function renderActiveTab(data) {
   }
 
   if (ui.activeTab === 'chain') {
+    renderPayoffDesk({
+      rows: data.option_chain || [], spot: data.spot, future: data.futures,
+      source: data.futures_source, contract: data.futures_contract, feed: data.broker, expiry: data.expiry_label,
+    });
     $('ocPcrTot').textContent = Number(ev.pcr_total).toFixed(2);
     $('ocPcrChg').textContent = Number(ev.pcr_intraday).toFixed(2);
     $('ocStraddle').textContent = `₹${Number(ev.atm_straddle).toFixed(0)} (±${Math.round(ev.expected_move_pts || 0)}pt)`;
@@ -5694,9 +6375,9 @@ function renderActiveTab(data) {
           <td class="${r.ce_chg_oi >= 0 ? 'bear' : 'bull'}">${r.ce_chg_oi >= 0 ? '+' : ''}${(r.ce_chg_oi / 1e5).toFixed(1)}</td>
           <td class="muted">${Number(r.ce_iv).toFixed(1)}</td>
           <td class="muted">${Number(r.ce_delta).toFixed(2)}</td>
-          <td><strong>${Number(r.ce_ltp).toFixed(1)}</strong></td>
+          <td><strong>${r.ce_has_price === false ? '—' : Number(r.ce_ltp).toFixed(2)}</strong></td>
           <td class="center">${r.strike}${tags.length ? ` <span style="color:var(--accent)">[${tags.join('·')}]</span>` : ''}</td>
-          <td><strong>${Number(r.pe_ltp).toFixed(1)}</strong></td>
+          <td><strong>${r.pe_has_price === false ? '—' : Number(r.pe_ltp).toFixed(2)}</strong></td>
           <td class="muted">${Number(r.pe_delta).toFixed(2)}</td>
           <td class="muted">${Number(r.pe_iv).toFixed(1)}</td>
           <td class="${r.pe_chg_oi >= 0 ? 'bull' : 'bear'}">${r.pe_chg_oi >= 0 ? '+' : ''}${(r.pe_chg_oi / 1e5).toFixed(1)}</td>
@@ -5808,12 +6489,6 @@ function renderActiveTab(data) {
   }
 
   if (ui.activeTab === 'risk') {
-    const gates = ev.gates || {};
-    $('gatesAuditList').innerHTML = Object.entries(gates).map(([label, pass]) => `
-      <div class="gate-row">
-        <div><span class="gate-dot" style="background:${pass ? 'var(--bull)' : 'var(--bear)'}"></span><strong>${label}</strong></div>
-        <span class="mono ${pass ? 'bull' : 'bear'}" style="font-weight:700">${pass ? 'PASS' : 'HOLD'}</span>
-      </div>`).join('');
     renderSizer(data);
   }
 
@@ -5885,15 +6560,19 @@ function renderSizer(data) {
   const rPct = Math.max(0.5, Number($('inRiskPct').value) || 2.0);
   const maxRisk = cap * (rPct / 100);
   const leg = getSelectedTicketLeg(data);
-  const riskLot = (leg && leg.risk_per_lot > 0) ? leg.risk_per_lot : 1850;
-  const capLot = (leg && leg.cap_per_lot > 0) ? leg.cap_per_lot : 14800;
+  if (paperBlock(data) || !quotedLeg(leg) || !(leg.risk_per_lot > 0 && leg.cap_per_lot > 0)) {
+    $('sizerOutput').textContent = paperBlock(data) || 'Select a quoted CE or PE for single-leg sizing.';
+    return;
+  }
+  const riskLot = leg.risk_per_lot;
+  const capLot = leg.cap_per_lot;
   const lots = Math.max(0, Math.min(Math.floor(maxRisk / riskLot), Math.floor(cap / capLot)));
 
   $('sizerOutput').innerHTML = `
     <div class="kpi-card"><div class="k">Lots (65 Qty)</div><div class="v" style="color:var(--accent)">${lots}L (${lots * LOT_SIZE})</div></div>
     <div class="kpi-card"><div class="k">Capital Used</div><div class="v">₹${fmtInt(lots * capLot)}</div></div>
-    <div class="kpi-card"><div class="k">Max Trade Risk</div><div class="v bear">₹${fmtInt(lots * riskLot)}</div></div>
-    <div class="kpi-card"><div class="k">Target 1 Profit</div><div class="v bull">+₹${fmtInt(lots * riskLot * 1.5)}</div></div>`;
+    <div class="kpi-card"><div class="k">Risk at stop</div><div class="v bear">₹${fmtInt(lots * riskLot)}</div></div>
+    <div class="kpi-card"><div class="k">Target 1 Profit</div><div class="v bull">+₹${fmtInt(lots * (leg.t1 - leg.ltp) * LOT_SIZE)}</div></div>`;
 }
 
 function getInstDrawings() {
@@ -6042,11 +6721,13 @@ function renderAtmTwinHeaders(data) {
   if ($('atmTwinDate')) $('atmTwinDate').textContent = `📅 ${fmtDateFull(data.stream_date || '')}`;
   const ceTf = getChartTf(data, ui, 'ce_atm'), peTf = getChartTf(data, ui, 'pe_atm');
   const tfSummary = ceTf === peTf ? fmtTf(ceTf) : `CE ${fmtTf(ceTf)} / PE ${fmtTf(peTf)}`;
-  $('atmTwinStrike').textContent = `ATM ${ce.strike} · Exp ${data.expiry_label || ''} · ${tfSummary}`;
+  $('atmTwinStrike').textContent = `ATM ${ce.strike} · Exp ${data.expiry_label || ''} · ${tfSummary} · Modelled OHLC`;
   renderTfControlsWeb(data);
   $('atmTwinDot').classList.toggle('paused', data.playing === false);
   $('atmTwinDot').classList.toggle('pulse', data.playing !== false);
-  $('atmStraddle').textContent = `₹${(ce.ltp + pe.ltp).toFixed(1)}`;
+  const atmOk = quotedLeg(ce) && quotedLeg(pe);
+  const feedBlock = paperBlock(data);
+  $('atmStraddle').textContent = atmOk ? `₹${(ce.ltp + pe.ltp).toFixed(1)}` : '—';
   const skew = ce.ltp - pe.ltp;
   $('atmSkew').textContent = `${skew >= 0 ? '+' : ''}₹${skew.toFixed(1)}`;
   $('atmSkew').className = skew >= 0 ? 'bull' : 'bear';
@@ -6062,10 +6743,15 @@ function renderAtmTwinHeaders(data) {
   const mom = (ce.chg_pct || 0) - (pe.chg_pct || 0);
   $('atmMomentum').textContent = mom > 2 ? 'CALLS ▲' : mom < -2 ? 'PUTS ▲' : 'BALANCED';
   $('atmMomentum').className = mom > 2 ? 'bull' : mom < -2 ? 'bear' : 'muted';
+  if (!atmOk) {
+    $('atmSkew').textContent = '—';
+    $('atmMomentum').textContent = '—';
+  }
   $('atmTwinBarsLbl').textContent = `${Math.round(ui.twinBars)} bars`;
   for (const [leg, hdrId, cardId] of [[ce, 'atmCeHdr', 'atmCeCard'], [pe, 'atmPeHdr', 'atmPeCard']]) {
     const isCe = leg.option_type === 'CE';
     const side = isCe ? 'bull' : 'bear';
+    const available = quotedLeg(leg);
     const legBars = Math.round((ui.twinLegBars && ui.twinLegBars[leg.key]) || ui.twinBars || TWIN_BARS_DEFAULT);
     const cardEl = $(cardId);
     const isCardExp = Boolean($('atmTwinGrid') && $('atmTwinGrid').classList.contains('cz-one-card') && cardEl && !cardEl.classList.contains('cz-card-off'));
@@ -6078,12 +6764,12 @@ function renderAtmTwinHeaders(data) {
     const ivBadge = `<span style="color:${ivRising ? '#e879f9' : (ivSc <= -0.05 ? '#38bdf8' : 'inherit')};font-weight:${ivRising ? 700 : 500}" title="Option IV &amp; session ΔIV (${ivD1 >= 0 ? '+' : ''}${ivD1.toFixed(2)} this bar)">IV ${Number(leg.iv).toFixed(1)}%${ivAr ? ` (${ivAr}${ivSc >= 0 ? '+' : ''}${ivSc.toFixed(1)})` : ''}${ivRising && (ivSc >= 0.35 || ivD1 >= 0.18) ? ' ⚡' : ''}</span>`;
     $(hdrId).innerHTML = `
       <strong class="${side}">${leg.contract}${leg.optimal ? ' <span style="color:var(--warn)" title="Optimal strike">★</span>' : ''}</strong>
-      <span><strong>₹${Number(leg.ltp).toFixed(1)}</strong> <span class="${leg.chg_pct >= 0 ? 'bull' : 'bear'}">${leg.chg_pct >= 0 ? '+' : ''}${Number(leg.chg_pct).toFixed(1)}%</span></span>
+      ${available ? `<span><strong>₹${Number(leg.ltp).toFixed(1)}</strong> <span class="${leg.chg_pct >= 0 ? 'bull' : 'bear'}">${leg.chg_pct >= 0 ? '+' : ''}${Number(leg.chg_pct).toFixed(1)}%</span></span>
       <div class="row"><span class="muted">Δ${Number(leg.delta).toFixed(2)} · ${ivBadge} · θ${Number(leg.theta).toFixed(1)} · SL ₹${Math.round(leg.sl)} · T1 ₹${Math.round(leg.t1)}</span>
-        <strong class="${leg.active ? side : 'muted'}">${leg.signal}</strong></div>
+        <strong class="${leg.active ? side : 'muted'}">${leg.signal}</strong></div>` : '<span class="muted">Quote unavailable</span>'}
       <div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:4px">
         <span style="display:inline-flex;gap:4px;flex-wrap:wrap">
-          <button type="button" data-twin-buy="${leg.key}" class="twin-btn ${isCe ? 'buy-ce' : 'buy-pe'}" title="Open a 1-click paper trade on this ATM ${leg.option_type}">Paper Buy ${leg.option_type} @ ₹${Number(leg.ltp).toFixed(1)}</button>
+          <button type="button" data-twin-buy="${leg.key}" ${feedBlock || !available ? 'disabled' : ''} class="twin-btn ${isCe ? 'buy-ce' : 'buy-pe'}" title="Open a 1-click paper trade on this ATM ${leg.option_type}">${feedBlock || !available ? 'Paper entry paused' : `Paper Buy ${leg.option_type} @ ₹${Number(leg.ltp).toFixed(1)}`}</button>
           <button type="button" data-twin-open="${leg.key}" class="twin-btn" title="Load this ATM ${leg.option_type} into the main chart with drawing tools">⤢ Main Chart</button>
           <button type="button" data-twin-expand="${leg.key}" class="twin-btn ${isCardExp ? 'active' : ''}" title="${isCardExp ? 'Contract back to side-by-side CE & PE view' : `Expand ATM ${leg.option_type} chart to full width & taller height`}">${isCardExp ? '⤡ Contract' : '⤢ Expand'}</button>
         </span>
@@ -6434,8 +7120,8 @@ function checkWebAtmSignals(data) {
           kind: 'exit',
           side: actSide,
           tag: `nifty-atm-${actSide.toLowerCase()}-exit-${barDate}-${barTime}`,
-          title: `🟠 EXIT · ATM ${actLeg.strike} ${actSide} @ ₹${Number(actLeg.ltp).toFixed(1)} (${cutoffExit ? '15:10 Cutoff' : '15m OI Reversal'})`,
-          body: `${cutoffExit ? 'NSE 15:10 IST closing cutoff — square off intraday ATM leg' : `15m Near-ATM OI flipped against ${actSide} (${(ocR * 100).toFixed(0)} idx)`} · Spot ${fmt(data.spot || lastBar.close, 1)} (${barTime} IST)`,
+          title: `🟠 EXIT · ATM ${actLeg.strike} ${actSide} @ ₹${Number(actLeg.ltp).toFixed(1)} (${cutoffExit ? 'Closing cutoff' : '15m OI Reversal'})`,
+          body: `${cutoffExit ? 'NSE closing cutoff after 15:05 IST — square off intraday ATM leg' : `15m Near-ATM OI flipped against ${actSide} (${(ocR * 100).toFixed(0)} idx)`} · Spot ${fmt(data.spot || lastBar.close, 1)} (${barTime} IST)`,
         });
       }
       atmAlertsWeb.activeSide = null;
@@ -8205,17 +8891,12 @@ function setTwinLegBarsWeb(key, n) {
     drawAtmTwinChart($(TWIN_IDS[key]), ui.latestData, ui, key);
   }
 }
-function setTwinCursorWeb(cv, mode) {
-  if (!cv) return;
-  ['cursor-grab', 'cursor-grabbing', 'cursor-ns', 'cursor-ew', 'cursor-pointer', 'cursor-move', 'cursor-crosshair'].forEach((c) => {
-    cv.classList.toggle(c, c === `cursor-${mode}`);
-  });
-}
+
 function resetTwinViewWeb(key, opts = {}) {
   const keys = key === 'twins' ? ['ce_atm', 'pe_atm'] : [key];
   for (const k of keys) {
     const tv = ensureTwinView(ui, k);
-    if (opts.pan !== false) tv.panOffset = 0;
+    if (opts.pan !== false) { tv.panOffset = 0; tv.end = null; }
     if (opts.y !== false) { tv.yScaleMult = 1.0; tv.yPanPrice = 0; }
     if (opts.bars && ui.twinLegBars) ui.twinLegBars[k] = null;
   }
@@ -8342,305 +9023,37 @@ function openInMainChart(key) {
   $('mainChartWrap').scrollIntoView({ block: 'nearest', behavior: 'smooth' });
 }
 Object.entries(TWIN_IDS).forEach(([key, id]) => {
-  const cv = $(id);
-  if (!cv) return;
-  const siblingKey = key === 'ce_atm' ? 'pe_atm' : 'ce_atm';
-  const barAt = (clientX) => {
-    const vp = ui.latestData ? getTwinViewport(cv, ui.latestData, ui, key) : null;
-    if (!vp) return null;
-    const px = clientX - cv.getBoundingClientRect().left;
-    if (px < vp.padL || px > vp.w - vp.padR) return null;
-    return Math.max(vp.startIdx, Math.min(vp.endIdx - 1, Math.round(vp.barFromX(px))));
-  };
-
-  cv.addEventListener('mousemove', (e) => {
-    if (ui.twinDrag) return;
-    const vp = ui.latestData ? getTwinViewport(cv, ui.latestData, ui, key) : null;
-    if (!vp) return;
-    const r = cv.getBoundingClientRect();
-    const px = e.clientX - r.left, py = e.clientY - r.top;
-
-    // Right Price Axis zone (drag up/down to expand/contract Y scale)
-    if (px >= vp.w - vp.padR && py < vp.h - vp.padB) {
-      ui.twinHoverZone = { key, zone: 'yaxis' };
-      ui.hoveredChartObj = null;
-      setTwinCursorWeb(cv, 'ns');
-      if (ui.twinHoverKey === key) clearTwinHover();
-      else drawAtmTwinChart(cv, ui.latestData, ui, key);
-      return;
-    }
-    // Bottom Time Axis zone (drag left/right to contract/expand X bar scale)
-    if (py >= vp.h - vp.padB && px < vp.w - vp.padR) {
-      ui.twinHoverZone = { key, zone: 'xaxis' };
-      ui.hoveredChartObj = null;
-      setTwinCursorWeb(cv, 'ew');
-      if (ui.twinHoverKey === key) clearTwinHover();
-      else drawAtmTwinChart(cv, ui.latestData, ui, key);
-      return;
-    }
-
-    const prevZone = ui.twinHoverZone && ui.twinHoverZone.key === key ? ui.twinHoverZone.zone : null;
-    ui.twinHoverZone = null;
-    const tHit = !e.shiftKey && ui.chartScene && ui.chartScene[key] ? hitTestChartScene(ui.chartScene[key], px, py) : null;
-    ui.hoveredChartObj = tHit ? { chart: key, ...tHit } : null;
-    if (e.shiftKey) setTwinCursorWeb(cv, 'crosshair');
-    else if (tHit) {
-      const isSelDrag = ui.selectedChartObj && ui.selectedChartObj.chart === key && ui.selectedChartObj.id === tHit.id && tHit.kind === 'label';
-      setTwinCursorWeb(cv, isSelDrag ? 'move' : 'pointer');
-    } else {
-      setTwinCursorWeb(cv, 'grab');
-    }
-    const idx = barAt(e.clientX);
-    if (idx === null) {
-      if (ui.twinHoverKey === key) clearTwinHover();
-      else if (tHit || prevZone) drawAtmTwinChart(cv, ui.latestData, ui, key);
-      return;
-    }
-    syncHoverToBar(idx, key, py);
+  const canvas = $(id);
+  const viewport = () => ui.latestData && getTwinViewport(canvas, ui.latestData, ui, key);
+  const redraw = () => { if (ui.latestData) drawAtmTwins(); };
+  const hitAt = p => ui.chartScene?.[key] && hitTestChartScene(ui.chartScene[key], p.x, p.y);
+  bindTwinNavigation({
+    ui, key, canvas, viewport, redraw, hitAt, controls: $(key + '-tools'),
+    minBars: TWIN_BARS_MIN, maxBars: TWIN_BARS_MAX,
+    setBars: n => ui.twinSyncPan ? setTwinBars(n) : setTwinLegBarsWeb(key, n),
+    resetBars: () => ui.twinSyncPan ? setTwinBars(TWIN_BARS_DEFAULT) : setTwinLegBarsWeb(key, ui.twinBars),
+    chartConfig: () => ensureChartCfg(ui), saveConfig: saveChartCfgWeb,
+    inspect(p) {
+      const vp = viewport();
+      if (!vp) return;
+      const onAxis = p.x >= vp.w - vp.padR;
+      ui.twinHoverZone = onAxis ? { key, zone: 'yaxis' } : p.y >= vp.h - vp.padB ? { key, zone: 'xaxis' } : null;
+      const hit = hitAt(p);
+      ui.hoveredChartObj = hit ? { chart: key, ...hit } : null;
+      if (onAxis) canvas.style.cursor = 'ns-resize';
+      else if (p.y >= vp.h - vp.padB) canvas.style.cursor = 'ew-resize';
+      else if ($(key + '-tools').querySelector('select').value === 'stretch') canvas.style.cursor = 'move';
+      else canvas.style.cursor = hit ? 'pointer' : 'crosshair';
+      if (onAxis || p.x < vp.padL) { clearTwinHover(); return; }
+      const i = Math.max(vp.startIdx, Math.min(vp.endIdx - 1, Math.round(vp.barFromX(p.x))));
+      syncHoverToBar(i, key, p.y);
+    },
+    clearHover() { ui.hoveredChartObj = null; clearTwinHover(); },
+    select(p) {
+      const hit = hitAt(p);
+      if (hit || ui.selectedChartObj?.chart === key) selectChartObjWeb(key, hit, false);
+    },
   });
-
-  cv.addEventListener('mousedown', (e) => {
-    if (e.button !== 0 || !ui.latestData) return;
-    const vp = getTwinViewport(cv, ui.latestData, ui, key);
-    if (!vp) return;
-    const r = cv.getBoundingClientRect();
-    const px = e.clientX - r.left, py = e.clientY - r.top;
-    const tv = ensureTwinView(ui, key);
-    const sibTv = ensureTwinView(ui, siblingKey);
-
-    // 1. Right Price Axis drag -> Expand / Contract vertical price scale
-    if (px >= vp.w - vp.padR && py < vp.h - vp.padB) {
-      e.preventDefault();
-      ui.twinDrag = { key, mode: 'yscale', startX: e.clientX, startY: e.clientY, startYScale: tv.yScaleMult || 1.0, moved: false };
-      setTwinCursorWeb(cv, 'ns');
-      drawAtmTwinChart(cv, ui.latestData, ui, key);
-      return;
-    }
-    // 2. Bottom Time Axis drag -> Expand / Contract horizontal bar scale
-    if (py >= vp.h - vp.padB && px < vp.w - vp.padR) {
-      e.preventDefault();
-      ui.twinDrag = { key, mode: 'xscale', startX: e.clientX, startY: e.clientY, startBars: getTwinBarsForLegWeb(key), moved: false };
-      setTwinCursorWeb(cv, 'ew');
-      drawAtmTwinChart(cv, ui.latestData, ui, key);
-      return;
-    }
-    // 3. Shift + Drag -> Measure Ruler (Δ₹, %, bars, 1-Lot ₹ P&L)
-    if (e.shiftKey) {
-      e.preventDefault();
-      const idx = Math.max(0, Math.min(vp.total - 1, Math.round(vp.barFromX(px))));
-      const pt = { idx, price: vp.priceFromY(Math.max(vp.padT, Math.min(vp.h - vp.padB, py))) };
-      ui.twinMeasure = { key, p1: pt, p2: pt };
-      ui.twinDrag = { key, mode: 'measure', startX: e.clientX, startY: e.clientY, moved: true };
-      setTwinCursorWeb(cv, 'crosshair');
-      drawAtmTwinChart(cv, ui.latestData, ui, key);
-      return;
-    }
-    if (ui.twinMeasure && ui.twinMeasure.key === key) ui.twinMeasure = null;
-
-    // 4. Drag an ALREADY-SELECTED label inside ATM option chart (click selects first, matching Main Chart UX)
-    const hit = ui.chartScene && ui.chartScene[key] ? hitTestChartScene(ui.chartScene[key], px, py) : null;
-    if (hit && hit.kind === 'label' && ui.selectedChartObj && ui.selectedChartObj.chart === key && ui.selectedChartObj.id === hit.id) {
-      e.preventDefault();
-      const cfg = ensureChartCfg(ui);
-      ui.twinDrag = {
-        key, mode: 'label', hit, startX: e.clientX, startY: e.clientY, moved: false,
-        origOffset: { ...(cfg.labelOffsets[hit.id] || { dx: 0, dy: 0 }) },
-      };
-      setTwinCursorWeb(cv, 'move');
-      return;
-    }
-
-    // 5. Drag chart body -> Horizontal pan history (+ 2D vertical pan when Y is manually scaled)
-    e.preventDefault();
-    ui.twinDrag = {
-      key, mode: 'pan', pendingHit: hit, startX: e.clientX, startY: e.clientY,
-      startPan: tv.panOffset || 0, sibStartPan: sibTv.panOffset || 0,
-      startYPan: tv.yPanPrice || 0, moved: false,
-    };
-    setTwinCursorWeb(cv, 'grabbing');
-  });
-
-  cv.addEventListener('mouseleave', () => {
-    if (ui.twinDrag) return;
-    ui.hoveredChartObj = null;
-    if (ui.twinHoverZone && ui.twinHoverZone.key === key) ui.twinHoverZone = null;
-    setTwinCursorWeb(cv, 'grab');
-    clearTwinHover();
-  });
-
-  // Cursor-Anchored Scroll-Wheel Zoom (Expand / Contract horizontal candles)
-  cv.addEventListener('wheel', (e) => {
-    e.preventDefault();
-    if (!ui.latestData) return;
-    const vp = getTwinViewport(cv, ui.latestData, ui, key);
-    if (!vp) return;
-    const px = e.clientX - cv.getBoundingClientRect().left;
-    const frac = Math.max(0, Math.min(1, (px - vp.padL) / Math.max(vp.plotW, 1)));
-    const anchor = vp.barFromX(px);
-    const curB = getTwinBarsForLegWeb(key);
-    const step = Math.max(2, Math.round(curB * 0.14));
-    const nextB = Math.max(TWIN_BARS_MIN, Math.min(Math.max(vp.total, TWIN_BARS_MAX), curB + (e.deltaY > 0 ? step : -step)));
-    if (nextB === curB) return;
-
-    const tv = ensureTwinView(ui, key);
-    const liveEdge = tv.panOffset === 0 && frac > 0.80;
-    const nextCount = Math.min(nextB, vp.total);
-    let nextPan = 0;
-    if (!liveEdge) {
-      const slots = nextCount + (tv.panOffset === 0 ? 3 : 0);
-      const nEnd = (anchor + 0.5 - frac * slots) + nextCount;
-      nextPan = Math.max(0, Math.min(Math.max(0, vp.total - nextCount), Math.round(vp.total - nEnd)));
-    }
-    tv.panOffset = nextPan;
-    if (ui.twinSyncPan) {
-      ensureTwinView(ui, siblingKey).panOffset = nextPan;
-      setTwinBars(nextB);
-    } else {
-      setTwinLegBarsWeb(key, nextB);
-    }
-  }, { passive: false });
-
-  cv.addEventListener('dblclick', (e) => {
-    e.preventDefault();
-    const vp = ui.latestData ? getTwinViewport(cv, ui.latestData, ui, key) : null;
-    if (!vp) return;
-    const r = cv.getBoundingClientRect();
-    const px = e.clientX - r.left, py = e.clientY - r.top;
-    if (px >= vp.w - vp.padR && py < vp.h - vp.padB) {
-      resetTwinViewWeb(key, { pan: false, y: true, bars: false, measure: false });
-      showToast(`↕ ATM ${key === 'ce_atm' ? 'CE' : 'PE'} Auto Y scale restored`, 'ok');
-    } else if (py >= vp.h - vp.padB && px < vp.w - vp.padR) {
-      if (ui.twinSyncPan) setTwinBars(TWIN_BARS_DEFAULT);
-      else setTwinLegBarsWeb(key, TWIN_BARS_DEFAULT);
-    } else {
-      resetTwinViewWeb(ui.twinSyncPan ? 'twins' : key, { pan: true, y: true, bars: true, measure: true });
-      showToast(`↺ ATM ${ui.twinSyncPan ? 'CE & PE' : (key === 'ce_atm' ? 'CE' : 'PE')} view reset to Live Edge`, 'ok');
-    }
-  });
-
-  cv.addEventListener('touchstart', (e) => {
-    const vp = ui.latestData ? getTwinViewport(cv, ui.latestData, ui, key) : null;
-    if (!vp) return;
-    if (e.touches.length === 1) {
-      const t = e.touches[0], r = cv.getBoundingClientRect();
-      const px = t.clientX - r.left;
-      const tv = ensureTwinView(ui, key);
-      const sibTv = ensureTwinView(ui, siblingKey);
-      ui.twinTouchStart = {
-        key, mode: px >= vp.w - vp.padR ? 'yscale' : 'pan',
-        x: t.clientX, y: t.clientY,
-        pan: tv.panOffset || 0, sibPan: sibTv.panOffset || 0, yScale: tv.yScaleMult || 1.0,
-      };
-    } else if (e.touches.length === 2) {
-      ui.twinTouchStart = null;
-      ui.twinPinchDist = Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY);
-      ui.twinPinchBars = getTwinBarsForLegWeb(key);
-    }
-  }, { passive: true });
-  cv.addEventListener('touchmove', (e) => {
-    const vp = ui.latestData ? getTwinViewport(cv, ui.latestData, ui, key) : null;
-    if (!vp) return;
-    if (e.touches.length === 1 && ui.twinTouchStart && ui.twinTouchStart.key === key) {
-      e.preventDefault();
-      const t = e.touches[0], st = ui.twinTouchStart;
-      const tv = ensureTwinView(ui, key);
-      if (st.mode === 'yscale') {
-        tv.yScaleMult = Math.max(0.25, Math.min(5.0, st.yScale * Math.exp(-(t.clientY - st.y) / 110)));
-        drawAtmTwinChart(cv, ui.latestData, ui, key);
-      } else {
-        const barPx = Math.max(vp.plotW / vp.totalSlots, 3);
-        const deltaB = Math.round((t.clientX - st.x) / barPx);
-        tv.panOffset = Math.max(0, Math.min(vp.maxPan, st.pan + deltaB));
-        if (ui.twinSyncPan) {
-          ensureTwinView(ui, siblingKey).panOffset = Math.max(0, st.sibPan + deltaB);
-          drawAtmTwins();
-        } else {
-          drawAtmTwinChart(cv, ui.latestData, ui, key);
-        }
-      }
-    } else if (e.touches.length === 2 && ui.twinPinchDist > 10) {
-      e.preventDefault();
-      const d = Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY);
-      if (d > 10) {
-        const nextB = ui.twinPinchBars * (ui.twinPinchDist / d);
-        if (ui.twinSyncPan) setTwinBars(nextB); else setTwinLegBarsWeb(key, nextB);
-      }
-    }
-  }, { passive: false });
-  cv.addEventListener('touchend', () => { ui.twinPinchDist = 0; ui.twinTouchStart = null; clearTwinHover(); });
-});
-
-// Global window mousemove / mouseup for smooth 60fps ATM option chart dragging even outside canvas bounds
-window.addEventListener('mousemove', (e) => {
-  if (!ui.twinDrag || !ui.latestData) return;
-  const st = ui.twinDrag;
-  const cv = $(TWIN_IDS[st.key]);
-  const vp = cv ? getTwinViewport(cv, ui.latestData, ui, st.key) : null;
-  if (!vp) return;
-  const dx = e.clientX - st.startX, dy = e.clientY - st.startY;
-  if (Math.hypot(dx, dy) > 3) st.moved = true;
-  const tv = ensureTwinView(ui, st.key);
-  const sibKey = st.key === 'ce_atm' ? 'pe_atm' : 'ce_atm';
-
-  if (st.mode === 'yscale') {
-    tv.yScaleMult = Math.max(0.25, Math.min(5.0, st.startYScale * Math.exp(-dy / 110)));
-    setTwinCursorWeb(cv, 'ns');
-    drawAtmTwinChart(cv, ui.latestData, ui, st.key);
-    return;
-  }
-  if (st.mode === 'xscale') {
-    const nextB = Math.max(TWIN_BARS_MIN, Math.min(TWIN_BARS_MAX, Math.round(st.startBars * Math.exp(-dx / 150))));
-    setTwinCursorWeb(cv, 'ew');
-    if (ui.twinSyncPan) setTwinBars(nextB);
-    else setTwinLegBarsWeb(st.key, nextB);
-    return;
-  }
-  if (st.mode === 'measure' && ui.twinMeasure) {
-    const r = cv.getBoundingClientRect();
-    const px = Math.max(vp.padL, Math.min(vp.w - vp.padR, e.clientX - r.left));
-    const py = Math.max(vp.padT, Math.min(vp.h - vp.padB, e.clientY - r.top));
-    ui.twinMeasure.p2 = { idx: Math.max(0, Math.min(vp.total - 1, Math.round(vp.barFromX(px)))), price: vp.priceFromY(py) };
-    drawAtmTwinChart(cv, ui.latestData, ui, st.key);
-    return;
-  }
-  if (st.mode === 'label' && st.moved) {
-    const cfg = ensureChartCfg(ui);
-    cfg.labelOffsets[st.hit.id] = { dx: Math.round(st.origOffset.dx + dx), dy: Math.round(st.origOffset.dy + dy) };
-    setTwinCursorWeb(cv, 'move');
-    drawAtmTwinChart(cv, ui.latestData, ui, st.key);
-    return;
-  }
-  if (st.mode === 'pan' && st.moved) {
-    const barPx = Math.max(vp.plotW / vp.totalSlots, 3);
-    const deltaBars = Math.round(dx / barPx);
-    tv.panOffset = Math.max(0, Math.min(vp.maxPan, st.startPan + deltaBars));
-    if (Math.abs(tv.yScaleMult - 1.0) > 0.02 || Math.abs(tv.yPanPrice) > 0.05) {
-      const pricePerPx = (vp.maxP - vp.minP) / Math.max(vp.plotH, 1);
-      tv.yPanPrice = st.startYPan + dy * pricePerPx;
-    }
-    setTwinCursorWeb(cv, 'grabbing');
-    if (ui.twinSyncPan) {
-      ensureTwinView(ui, sibKey).panOffset = Math.max(0, st.sibStartPan + deltaBars);
-      drawAtmTwins();
-    } else {
-      drawAtmTwinChart(cv, ui.latestData, ui, st.key);
-    }
-  }
-});
-
-window.addEventListener('mouseup', () => {
-  if (!ui.twinDrag) return;
-  const st = ui.twinDrag;
-  const cv = $(TWIN_IDS[st.key]);
-  ui.twinDrag = null;
-  if (st.mode === 'label' && st.moved) {
-    saveChartCfgWeb();
-  } else if (st.mode === 'pan' && !st.moved) {
-    if (st.pendingHit) selectChartObjWeb(st.key, st.pendingHit, false);
-    else if (ui.selectedChartObj && ui.selectedChartObj.chart === st.key) selectChartObjWeb(st.key, null, false);
-  }
-  setTwinCursorWeb(cv, 'grab');
-  drawAtmTwins();
 });
 
 $('atmTwinGrid').addEventListener('click', async (e) => {

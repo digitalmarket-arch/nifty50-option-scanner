@@ -6,6 +6,6 @@
   "scripts": {
     "build": "node build.mjs",
     "start": "node build.mjs && python3 app_server.py --port 8850",
-    "test": "node build.mjs && python3 -m unittest discover -v"
+    "test": "node build.mjs && node --test test_payoff.mjs test_twin_navigation.mjs && python3 -m unittest discover -v"
   }
 }
