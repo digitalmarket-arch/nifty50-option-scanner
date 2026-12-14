@@ -1229,3 +1229,49 @@ tr.atm-row { background: var(--surface-hover); font-weight: 700; }
 .cs-ind-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 10px; border-radius: 7px; border: 1px solid var(--border); background: var(--surface-2); font-size: 12px; }
 #btnTextSelectMode.active { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
 
+
+.twin-tools {display:flex; flex-wrap:wrap; align-items:center; gap:6px; padding:5px 8px; font-size:11px}
+.twin-tools select {font:inherit; color:inherit; background:var(--surface,var(--card)); border:1px solid var(--border); border-radius:4px; padding:3px}
+.twin-tools output {margin-left:auto; font-variant-numeric:tabular-nums}
+.twin-tools button:disabled {opacity:.45}
+
+/* Strong signal checklist */
+.signal-audit {
+  --audit-text: var(--fg-muted, var(--muted-foreground));
+  --audit-ok: var(--bull, var(--success));
+  --audit-wait: var(--warn, var(--warning, #e8a32a));
+  font-size: 12px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+details.signal-audit {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-2, var(--background));
+  margin: 8px 0;
+}
+.signal-audit summary { padding: 9px 10px; list-style: none; cursor: pointer; }
+.signal-audit summary::-webkit-details-marker { display: none; }
+.signal-audit summary:focus-visible { outline: 2px solid currentColor; border-radius: 8px; }
+.signal-audit-line { display: flex; flex-wrap: wrap; align-items: center; gap: 3px 8px; }
+.signal-audit-line .mono:last-child { margin-left: auto; color: var(--audit-text); }
+.signal-audit-line::after {
+  content: ""; display: block; width: 6px; height: 6px;
+  border: solid currentColor; border-width: 0 1.5px 1.5px 0;
+  transform: rotate(45deg); margin: -3px 2px 0;
+}
+details[open] .signal-audit-line::after { transform: rotate(225deg); margin-top: 3px; }
+.signal-audit-meter { display: flex; gap: 3px; margin: 7px 0; }
+.signal-audit-meter span { flex: 1; height: 4px; border-radius: 2px; background: currentColor; }
+.signal-audit-meter .pending { opacity: 0.45; }
+.signal-audit .met { color: var(--audit-ok); }
+.signal-audit .pending { color: var(--audit-wait); }
+.signal-audit-details { padding: 0 10px 4px; }
+.signal-audit-adjustments { padding: 5px 0 8px; color: var(--audit-text); }
+.signal-audit-row {
+  display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 2px 6px;
+  align-items: baseline; padding: 7px 0; border-top: 1px solid var(--border);
+}
+.signal-audit-row b { font-size: 10px; letter-spacing: 0.06em; }
+.signal-audit-row span { grid-column: 1 / -1; color: var(--audit-text); }

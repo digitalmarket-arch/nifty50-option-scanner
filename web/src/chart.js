@@ -1,3 +1,4 @@
+import { twinView, twinEndIndex, drawTwinAnnotations } from './twin-navigation.js';
 /**
  * High-DPI TradingView-Grade Interactive Canvas Chart Renderer for:
  *  1. NIFTY 50 Spot Chart with ON-CHART CE/PE ITM · ATM · OTM Signal Price Callouts
@@ -3235,7 +3236,7 @@ export function drawBacktestEquityChart(canvas, bt, ui = {}) {
 
 /* ===========================================================================
  * ATM CALL vs ATM PUT · ALWAYS-LIVE TWIN PREMIUM CHARTS
- * Always pinned to the live edge (independent of main-chart pan); crosshair synced via ui.hoverIdx.
+ * Each leg follows the feed until its time window is moved; crosshairs share candle timestamps.
  * =========================================================================== */
 export const TWIN_BARS_MIN = 12;
 export const TWIN_BARS_MAX = 150;
@@ -3254,8 +3255,9 @@ export function getTwinViewport(canvas, data, ui, key) {
   const total = dispCs.length;
   const legBars = (ui.twinLegBars && ui.twinLegBars[key]) || ui.twinBars || TWIN_BARS_DEFAULT;
   const count = Math.min(total, Math.max(TWIN_BARS_MIN, Math.round(legBars)));
-  const startIdx = total - count;
-  const endIdx = total;
+  const view = twinView(ui, key);
+  const endIdx = twinEndIndex(rawCs, count, view.end);
+  const startIdx = endIdx - count;
   const padL = 6, padR = 64, padT = 22, padB = 20;
   const plotW = Math.max(60, w - padL - padR);
   const plotH = Math.max(40, h - padT - padB);
@@ -3264,8 +3266,9 @@ export function getTwinViewport(canvas, data, ui, key) {
   for (let i = startIdx; i < endIdx; i++) { lo = Math.min(lo, dispCs[i].low); hi = Math.max(hi, dispCs[i].high); }
   if (ui.twinShowLevels) { lo = Math.min(lo, spec.sl); hi = Math.max(hi, spec.t1); }
   const padP = Math.max((hi - lo) * 0.1, 1.5);
-  const minP = Math.max(0.05, lo - padP);
-  const maxP = Math.max(minP + 2, hi + padP);
+  const halfRange = Math.max(1, (hi - lo) / 2 + padP) * view.scale;
+  const minP = Math.max(0.05, (hi + lo) / 2 + view.shift - halfRange);
+  const maxP = minP + 2 * halfRange;
   const xOfBar = (i) => padL + ((i - startIdx + 0.5) / totalSlots) * plotW;
   const yOf = (p) => padT + ((maxP - p) / Math.max(maxP - minP, 1e-6)) * plotH;
   const barFromX = (px) => startIdx + ((px - padL) / Math.max(plotW, 1)) * totalSlots - 0.5;
@@ -3537,7 +3540,14 @@ export function drawAtmTwinChart(canvas, data, ui, key) {
   }
   ctx.restore();
 
+  const view = twinView(ui, key);
+  drawTwinAnnotations(ctx, vp, view, col.accent);
+  const controls = document.getElementById(key + '-tools');
+  controls.querySelector('[data-undo]').disabled = !view.marks.length;
   const last = cs[endIdx - 1], ly = yOf(last.close);
+  const status = (view.end ? 'History' : 'Live') + ' · ' + cs[startIdx].timestamp + '–' + last.timestamp + ' IST';
+  const output = controls.querySelector('output');
+  if (output.textContent !== status) output.textContent = status;
   ctx.save();
   ctx.setLineDash([3, 3]); ctx.strokeStyle = sideClr;
   ctx.beginPath(); ctx.moveTo(padL, ly); ctx.lineTo(w - padR, ly); ctx.stroke(); ctx.setLineDash([]);
@@ -3548,14 +3558,14 @@ export function drawAtmTwinChart(canvas, data, ui, key) {
   ctx.fillStyle = '#ffffff'; ctx.font = '700 11px ui-monospace, monospace'; ctx.textAlign = 'left';
   ctx.fillText(`₹${last.close.toFixed(1)}`, w - padR + 6, pillY + 13);
   const legCd = countdownForTf(data, vp.tfMin);
-  if (legCd && pillY + 34 <= h) {
+  if (!view.end && legCd && pillY + 34 <= h) {
     ctx.fillStyle = col.surface; ctx.strokeStyle = sideClr;
     ctx.beginPath(); ctx.roundRect(w - padR + 2, pillY + 20, padR - 4, 15, 3); ctx.fill(); ctx.stroke();
     ctx.fillStyle = col.fg; ctx.font = '600 10px ui-monospace, monospace'; ctx.textAlign = 'center';
     ctx.fillText(legCd, w - padR / 2, pillY + 31);
   }
   ctx.restore();
-  scene.items.push({ id: `twin:${key}:curve`, styleKey: `twin:${key}:curve`, kind: 'line', title: `${spec.contract} Premium`, text: `${spec.contract} Live LTP ₹${last.close.toFixed(1)} | SL ₹${spec.sl.toFixed(1)} · T1 ₹${spec.t1.toFixed(1)}`, color: sideClr, width: 1.9, dash: 'solid', points: curvePts });
+  scene.items.push({ id: `twin:${key}:curve`, styleKey: `twin:${key}:curve`, kind: 'line', title: `${spec.contract} Premium`, text: `${spec.contract} ${view.end ? 'Historical close' : 'Live LTP'} ₹${last.close.toFixed(1)} | SL ₹${spec.sl.toFixed(1)} · T1 ₹${spec.t1.toFixed(1)}`, color: sideClr, width: 1.9, dash: 'solid', points: curvePts });
 
   drawSceneSelectionOverlay(ctx, vp, col, scene, ui, key);
 
@@ -3588,7 +3598,7 @@ export function drawAtmTwinChart(canvas, data, ui, key) {
   ctx.font = '600 10px ui-monospace, monospace'; ctx.textAlign = 'left';
   let lx = padL + 4;
   const seg = (t, clr) => { if (lx + ctx.measureText(t).width > w - padR - 2) return; ctx.fillStyle = clr; ctx.fillText(t, lx, 14); lx += ctx.measureText(t).width + 6; };
-  seg(`${c.date ? fmtDateShort(c.date) + ' ' : ''}${c.timestamp} (${fmtTf(vp.tfMin)})${hovering ? '' : ' LIVE'}`, hovering ? col.fg : sideClr);
+  seg(`${c.date ? fmtDateShort(c.date) + ' ' : ''}${c.timestamp} (${fmtTf(vp.tfMin)})${hovering ? '' : view.end ? ' HIST' : ' LIVE'}`, hovering ? col.fg : sideClr);
   seg(`O ${c.open.toFixed(1)}`, col.muted); seg(`H ${c.high.toFixed(1)}`, col.muted); seg(`L ${c.low.toFixed(1)}`, col.muted);
   seg(`C ${c.close.toFixed(1)}`, col.fg); seg(`${chg >= 0 ? '+' : ''}${chg.toFixed(1)}%`, chg >= 0 ? upClr : downClr);
   if (twinSm && twinSm.byBar[li]) {

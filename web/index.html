@@ -28,7 +28,7 @@
               <span id="hdrSpotChg">--</span>
             </div>
             <div class="ticker-item">
-              <span class="lbl">DEC FUT</span>
+              <span class="lbl" id="hdrFutLabel">Fut</span>
               <span id="hdrFut" class="val">--</span>
               <span id="hdrBasis" class="muted">(--)</span>
             </div>
@@ -49,7 +49,7 @@
               <span id="hdrGexFlip" class="val" style="color:var(--accent)">--</span>
             </div>
             <div class="ticker-item">
-              <span class="lbl">15m HTF</span>
+              <span id="hdrHtfLabel" class="lbl">HTF</span>
               <span id="hdrHtfBias" class="val">--</span>
             </div>
             <div class="ticker-item">
@@ -310,14 +310,26 @@
           <div id="atmTwinGrid" class="atm-twin-grid">
             <div id="atmCeCard" class="atm-twin-card">
               <div id="atmCeHdr" class="atm-twin-hdr mono chart-selectable-text"></div>
-              <div class="canvas-frame atm-twin-wrap"><canvas id="atmCeChart"></canvas><div id="atmCeTextLayer" class="chart-dom-text-layer hidden"></div></div>
+              <div class="canvas-frame atm-twin-wrap"><canvas id="atmCeChart" tabindex="0" aria-label="ATM Call premium chart. Arrow keys pan, plus and minus zoom, End returns to live." style="touch-action:none"></canvas><div id="atmCeTextLayer" class="chart-dom-text-layer hidden"></div></div>
+              <div id="ce_atm-tools" class="twin-tools" role="group" aria-label="Call chart tools">
+                <label>Tool <select aria-label="Call chart tool"><option value="pan">Pan</option><option value="stretch">Scale</option><option value="trend">Trendline</option><option value="level">Price level</option><option value="measure">Measure</option></select></label>
+                <button type="button" class="twin-btn" data-undo disabled>Undo</button>
+                <button type="button" class="twin-btn" data-live title="Return this chart to its live range and auto price scale">Live edge</button>
+                <output></output>
+              </div>
             </div>
             <div id="atmPeCard" class="atm-twin-card">
               <div id="atmPeHdr" class="atm-twin-hdr mono chart-selectable-text"></div>
-              <div class="canvas-frame atm-twin-wrap"><canvas id="atmPeChart"></canvas><div id="atmPeTextLayer" class="chart-dom-text-layer hidden"></div></div>
+              <div class="canvas-frame atm-twin-wrap"><canvas id="atmPeChart" tabindex="0" aria-label="ATM Put premium chart. Arrow keys pan, plus and minus zoom, End returns to live." style="touch-action:none"></canvas><div id="atmPeTextLayer" class="chart-dom-text-layer hidden"></div></div>
+              <div id="pe_atm-tools" class="twin-tools" role="group" aria-label="Put chart tools">
+                <label>Tool <select aria-label="Put chart tool"><option value="pan">Pan</option><option value="stretch">Scale</option><option value="trend">Trendline</option><option value="level">Price level</option><option value="measure">Measure</option></select></label>
+                <button type="button" class="twin-btn" data-undo disabled>Undo</button>
+                <button type="button" class="twin-btn" data-live title="Return this chart to its live range and auto price scale">Live edge</button>
+                <output></output>
+              </div>
             </div>
           </div>
-          <div class="atm-twin-help mono muted">Click any label/line = select &amp; customize · Hover = synced crosshair · Scroll/pinch = zoom · Click background = open in main chart · Double-click = reset zoom</div>
+          <div class="atm-twin-help mono muted">Drag to pan · Drag the bottom time axis to change candle spacing · Drag the right price axis to change height · Choose Scale to stretch both axes from the plot · Shift-drag to measure · Double-click to reset</div>
         </div>
       </section>
 
@@ -352,6 +364,10 @@
             <span>15m OI Flow <strong id="ocRecentVal">—</strong></span>
           </div>
 
+          <details id="strongAudit" class="signal-audit" hidden>
+            <summary>Strong signal checks</summary>
+            <div class="signal-audit-details"></div>
+          </details>
           <div id="pillarGrid" class="pillar-grid"></div>
         </section>
 
@@ -421,7 +437,7 @@
         <div class="tab-strip">
           <button data-tab="factors" class="tab-btn active">32-Factor Matrix</button>
           <button data-tab="journal" class="tab-btn">📒 Signal Journal &amp; Daily Coach (<span id="journalCountTab">0</span>)</button>
-          <button data-tab="chain" class="tab-btn">Live Option Chain &amp; OI Walls</button>
+          <button data-tab="chain" class="tab-btn">Option Chain &amp; Payoff</button>
           <button data-tab="macro" class="tab-btn">Heavyweights &amp; Macro</button>
           <button data-tab="paper" class="tab-btn">Paper Desk &amp; Greeks (<span id="paperCountTab">0</span>)</button>
           <button data-tab="risk" class="tab-btn">9-Gate Audit &amp; Lot Sizer</button>
@@ -454,6 +470,7 @@
 
       <!-- TAB 2: LIVE OPTION CHAIN -->
       <div id="pane-chain" class="hidden">
+        <div id="payoffDesk"></div>
         <div class="kpi-strip mono" style="margin-bottom:10px">
           <div class="kpi-card"><div class="k">Total OI PCR</div><div id="ocPcrTot" class="v">--</div></div>
           <div class="kpi-card"><div class="k">Intraday ΔOI PCR</div><div id="ocPcrChg" class="v">--</div></div>
@@ -571,8 +588,8 @@
       <!-- TAB 5: 9-GATE AUDIT & LOT SIZER -->
       <div id="pane-risk" class="hidden two-col">
         <div>
-          <strong style="display:block;margin-bottom:8px">9 Institutional Anti-Chop, HTF, Range &amp; Vol-Edge Signal Gates</strong>
-          <div id="gatesAuditList"></div>
+          <strong style="display:block;margin-bottom:8px">Strong signal audit</strong>
+          <div id="gatesAuditList" class="signal-audit"></div>
         </div>
         <div>
           <strong style="display:block;margin-bottom:8px">Nifty 50 Option Buying Position Sizer (Lot Size: 65)</strong>

@@ -61,14 +61,17 @@ from scoring_engine import (
     MarketSnapshot,
     NIFTY_LOT_SIZE,
     NIFTY_STRIKE_STEP,
+    nearest_atm_strike,
     OptionStrikeRow,
     black_scholes_greeks,
     black_scholes_vega,
+    classify_nse_session,
     compute_adx,
     compute_rsi,
     compute_supertrend,
     compute_vwap_bands,
     evaluate_scanner,
+    has_quote,
     score_strike_efficiency,
 )
 
@@ -81,6 +84,8 @@ SIM_BASE_SPOT = 25920.0          # Long-run anchor the overnight gap gently reve
 SIM_SOFT_RANGE_PCT = 1.6         # Trend drift fades to zero ±1.6% away from previous close
 MAX_BUFFER_BARS = 150
 EOD_SQUARE_OFF_MINS = 15 * 60 + 20  # Intraday paper longs/spreads auto square-off at 15:20 IST
+LIVE_SNAPSHOT_MAX_AGE_SEC = 60  # Feed normally refreshes every 0.25–5 seconds.
+CLOSING_CUTOFF_REASON = "NSE closing cutoff. No new entries after 15:05 IST."
 
 
 @dataclass
@@ -113,6 +118,8 @@ class PaperPosition:
     gamma_per_unit: float = 0.0
     theta_per_unit: float = 0.0
     vega_per_unit: float = 0.0
+    broker: str = ""
+    expiry_iso: str = ""
 
 
 DEFAULT_JOURNAL_PATH = BASE_DIR / "data" / "signal_journal.json"
@@ -309,6 +316,12 @@ class LiveScannerEngine:
         self.playing = True
         self.tick_interval_sec = 0.85
         self.warning: Optional[str] = None
+        # Charts can show the last available prices while a new live feed connects.
+        # Keep their provenance separate from the user's requested contract.
+        self._quote_broker = "sim"
+        self._quote_expiry_iso = expiry_iso
+        self._live_snapshot_at: Optional[datetime] = None
+        self.entry_block_reason = self._waiting_for_feed() if broker != "sim" else ""
 
         self._rng = random.Random(20261201)
         self._sub_rng = random.Random(20261202)
@@ -334,7 +347,12 @@ class LiveScannerEngine:
         self.vix = 15.75
         self.vix_prev = 16.16
         self.ivp = 44.0
+        self.futures_source = "simulated"
+        self.futures_contract = ""
+        self.futures_quote = None
+        self.spot_quote = None
         self.fut_basis = 16.3
+        self.futures_oi = 1_48_50_000
         self.fut_oi_chg_pct = 1.2
         self.oi_shift_vel = 0.15
 
@@ -366,13 +384,16 @@ class LiveScannerEngine:
         self.candles: List[Candle] = []
         self.bar_meta: List[Dict[str, Any]] = []
         self.option_chain: List[OptionStrikeRow] = []
-        # Bar-open option chain per candle timestamp (rolling) -> feeds ~15-min fresh OI velocity to the engine
-        self._chain_hist: Dict[str, List[OptionStrikeRow]] = {}
+        self._chain_hist: Dict[int, List[OptionStrikeRow]] = {}
+        self._chain_context = None
         self.signals_log: List[Dict[str, Any]] = []
         self.positions: List[PaperPosition] = []
         self._pos_seq = 1
         self.latest_eval: Dict[str, Any] = {}
-        self.adapter: Optional[BaseBrokerAdapter] = None
+        self.adapter: Optional[BaseBrokerAdapter] = (
+            get_broker_adapter(broker, expiry_iso, timeframe_min) if broker in BROKER_REGISTRY else None
+        )
+        self._enable_ws = False
 
         env_jp = os.environ.get("NIFTY_SIGNAL_JOURNAL_PATH", "").strip()
         self.journal_path: Path = Path(journal_path) if journal_path is not None else (Path(env_jp) if env_jp else DEFAULT_JOURNAL_PATH)
@@ -538,6 +559,10 @@ class LiveScannerEngine:
 
     def _apply_regime_macro(self, rt: Dict[str, float]) -> None:
         self.vix = round(self.vix + (rt["vix"] - self.vix) * 0.14 + self._rng.uniform(-0.04, 0.04), 2)
+        self.futures_source = "simulated"
+        self.futures_contract = ""
+        self.futures_quote = None
+        self.spot_quote = None
         self.fut_basis = round(self.fut_basis + (rt["basis"] - self.fut_basis) * 0.18, 1)
         self.fut_oi_chg_pct = round(self.fut_oi_chg_pct + (rt["fut_oi"] - self.fut_oi_chg_pct) * 0.18, 2)
         self.oi_shift_vel = round(self.oi_shift_vel + (rt["bias"] - self.oi_shift_vel) * 0.22, 2)
@@ -553,7 +578,7 @@ class LiveScannerEngine:
             c.chg_pct = round(c.chg_pct + (tgt - c.chg_pct) * 0.22, 2)
 
     def _build_chain(self, spot: float, bias: float, chop: float) -> List[OptionStrikeRow]:
-        atm = int(round(spot / NIFTY_STRIKE_STEP) * NIFTY_STRIKE_STEP)
+        atm = nearest_atm_strike(spot)
         t_years = max(self.dte_days, 0.15) / 365.0
         rows: List[OptionStrikeRow] = []
         for off in range(-6, 7):
@@ -607,14 +632,15 @@ class LiveScannerEngine:
 
     def _snapshot_moneyness_bundle(self, spot: float, signal: str, atr: float) -> Dict[str, Any]:
         """Compute live CE & PE ITM, ATM, OTM prices, Greeks, SL/T1/T2, efficiency & OPTIMAL tag."""
-        atm = int(round(spot / NIFTY_STRIKE_STEP) * NIFTY_STRIKE_STEP)
-        exp_code = format_expiry_label(self.expiry_iso).upper().replace(" ", "")
+        atm = nearest_atm_strike(spot)
+        exp_code = format_expiry_label(self._quote_expiry_iso).upper().replace(" ", "")
         is_bull = signal in ("STRONG BUY", "BUY")
         is_bear = signal in ("STRONG SELL", "SELL")
         t_years = max(self.dte_days, 0.15) / 365.0
 
         def make_leg(opt_type: str, moneyness: str, strike: int) -> Dict[str, Any]:
             row = self._row_by_strike(strike)
+            quoted = row.strike == strike and has_quote(row, opt_type.lower())
             if opt_type == "CE":
                 ltp, prev, delta, gamma, theta, iv, oi, chg_oi, bid_q, ask_q = (
                     row.ce_ltp, row.ce_prev_ltp, row.ce_delta, row.ce_gamma, row.ce_theta,
@@ -628,6 +654,9 @@ class LiveScannerEngine:
                 )
                 leg_sig = "STRONG BUY PE" if signal == "STRONG SELL" else "BUY PE" if signal == "SELL" else "AVOID / EXIT PE" if is_bull else "WAIT"
 
+            if not quoted:
+                ltp = prev = 0.0
+                leg_sig = "WAIT"
             chg_pct = ((ltp - prev) / max(prev, 0.5)) * 100.0
             risk_pts = max(12.0, abs(delta) * max(atr, 15.0) * 1.55)
             sl = round(max(ltp * 0.72, min(ltp * 0.88, ltp - risk_pts)), 1)
@@ -640,8 +669,9 @@ class LiveScannerEngine:
                 "key": f"{opt_type.lower()}_{moneyness.lower()}",
                 "option_type": opt_type,
                 "moneyness": moneyness,
-                "strike": row.strike,
-                "contract": f"NIFTY {exp_code} {row.strike} {opt_type}",
+                "strike": strike,
+                "contract": f"NIFTY {exp_code} {strike} {opt_type}",
+                "has_price": quoted,
                 "ltp": round(ltp, 2),
                 "prev_ltp": round(prev, 2),
                 "chg_pct": round(chg_pct, 2),
@@ -658,7 +688,7 @@ class LiveScannerEngine:
                 "cap_per_lot": round(ltp * NIFTY_LOT_SIZE, 0),
                 "risk_per_lot": round(r * NIFTY_LOT_SIZE, 0),
                 "signal": leg_sig,
-                "active": (opt_type == "CE" and is_bull) or (opt_type == "PE" and is_bear),
+                "active": quoted and (is_bull if opt_type == "CE" else is_bear),
                 "efficiency_score": eff["efficiency_score"],
                 "convexity_ratio": eff["convexity_ratio"],
                 "breakeven_1h_pts": eff["breakeven_1h_pts"],
@@ -676,10 +706,10 @@ class LiveScannerEngine:
             "otm": make_leg("PE", "OTM", atm - NIFTY_STRIKE_STEP),
         }
         # Tag mathematically optimal strike on CE and PE
-        best_ce = max(ce.keys(), key=lambda m: ce[m]["efficiency_score"])
-        best_pe = max(pe.keys(), key=lambda m: pe[m]["efficiency_score"])
-        ce[best_ce]["optimal"] = True
-        pe[best_pe]["optimal"] = True
+        for side in (ce, pe):
+            available = [leg for leg in side.values() if leg["has_price"]]
+            if available:
+                max(available, key=lambda leg: leg["efficiency_score"])["optimal"] = True
         return {"atm_strike": atm, "ce": ce, "pe": pe}
 
     def _build_option_candle_series(self, moneyness_bundle: Dict[str, Any]) -> Dict[str, Any]:
@@ -837,24 +867,27 @@ class LiveScannerEngine:
         )
 
     def _prev_chain_for_velocity(self, lookback_bars: Optional[int] = None) -> Optional[List[OptionStrikeRow]]:
-        """Store the bar-open chain per session|timestamp and return the same-session chain ~15 min earlier."""
-        if not self.candles or not self.option_chain:
+        """Match the same trading session's observed chain exactly 15 clock minutes earlier."""
+        if self.entry_block_reason or not self.candles or not self.option_chain:
             return None
-        lb = lookback_bars if lookback_bars is not None else max(1, round(15 / max(1, self.timeframe_min)))
-        cur_c = self.candles[-1]
-        cur_date = cur_c.date or self._session_date
-        cur_key = f"{cur_date}|{cur_c.timestamp}"
-        if cur_key not in self._chain_hist:
-            self._chain_hist[cur_key] = self.option_chain
-            while len(self._chain_hist) > 36:
-                self._chain_hist.pop(next(iter(self._chain_hist)))
-        if len(self.candles) <= lb:
-            return None
-        prev_c = self.candles[-1 - lb]
-        prev_date = prev_c.date or self._session_date
-        if prev_date != cur_date or self._hhmm_to_mins(prev_c.timestamp) > self._hhmm_to_mins(cur_c.timestamp):
-            return None
-        return self._chain_hist.get(f"{prev_date}|{prev_c.timestamp}")
+        if self.broker != "sim":
+            if self._live_snapshot_at is None:
+                return None
+            # Live chains can update many times inside one 30- or 60-minute candle.
+            date = self._live_snapshot_at.date().isoformat()
+            minute = self._live_snapshot_at.hour * 60 + self._live_snapshot_at.minute
+        else:
+            date = self.candles[-1].date or self._session_date
+            minute = self._hhmm_to_mins(self.candles[-1].timestamp)
+        context = (self.broker, self.expiry_iso, self.timeframe_min, date)
+        if context != self._chain_context:
+            self._chain_hist.clear()
+            self._chain_context = context
+        self._chain_hist.setdefault(minute, self.option_chain)
+        while len(self._chain_hist) > 36:
+            self._chain_hist.pop(next(iter(self._chain_hist)))
+        minutes_back = 15 if lookback_bars is None else lookback_bars * self.timeframe_min
+        return self._chain_hist.get(minute - minutes_back)
 
     # ------------------------------------------------------------------
     # Persistent Multi-Day Signal Journal & Auto-Outcome Coach
@@ -940,6 +973,11 @@ class LiveScannerEngine:
                 continue
             if rec.get("date") != cur_date or rec.get("feed") not in allowed_feeds:
                 continue
+            if rec.get("broker", self.broker) != self.broker or rec.get("expiry_iso", self.expiry_iso) != self.expiry_iso:
+                continue
+            if self.broker != "sim" and not rec.get("expiry_iso"):
+                # Legacy records carry no verifiable contract date.
+                continue
             r_mins = self._hhmm_to_mins(str(rec.get("time") or ""))
             if cur_mins < r_mins or (is_new_bar and cur_mins == r_mins):
                 continue
@@ -949,7 +987,9 @@ class LiveScannerEngine:
             entry = float(rec.get("entry_ltp") or 0.0)
             if entry <= 0 or strike <= 0:
                 continue
-            ltp = self._lookup_ltp(strike, side, float(rec.get("current_ltp") or entry))
+            ltp = self._lookup_ltp(strike, side, 0.0)
+            if not ltp:
+                continue
             sl_orig = float(rec.get("sl") or max(1.0, entry * 0.85))
             t1 = float(rec.get("t1") or (entry + 25.0))
             t2 = float(rec.get("t2") or (entry + 50.0))
@@ -1038,6 +1078,8 @@ class LiveScannerEngine:
             itm_leg = leg_bundle["itm"]
             otm_leg = leg_bundle["otm"]
             rec_id = f"{cur_date}|{cur_time}|{feed}|{cat}|{side}|{atm_leg['strike']}|{raw_sig}"
+            if self.broker != "sim":
+                rec_id += f"|{self.broker}|{self.expiry_iso}"
             return {
                 "id": rec_id,
                 "date": cur_date,
@@ -1045,6 +1087,7 @@ class LiveScannerEngine:
                 "saved_at": datetime.now(IST).strftime("%Y-%m-%d %H:%M:%S"),
                 "timeframe_min": self.timeframe_min,
                 "broker": self.broker,
+                "expiry_iso": self.expiry_iso,
                 "feed": feed,
                 "category": cat,
                 "signal": raw_sig,
@@ -1073,7 +1116,7 @@ class LiveScannerEngine:
                 "vol_score": round(float(pillars.get("Options & Vol", 0.0)), 1),
                 "fund_score": round(float(pillars.get("Fundamental", 0.0)), 1),
                 "oc_confidence": round(float(ev.oc_confidence), 1),
-                "oc_flow_15m": round(float(ev.oc_flow_recent), 2),
+                "oc_flow_15m": round(float(ev.oc_flow_recent), 2) if ev.oc_flow_available else None,
                 "pcr_total": round(float(ev.pcr_total), 2),
                 "pcr_chg": round(float(ev.pcr_intraday), 2),
                 "india_vix": round(float(self.vix), 2),
@@ -1150,9 +1193,11 @@ class LiveScannerEngine:
             flow_against = ev.oc_flow_reversal and (
                 (act_side == "CE" and ev.oc_flow_recent <= -0.40) or (act_side == "PE" and ev.oc_flow_recent >= 0.40)
             )
-            cutoff_exit = ev.session_regime == "CLOSING_CUTOFF"
+            cutoff_exit = ev.session_regime == "CLOSING_CUTOFF" or self.entry_block_reason == CLOSING_CUTOFF_REASON
             if flow_against or cutoff_exit:
                 act_bundle = moneyness_now[act_side.lower()]
+                if not act_bundle["atm"]["has_price"]:
+                    return
                 reason_code = "CLOSING_CUTOFF" if cutoff_exit else "OI_FLOW_REVERSAL"
                 exit_rec = _make_base("EXIT", f"EXIT {act_side}", reason_code, act_side, act_bundle)
                 exit_rec.update({
@@ -1279,7 +1324,7 @@ class LiveScannerEngine:
             raise ValueError("action must be 'note', 'upsert', or 'clear'")
 
     def _evaluate_and_stamp(self, bar_idx: int, is_new_bar: bool = True) -> None:
-        spot = self.candles[-1].close
+        spot = self.spot_quote if self.spot_quote is not None else self.candles[-1].close
         vix_chg = ((self.vix - self.vix_prev) / self.vix_prev) * 100.0
         prev_chain = self._prev_chain_for_velocity()
         snap = MarketSnapshot(
@@ -1289,19 +1334,23 @@ class LiveScannerEngine:
             pdh=self.pdh,
             pdl=self.pdl,
             pdc=self.pdc,
-            futures_price=round(spot + self.fut_basis, 2),
-            futures_oi=1_48_50_000,
+            futures_price=self.futures_quote if self.futures_quote is not None else round(spot + self.fut_basis, 2),
+            futures_source=self.futures_source,
+            futures_contract=self.futures_contract,
+            futures_oi=self.futures_oi,
             futures_oi_chg_pct=self.fut_oi_chg_pct,
             india_vix=self.vix,
             india_vix_chg_pct=round(vix_chg, 2),
             iv_percentile=self.ivp,
             dte_days=self.dte_days,
-            expiry_label=format_expiry_label(self.expiry_iso),
+            expiry_label=format_expiry_label(self._quote_expiry_iso),
             straddle_vwap=round(self._straddle_vwap, 2),
             oi_shift_score=self.oi_shift_vel,
             option_chain=self.option_chain,
             fundamentals=self._current_fundamentals(),
             option_chain_prev=prev_chain,
+            timeframe_min=self.timeframe_min,
+            entry_block_reason=self.entry_block_reason,
         )
         ev = evaluate_scanner(snap)
         ev_dict = ev.to_dict()
@@ -1310,7 +1359,7 @@ class LiveScannerEngine:
         stamped: Optional[str] = None
         stamped_opt_prices: Optional[Dict[str, Any]] = None
 
-        if bar_idx >= 18 and ev.signal != "NEUTRAL":
+        if not self.entry_block_reason and bar_idx >= 18 and ev.signal != "NEUTRAL":
             cooldown_ok = (bar_idx - self._last_signal_bar) >= 5
             is_upgrade = ev.signal != self._last_signal_type and ev.signal.startswith("STRONG")
             if (ev.signal != self._last_signal_type and cooldown_ok) or is_upgrade:
@@ -1375,8 +1424,10 @@ class LiveScannerEngine:
 
         self.latest_eval = ev_dict
         self._latest_moneyness = moneyness_now
-        self._record_journal_signals(bar_idx, ev, moneyness_now, stamped, is_new_bar)
-        self._mark_paper_positions()
+        # Fresh closing-window prices may still mark and square off existing positions.
+        if not self.entry_block_reason or self._live_snapshot_at is not None:
+            self._record_journal_signals(bar_idx, ev, moneyness_now, stamped, is_new_bar)
+            self._mark_paper_positions()
 
     def _seed_session(self) -> None:
         with self.lock:
@@ -1422,7 +1473,7 @@ class LiveScannerEngine:
                     self._bar_counter = i + 1
 
                     self.option_chain = self._build_chain(c, rt["bias"], rt["chop"])
-                    atm_r = self._row_by_strike(int(round(c / NIFTY_STRIKE_STEP) * NIFTY_STRIKE_STEP))
+                    atm_r = self._row_by_strike(nearest_atm_strike(c))
                     straddle = atm_r.ce_ltp + atm_r.pe_ltp
                     self._straddle_vwap = straddle if i == 0 else (self._straddle_vwap * 0.96 + straddle * 0.04)
                     self._evaluate_and_stamp(i, is_new_bar=True)
@@ -1434,30 +1485,80 @@ class LiveScannerEngine:
     # Real-Time Tick Advancement & Broker Ingestion
     # ------------------------------------------------------------------
 
+    def _waiting_for_feed(self) -> str:
+        return f"Waiting for {self.broker.upper()} quotes for {self.expiry_iso}. Displayed prices are for reference only."
+
+    def _block_live_feed(self, reason: str) -> None:
+        """Freeze the last chart, invalidate signals and leave open positions untouched."""
+        self.warning = self.entry_block_reason = reason
+        self._live_snapshot_at = None
+        self._chain_hist.clear()
+        self._evaluate_and_stamp(len(self.candles) - 1, is_new_bar=False)
+
+    def _check_live_age(self) -> bool:
+        """Invalidate aged quotes even if the user has paused the stream."""
+        if self._live_snapshot_at is None:
+            return False
+        now = datetime.now(IST)
+        age = (now - self._live_snapshot_at).total_seconds()
+        if not 0 <= age <= LIVE_SNAPSHOT_MAX_AGE_SEC:
+            self._block_live_feed(f"{self.broker.upper()} quotes are stale. Waiting for a fresh snapshot.")
+        elif not self.entry_block_reason and classify_nse_session(now.strftime("%H:%M"))[2]:
+            self.entry_block_reason = CLOSING_CUTOFF_REASON
+            self._evaluate_and_stamp(len(self.candles) - 1, is_new_bar=False)
+        else:
+            return False
+        return True
+
+    def _validate_live_snapshot(self, snap: MarketSnapshot, now: datetime) -> str:
+        """Reject invalid prices and return a display-only reason for untradeable sessions."""
+        if not snap or not snap.option_chain or not snap.candles:
+            raise ValueError("Missing candles or option chain")
+        if snap.expiry_label not in (self.expiry_iso, format_expiry_label(self.expiry_iso)):
+            raise ValueError(f"Expiry mismatch: received {snap.expiry_label}, requested {self.expiry_iso}")
+        if datetime.strptime(self.expiry_iso, "%Y-%m-%d").date() < now.date():
+            raise ValueError(f"Selected expiry {self.expiry_iso} has expired")
+        if snap.futures_source == "simulated":
+            raise ValueError("Received simulated prices on a live feed")
+        if not all(math.isfinite(p) and p > 0 for p in (snap.spot, snap.futures_price, snap.india_vix)):
+            raise ValueError("Missing or invalid spot, futures or volatility quote")
+        if not all(math.isfinite(price) for r in snap.option_chain for price in (r.ce_ltp, r.pe_ltp)):
+            raise ValueError("Invalid option price")
+        if snap.entry_block_reason:
+            return snap.entry_block_reason
+        minute = now.hour * 60 + now.minute
+        if now.weekday() >= 5 or not 9 * 60 + 15 <= minute < 15 * 60 + 30:
+            return "NSE is outside regular trading hours. Displaying the last available prices."
+        # Check the vendor bar before merging the spot tick. Otherwise a prior session's
+        # history could appear current just because we appended today's forming candle.
+        last = snap.candles[-1]
+        bucket = self._hhmm_to_mins(nse_bucket_hhmm(now, self.timeframe_min))
+        last_minute = self._hhmm_to_mins(last.timestamp)
+        if last.date != now.date().isoformat() or not bucket - self.timeframe_min <= last_minute <= minute:
+            return "Broker candle history is stale or undated. Waiting for a current session bar."
+        return ""
+
     def step(self, force_new_bar: bool = False) -> Dict[str, Any]:
         with self.lock:
             self.warning = None
-            if self.broker in BROKER_REGISTRY and self.adapter is not None:
+            if self.broker != "sim":
                 try:
-                    live_snap = self.adapter.fetch_market_snapshot(self._current_fundamentals())
+                    if self.broker == "nse":
+                        raw = fetch_nse_option_chain_live(timeout=4.0)
+                        live_snap = parse_nse_public_snapshot(raw, self.expiry_iso) if raw else None
+                    elif self.adapter is not None:
+                        live_snap = self.adapter.fetch_market_snapshot(self._current_fundamentals() if self.macro_locked else None)
+                    else:
+                        raise ValueError("No broker adapter configured")
+                    if live_snap is None:
+                        raise ValueError("No market snapshot for the selected expiry")
                     self._ingest_live_snapshot(live_snap)
-                    self._flush_signal_journal()
-                    payload = self.get_payload()
-                    self._broadcast(payload)
-                    return payload
                 except Exception as exc:
-                    self.warning = f"{self.broker.upper()} live feed unavailable ({exc}); running calibrated engine."
-            elif self.broker == "nse":
-                raw = fetch_nse_option_chain_live(timeout=4.0)
-                if raw:
-                    live_snap = parse_nse_public_snapshot(raw, self.expiry_iso)
-                    if live_snap:
-                        self._ingest_live_snapshot(live_snap)
-                        self._flush_signal_journal()
-                        payload = self.get_payload()
-                        self._broadcast(payload)
-                        return payload
-                self.warning = "NSE public API rate-limited/outside market hours; running calibrated engine."
+                    self._block_live_feed(f"{self.broker.upper()} live feed unavailable ({exc}). Displayed prices are for reference only.")
+                self._flush_signal_journal()
+                payload = self.get_payload()
+                self._broadcast(payload)
+                return payload
 
             rt = self._regime_targets(self.regime, self._bar_counter)
             self._apply_regime_macro(rt)
@@ -1489,7 +1590,7 @@ class LiveScannerEngine:
                     for s in self.signals_log:
                         s["bar_idx"] -= 1
                 self.option_chain = self._build_chain(c, rt["bias"], rt["chop"])
-                atm_r = self._row_by_strike(int(round(c / NIFTY_STRIKE_STEP) * NIFTY_STRIKE_STEP))
+                atm_r = self._row_by_strike(nearest_atm_strike(c))
                 self._straddle_vwap = self._straddle_vwap * 0.96 + (atm_r.ce_ltp + atm_r.pe_ltp) * 0.04
                 self._evaluate_and_stamp(len(self.candles) - 1, is_new_bar=True)
             elif self._tick_in_bar >= 5:
@@ -1540,7 +1641,7 @@ class LiveScannerEngine:
                     }
                     self._rebuild_bar_meta_series(old_sig)
                 self.option_chain = self._build_chain(c, rt["bias"], rt["chop"])
-                atm_r = self._row_by_strike(int(round(c / NIFTY_STRIKE_STEP) * NIFTY_STRIKE_STEP))
+                atm_r = self._row_by_strike(nearest_atm_strike(c))
                 self._straddle_vwap = self._straddle_vwap * 0.96 + (atm_r.ce_ltp + atm_r.pe_ltp) * 0.04
                 self._evaluate_and_stamp(len(self.candles) - 1, is_new_bar=is_new)
             else:
@@ -1581,6 +1682,16 @@ class LiveScannerEngine:
 
     def _ingest_live_snapshot(self, snap: MarketSnapshot) -> None:
         now_ist = datetime.now(IST)
+        previous_live = self._live_snapshot_at is not None
+        if self.broker != "sim":
+            self.entry_block_reason = self._validate_live_snapshot(snap, now_ist)
+            self._live_snapshot_at = None if self.entry_block_reason else now_ist
+            if self.entry_block_reason:
+                self._chain_hist.clear()
+            elif classify_nse_session(now_ist.strftime("%H:%M"))[2]:
+                self.entry_block_reason = CLOSING_CUTOFF_REASON
+        self._quote_broker = self.broker
+        self._quote_expiry_iso = self.expiry_iso
         today_iso = now_ist.strftime("%Y-%m-%d")
         new_candles = [
             Candle(c.timestamp, c.open, c.high, c.low, c.close, c.volume, date=c.date or today_iso)
@@ -1588,10 +1699,10 @@ class LiveScannerEngine:
         ]
         # Merge real-time spot tick into the forming NSE intraday bar so live broker charts stream intra-bar
         is_mkt_open = now_ist.weekday() < 5 and (9 * 60 + 15) <= (now_ist.hour * 60 + now_ist.minute) < (15 * 60 + 30)
-        if is_mkt_open and snap.spot > 0 and new_candles:
+        if is_mkt_open and self._live_snapshot_at and snap.spot > 0 and new_candles:
             cur_bucket = nse_bucket_hhmm(now_ist, self.timeframe_min)
             last_c = new_candles[-1]
-            prev_live = self.candles[-1] if self.candles else None
+            prev_live = self.candles[-1] if previous_live and self.candles else None
             if last_c.date == today_iso and last_c.timestamp == cur_bucket:
                 hi = max(last_c.high, snap.spot, prev_live.high if (prev_live and prev_live.date == today_iso and prev_live.timestamp == cur_bucket) else snap.spot)
                 lo = min(last_c.low, snap.spot, prev_live.low if (prev_live and prev_live.date == today_iso and prev_live.timestamp == cur_bucket) else snap.spot)
@@ -1644,8 +1755,24 @@ class LiveScannerEngine:
         self._session_anchor = snap.prev_close
         self.pdh = snap.pdh
         self.pdl = snap.pdl
+        self.pdc = snap.pdc
         self.vix = snap.india_vix
-        self.fut_basis = round(snap.futures_price - snap.spot, 1)
+        self.vix_prev = self.vix / max(0.01, 1 + snap.india_vix_chg_pct / 100)
+        self.ivp = snap.iv_percentile
+        self.oi_shift_vel = snap.oi_shift_score
+        if not self.macro_locked:
+            fund = snap.fundamentals
+            self.constituents = fund.constituents
+            self.macro.update({k: getattr(fund, k) for k in self.macro if hasattr(fund, k)})
+            self.macro["usd_inr_base"] = max(fund.usd_inr, 0.01) / max(1 + fund.usd_inr_chg_pct / 100, 0.01)
+            self.macro["brent_base"] = max(fund.brent_crude, 0.01) / max(1 + fund.brent_chg_pct / 100, 0.01)
+        self.futures_source = snap.futures_source
+        self.futures_contract = snap.futures_contract
+        self.futures_quote = snap.futures_price
+        self.spot_quote = snap.spot
+        self.futures_oi = snap.futures_oi
+        self.fut_oi_chg_pct = snap.futures_oi_chg_pct
+        self.fut_basis = round(snap.futures_price - snap.spot, 2)
         self.dte_days = snap.dte_days
         self._straddle_vwap = snap.straddle_vwap
         self._rebuild_bar_meta_series(old_sig_by_key)
@@ -1658,7 +1785,7 @@ class LiveScannerEngine:
 
     def _lookup_ltp(self, strike: int, opt_type: str, fallback: float) -> float:
         for r in self.option_chain:
-            if r.strike == strike:
+            if r.strike == strike and opt_type in ("CE", "PE") and has_quote(r, opt_type.lower()):
                 return r.ce_ltp if opt_type == "CE" else r.pe_ltp
         return fallback
 
@@ -1685,6 +1812,8 @@ class LiveScannerEngine:
 
     def _mark_paper_positions(self) -> None:
         now_t = self.candles[-1].timestamp if self.candles else "09:15"
+        if self._live_snapshot_at:
+            now_t = self._live_snapshot_at.strftime("%H:%M")
         last_bar = getattr(self, "_last_marked_bar", -1)
         new_bar = last_bar != self._bar_counter
         self._last_marked_bar = self._bar_counter
@@ -1692,6 +1821,12 @@ class LiveScannerEngine:
         for pos in self.positions:
             if pos.status != "OPEN":
                 continue
+            if pos.broker and (pos.broker != self.broker or pos.expiry_iso != self.expiry_iso):
+                continue
+            if self.broker != "sim":
+                legs = pos.legs or [{"strike": pos.strike, "option_type": pos.option_type}]
+                if any(not self._lookup_ltp(int(leg["strike"]), leg["option_type"], 0.0) for leg in legs):
+                    continue
             if new_bar:
                 pos.bars_held += 1
 
@@ -1820,6 +1955,9 @@ class LiveScannerEngine:
         moneyness: Optional[str] = None,
     ) -> PaperPosition:
         with self.lock:
+            self._check_live_age()
+            if self.entry_block_reason:
+                raise ValueError(self.entry_block_reason)
             if self.breaker_locked:
                 raise ValueError(f"Daily Loss Circuit Breaker LOCKED (<= ₹{self.daily_loss_limit_rs:,.0f}). Click 'Reset Breaker' to unlock.")
             if self.candles and self._is_eod_square_off(self.candles[-1].timestamp):
@@ -1834,6 +1972,8 @@ class LiveScannerEngine:
             if mon not in ("itm", "atm", "otm"):
                 mon = "atm"
             leg = self._latest_moneyness[chosen_type.lower()][mon]
+            if not leg["has_price"]:
+                raise ValueError(f"Missing price for {leg['strike']} {chosen_type}.")
 
             lots = max(1, min(50, int(lots)))
             qty = lots * NIFTY_LOT_SIZE
@@ -1863,6 +2003,7 @@ class LiveScannerEngine:
                 theta_per_unit=float(leg.get("theta", 0.0)),
                 vega_per_unit=float(leg.get("vega", 0.0)),
             )
+            pos.broker, pos.expiry_iso = self.broker, self.expiry_iso
             self._pos_seq += 1
             self.positions.insert(0, pos)
             payload = self.get_payload()
@@ -1872,6 +2013,9 @@ class LiveScannerEngine:
     def open_strategy_trade(self, lots: int = 1, ticket_override: Optional[Dict[str, Any]] = None) -> PaperPosition:
         """Execute the active v4.4 multi-leg strategy playbook (Debit Spread, Iron Condor, or Naked Long)."""
         with self.lock:
+            self._check_live_age()
+            if self.entry_block_reason:
+                raise ValueError(self.entry_block_reason)
             if self.breaker_locked:
                 raise ValueError(f"Daily Loss Circuit Breaker LOCKED (<= ₹{self.daily_loss_limit_rs:,.0f}). Reset breaker to continue.")
             if self.candles and self._is_eod_square_off(self.candles[-1].timestamp):
@@ -1883,6 +2027,20 @@ class LiveScannerEngine:
             legs = list(ticket.get("legs") or [])
             if kind == "NONE" or (kind in ("DEBIT_SPREAD", "IRON_CONDOR") and not legs):
                 raise ValueError("No active strategy playbook right now (Closing Cutoff or Stand-Aside). Wait for confluence.")
+            if self.broker != "sim" and kind in ("DEBIT_SPREAD", "IRON_CONDOR"):
+                # A client-provided ticket may predate a refresh or expiry switch.
+                legs = [dict(leg, ltp=self._lookup_ltp(int(leg["strike"]), leg["option_type"], 0.0)) for leg in legs]
+                if any(leg["ltp"] <= 0 for leg in legs):
+                    raise ValueError("Missing live price for one or more strategy legs.")
+                debit = round(sum((1 if leg["side"] == "BUY" else -1) * leg["ltp"] for leg in legs), 2)
+                if kind == "DEBIT_SPREAD":
+                    if len(legs) != 2 or not 0 < debit < abs(legs[0]["strike"] - legs[1]["strike"]):
+                        raise ValueError("Invalid debit spread prices.")
+                    ticket = dict(ticket, spread_net_debit=debit)
+                else:
+                    if len(legs) != 4 or debit >= 0:
+                        raise ValueError("Invalid iron condor prices.")
+                    ticket = dict(ticket, net_credit=-debit)
 
             lots = max(1, min(50, int(lots)))
             qty = lots * NIFTY_LOT_SIZE
@@ -1944,6 +2102,7 @@ class LiveScannerEngine:
             else:
                 return self.open_paper_trade(lots=lots, option_type=ticket.get("option_type"), moneyness="itm" if sig.startswith("STRONG") else "atm")
 
+            pos.broker, pos.expiry_iso = self.broker, self.expiry_iso
             self._pos_seq += 1
             self.positions.insert(0, pos)
             self._mark_paper_positions()
@@ -1988,55 +2147,77 @@ class LiveScannerEngine:
             if "regime" in body and body["regime"] in ("adaptive", "bull_breakout", "bear_distribution", "theta_chop", "rbi_vol_spike"):
                 self.regime = body["regime"]
                 self.macro_locked = False
-            if "expiry_iso" in body:
-                self.expiry_iso = str(body["expiry_iso"])
-                self.dte_days = float(body.get("dte_days", compute_dte_days(self.expiry_iso)))
-                if self.adapter:
-                    self.adapter.config.expiry_iso = self.expiry_iso
-                elif self.candles:
-                    rt_exp = self._regime_targets(self.regime, self._bar_counter)
-                    self.option_chain = self._build_chain(self.candles[-1].close, rt_exp["bias"], rt_exp["chop"])
-                    self._evaluate_and_stamp(len(self.candles) - 1, is_new_bar=False)
-            if "timeframe_min" in body:
-                self.timeframe_min = max(1, min(60, int(body["timeframe_min"])))
-                if self.adapter is not None:
-                    self.adapter.config.timeframe_min = self.timeframe_min
-                    self.adapter.aggregator.timeframe_min = self.timeframe_min
-                    self.adapter.aggregator.seed([])
-                    body = dict(body, step_bar=True)
-                elif self._base_1m:
-                    resampled = self._resample_candles(self._base_1m, self.timeframe_min)[-MAX_BUFFER_BARS:]
-                    if resampled:
-                        old_sig_by_key = {
-                            f"{self.candles[i].date or ''}|{self.candles[i].timestamp}": self.bar_meta[i]
-                            for i in range(min(len(self.candles), len(self.bar_meta)))
-                            if self.bar_meta[i].get("signal")
-                        }
-                        self.candles = resampled
-                        try:
-                            lhh, lmm = (int(x) for x in self.candles[-1].timestamp.split(":")[:2])
-                            self._bar_counter = max(0, (lhh * 60 + lmm - (9 * 60 + 15)) // self.timeframe_min) + 1
-                        except Exception:
-                            self._bar_counter = len(self.candles)
-                        self._rebuild_bar_meta_series(old_sig_by_key)
-                        self._last_signal_bar = -20
-                        self._evaluate_and_stamp(len(self.candles) - 1, is_new_bar=False)
             if "credentials" in body and isinstance(body["credentials"], dict):
                 for k, v in body["credentials"].items():
                     if k in ("KITE_API_KEY", "KITE_ACCESS_TOKEN", "DHAN_CLIENT_ID", "DHAN_ACCESS_TOKEN", "UPSTOX_ACCESS_TOKEN", "FYERS_APP_ID", "FYERS_ACCESS_TOKEN"):
                         if str(v).strip():
                             os.environ[k] = str(v).strip()
-            if "broker" in body:
-                bk = str(body["broker"]).lower()
-                if bk in ("sim", "nse") or bk in BROKER_REGISTRY:
-                    if self.adapter:
-                        self.adapter.stop_websocket()
-                        self.adapter = None
-                    self.broker = bk
-                    if bk in BROKER_REGISTRY:
-                        self.adapter = get_broker_adapter(bk, self.expiry_iso, self.timeframe_min)
-                        if body.get("enable_ws") and self.adapter.is_configured():
-                            self.adapter.start_websocket()
+            self._check_live_age()
+            broker = str(body.get("broker", self.broker)).lower()
+            if broker not in ("sim", "nse") and broker not in BROKER_REGISTRY:
+                broker = self.broker
+            expiry = str(body.get("expiry_iso", self.expiry_iso))
+            timeframe = max(1, min(60, int(body.get("timeframe_min", self.timeframe_min))))
+            new_source = broker != self.broker
+            new_contract = new_source or expiry != self.expiry_iso
+            new_timeframe = timeframe != self.timeframe_min
+            reconnect = broker in BROKER_REGISTRY and (
+                self.adapter is None or "credentials" in body or "enable_ws" in body
+            )
+            self.broker, self.expiry_iso, self.timeframe_min = broker, expiry, timeframe
+            if new_contract or new_timeframe or reconnect:
+                self._chain_hist.clear()
+                self._live_snapshot_at = None
+                self.warning = None
+                self.entry_block_reason = "" if broker == "sim" else self._waiting_for_feed()
+                self._journal_active_side = None
+                self._journal_active_entry_id = ""
+                self._last_signal_bar = -20
+                self._last_signal_type = "NEUTRAL"
+                if new_contract:
+                    self.signals_log.clear()
+                    self._rebuild_bar_meta_series()
+                if self.adapter:
+                    self.adapter.stop_websocket()
+                    self.adapter = None
+                if broker in BROKER_REGISTRY:
+                    # A new adapter also resets the expiry-specific straddle and OI caches.
+                    self.adapter = get_broker_adapter(broker, expiry, timeframe)
+                    self._enable_ws = bool(body.get("enable_ws", False if new_source else self._enable_ws))
+                    if self._enable_ws and self.adapter.is_configured():
+                        self.adapter.start_websocket()
+                if broker != "sim":
+                    self._evaluate_and_stamp(len(self.candles) - 1, is_new_bar=False)
+                    if new_timeframe and not new_source:
+                        body = dict(body, step_bar=True)
+
+            if broker == "sim" and (new_source or "expiry_iso" in body):
+                self._quote_broker = broker
+                self._quote_expiry_iso = expiry
+                self.dte_days = float(body.get("dte_days", compute_dte_days(expiry)))
+                rt_exp = self._regime_targets(self.regime, self._bar_counter)
+                if new_source:
+                    self._apply_regime_macro(rt_exp)
+                self.option_chain = self._build_chain(self.candles[-1].close, rt_exp["bias"], rt_exp["chop"])
+                if not new_timeframe:
+                    self._evaluate_and_stamp(len(self.candles) - 1, is_new_bar=False)
+            if broker == "sim" and new_timeframe and self._base_1m:
+                resampled = self._resample_candles(self._base_1m, self.timeframe_min)[-MAX_BUFFER_BARS:]
+                if resampled:
+                    old_sig_by_key = {
+                        f"{self.candles[i].date or ''}|{self.candles[i].timestamp}": self.bar_meta[i]
+                        for i in range(min(len(self.candles), len(self.bar_meta)))
+                        if self.bar_meta[i].get("signal")
+                    }
+                    self.candles = resampled
+                    try:
+                        lhh, lmm = (int(x) for x in self.candles[-1].timestamp.split(":")[:2])
+                        self._bar_counter = max(0, (lhh * 60 + lmm - (9 * 60 + 15)) // self.timeframe_min) + 1
+                    except Exception:
+                        self._bar_counter = len(self.candles)
+                    self._rebuild_bar_meta_series(old_sig_by_key)
+                    self._last_signal_bar = -20
+                    self._evaluate_and_stamp(len(self.candles) - 1, is_new_bar=False)
             if "macro" in body and isinstance(body["macro"], dict):
                 self.macro_locked = True
                 for k in ("fii_cash_cr", "dii_cash_cr", "fii_fut_long_pct", "usd_inr", "brent_crude", "india_10y_yield", "nifty_pe", "rbi_stance"):
@@ -2067,7 +2248,8 @@ class LiveScannerEngine:
 
     def get_payload(self) -> Dict[str, Any]:
         with self.lock:
-            spot = self.candles[-1].close if self.candles else 25893.25
+            self._check_live_age()
+            spot = self.spot_quote if self.spot_quote is not None else self.candles[-1].close
             vix_chg = ((self.vix - self.vix_prev) / self.vix_prev) * 100.0
             open_pos = [p for p in self.positions if p.status == "OPEN"]
             open_pnl = sum(p.pnl for p in open_pos)
@@ -2102,7 +2284,11 @@ class LiveScannerEngine:
                 "playing": self.playing,
                 "speed_ms": int(self.tick_interval_sec * 1000),
                 "expiry_iso": self.expiry_iso,
-                "expiry_label": format_expiry_label(self.expiry_iso),
+                "expiry_label": format_expiry_label(self._quote_expiry_iso),
+                "quote_expiry_iso": self._quote_expiry_iso,
+                "quote_broker": self._quote_broker,
+                "live_snapshot_at": self._live_snapshot_at.strftime("%Y-%m-%d %H:%M:%S") if self._live_snapshot_at else None,
+                "entry_block_reason": self.entry_block_reason,
                 "dte_days": self.dte_days,
                 "timeframe_min": self.timeframe_min,
                 "warning": self.warning,
@@ -2110,11 +2296,16 @@ class LiveScannerEngine:
                 "prev_close": self.prev_close,
                 "pdh": self.pdh,
                 "pdl": self.pdl,
-                "futures": round(spot + self.fut_basis, 2),
+                "futures": self.futures_quote if self.futures_quote is not None else round(spot + self.fut_basis, 2),
+                "futures_source": self.futures_source,
+                "futures_contract": self.futures_contract,
                 "fut_basis": self.fut_basis,
                 "fut_oi_chg_pct": self.fut_oi_chg_pct,
                 "india_vix": self.vix,
                 "india_vix_chg_pct": round(vix_chg, 2),
+                "iv_percentile": self.ivp,
+                "oi_shift_score": self.oi_shift_vel,
+                "futures_oi": self.futures_oi,
                 "bar_seq_base": self._seq_base,
                 "candles": [asdict(c) for c in self.candles],
                 "base_candles_1m": [
@@ -2157,6 +2348,7 @@ class LiveScannerEngine:
 
     def export_csv(self) -> str:
         with self.lock:
+            self._check_live_age()
             buf = io.StringIO()
             w = csv.writer(buf)
             w.writerow(["SECTION", "ID/CONTRACT", "NAME/TYPE", "PILLAR/STATUS", "WEIGHT/QTY", "SCORE/ENTRY", "LIVE_VALUE/EXIT", "BIAS/PNL", "RATIONALE"])
@@ -2214,14 +2406,18 @@ class LiveScannerEngine:
         def _loop() -> None:
             while not self._stop_event.is_set():
                 time.sleep(self.tick_interval_sec)
-                if self.playing:
-                    try:
+                try:
+                    if self.playing:
                         self.step(force_new_bar=False)
-                    except Exception:
-                        # Surface engine faults instead of silently freezing the live feed (rate-limited)
-                        self._loop_errors += 1
-                        if self._loop_errors <= 5 or self._loop_errors % 100 == 0:
-                            traceback.print_exc(file=sys.stderr)
+                    elif self._live_snapshot_at:
+                        with self.lock:
+                            if self._check_live_age():
+                                self._broadcast(self.get_payload())
+                except Exception:
+                    # Surface engine faults instead of silently freezing the live feed (rate-limited)
+                    self._loop_errors += 1
+                    if self._loop_errors <= 5 or self._loop_errors % 100 == 0:
+                        traceback.print_exc(file=sys.stderr)
 
         self._thread = threading.Thread(target=_loop, name="nifty50-engine", daemon=True)
         self._thread.start()

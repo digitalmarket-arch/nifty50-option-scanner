@@ -43,6 +43,7 @@ from scoring_engine import (
     FundamentalMacroState,
     MarketSnapshot,
     NIFTY_STRIKE_STEP,
+    nearest_atm_strike,
     OptionStrikeRow,
     RISK_FREE_RATE,
     black_scholes_greeks,
@@ -362,7 +363,7 @@ class BaseBrokerAdapter(ABC):
         prev_close: float,
         pdh: float,
         pdl: float,
-        fut_price: float,
+        fut_price: Optional[float],
         fut_oi: int,
         fut_oi_chg_pct: float,
         india_vix: float,
@@ -370,12 +371,15 @@ class BaseBrokerAdapter(ABC):
         candles: List[Candle],
         chain: List[OptionStrikeRow],
         fundamentals: FundamentalMacroState,
+        futures_contract: str = "",
+        quote_expiry: str = "",
     ) -> MarketSnapshot:
+        quote_expiry = quote_expiry or self.config.expiry_iso
         if not candles:
             now_lbl = datetime.now(IST).strftime("%H:%M")
             candles = [Candle(now_lbl, prev_close, max(prev_close, spot), min(prev_close, spot), spot, 150_000, date=datetime.now(IST).strftime('%Y-%m-%d'))]
 
-        atm = int(round(spot / NIFTY_STRIKE_STEP) * NIFTY_STRIKE_STEP)
+        atm = nearest_atm_strike(spot)
         atm_row = min(chain, key=lambda r: abs(r.strike - atm))
         straddle = atm_row.ce_ltp + atm_row.pe_ltp
         if self._straddle_vwap is None:
@@ -383,12 +387,15 @@ class BaseBrokerAdapter(ABC):
         else:
             self._straddle_vwap = self._straddle_vwap * 0.94 + straddle * 0.06
 
-        # If adapter didn't supply a live futures quote (fut_oi_chg_pct == 0 and synthetic proxy),
-        # anchor futures_price to ATM Synthetic Futures (K + CE - PE) rather than static spot+15.
-        if fut_oi_chg_pct == 0.0 and abs(fut_price - (spot + 15.0)) < 0.01:
-            synth_fut = atm_row.strike + atm_row.ce_ltp - atm_row.pe_ltp
-            if abs(synth_fut - spot) <= 180.0:
-                fut_price = synth_fut
+        futures_source = "quoted"
+        if fut_price is None or not math.isfinite(fut_price) or fut_price <= 0:
+            fut_price = spot + 15.0
+            futures_source = "estimated"
+            synthetic = atm_row.strike + atm_row.ce_ltp - atm_row.pe_ltp
+            if atm_row.ce_has_price and atm_row.pe_has_price and abs(synthetic - spot) <= 180.0:
+                fut_price = synthetic
+                futures_source = "synthetic"
+            futures_contract = ""
 
         near_rows = [r for r in chain if abs(r.strike - atm) <= 200] or chain
         net_near = sum(r.pe_chg_oi - r.ce_chg_oi for r in near_rows)
@@ -409,13 +416,19 @@ class BaseBrokerAdapter(ABC):
             pdl=round(pdl, 2),
             pdc=round(prev_close, 2),
             futures_price=round(fut_price, 2),
+            futures_source=futures_source,
+            futures_contract=futures_contract,
             futures_oi=fut_oi,
             futures_oi_chg_pct=round(fut_oi_chg_pct, 2),
             india_vix=round(india_vix, 2),
             india_vix_chg_pct=round(india_vix_chg_pct, 2),
             iv_percentile=round(max(5.0, min(95.0, ((india_vix - 9.0) / 18.0) * 100.0)), 1),
-            dte_days=compute_dte_days(self.config.expiry_iso),
-            expiry_label=format_expiry_label(self.config.expiry_iso),
+            dte_days=compute_dte_days(quote_expiry),
+            expiry_label=format_expiry_label(quote_expiry),
+            entry_block_reason=(
+                f"Received {quote_expiry} quotes for selected expiry {self.config.expiry_iso}. Select the quoted expiry."
+                if quote_expiry != self.config.expiry_iso else ""
+            ),
             straddle_vwap=round(self._straddle_vwap, 2),
             oi_shift_score=round(oi_shift, 2),
             option_chain=sorted(chain, key=lambda r: r.strike),
@@ -495,6 +508,8 @@ class ZerodhaKiteAdapter(BaseBrokerAdapter):
             pe_day_low_oi = int(pe.get("oi_day_low", pe_oi) or pe_oi)
 
             rows.append(OptionStrikeRow(
+                ce_has_price=float(ce.get("last_price") or 0) > 0,
+                pe_has_price=float(pe.get("last_price") or 0) > 0,
                 strike=strike,
                 ce_oi=ce_oi,
                 ce_chg_oi=ce_oi - ce_day_low_oi,
@@ -577,7 +592,7 @@ class ZerodhaKiteAdapter(BaseBrokerAdapter):
             constituents.append(ConstituentTick(sym, w, round(((cltp - cprev) / cprev) * 100.0, 2)))
 
         # Resolve active near-month future & ATM +/- 6 option strikes
-        atm = int(round(spot / NIFTY_STRIKE_STEP) * NIFTY_STRIKE_STEP)
+        atm = nearest_atm_strike(spot)
         nfo_rows = self._load_nfo_instruments()
         futs = sorted([r for r in nfo_rows if r.get("instrument_type") == "FUT"], key=lambda r: r.get("expiry", ""))
         fut_sym = f"NFO:{futs[0]['tradingsymbol']}" if futs else ""
@@ -596,14 +611,14 @@ class ZerodhaKiteAdapter(BaseBrokerAdapter):
         opt_q = "&".join(f"i={urllib.parse.quote(s)}" for s in opt_syms)
         opt_resp = _http_json(f"{self.BASE_URL}/quote?{opt_q}", self._headers(), timeout=self.config.timeout_sec).get("data", {})
         fut_q = opt_resp.get(fut_sym, {}) if fut_sym else {}
-        fut_price = float(fut_q.get("last_price", spot + 15.0) or spot + 15.0)
+        fut_price = float(fut_q.get("last_price") or 0)
         fut_oi = int(fut_q.get("oi", 1_45_00_000) or 1_45_00_000)
 
         dte = compute_dte_days(self.config.expiry_iso)
         chain = self.parse_zerodha_quotes(opt_resp, strike_map, spot, dte)
         self.aggregator.on_tick(spot)
         fundamentals = macro_overrides or self._default_fundamentals(constituents, bnf_chg)
-        return self._finalize_snapshot(spot, prev_close, pdh, pdl, fut_price, fut_oi, 0.0, vix, vix_chg, self.aggregator.snapshot(), chain, fundamentals)
+        return self._finalize_snapshot(spot, prev_close, pdh, pdl, fut_price, fut_oi, 0.0, vix, vix_chg, self.aggregator.snapshot(), chain, fundamentals, fut_sym)
 
 
 # ---------------------------------------------------------------------------
@@ -637,7 +652,7 @@ class DhanHQAdapter(BaseBrokerAdapter):
         data = payload.get("data", payload)
         spot = float(data.get("last_price", 25893.25) or 25893.25)
         oc = data.get("oc", {})
-        atm = int(round(spot / NIFTY_STRIKE_STEP) * NIFTY_STRIKE_STEP)
+        atm = nearest_atm_strike(spot)
         t_years = dte_days / 365.0
         rows: List[OptionStrikeRow] = []
 
@@ -665,6 +680,8 @@ class DhanHQAdapter(BaseBrokerAdapter):
             pe_prev_oi = int(pe.get("previous_oi", pe_oi) or pe_oi)
 
             rows.append(OptionStrikeRow(
+                ce_has_price=float(ce.get("last_price") or 0) > 0,
+                pe_has_price=float(pe.get("last_price") or 0) > 0,
                 strike=k,
                 ce_oi=ce_oi,
                 ce_chg_oi=ce_oi - ce_prev_oi,
@@ -754,7 +771,7 @@ class DhanHQAdapter(BaseBrokerAdapter):
         pdl = min((c.low for c in candles), default=spot - 80)
         atm_iv = chain[len(chain) // 2].ce_iv if chain else 15.75
         fundamentals = macro_overrides or self._default_fundamentals()
-        return self._finalize_snapshot(spot, prev_close, pdh, pdl, spot + 15.0, 1_48_00_000, 0.0, atm_iv, 0.0, candles, chain, fundamentals)
+        return self._finalize_snapshot(spot, prev_close, pdh, pdl, None, 1_48_00_000, 0.0, atm_iv, 0.0, candles, chain, fundamentals)
 
 
 # ---------------------------------------------------------------------------
@@ -894,7 +911,7 @@ class UpstoxAdapter(BaseBrokerAdapter):
         if not items:
             return 25893.25, []
         spot = float(items[0].get("underlying_spot_price", 25893.25) or 25893.25)
-        atm = int(round(spot / NIFTY_STRIKE_STEP) * NIFTY_STRIKE_STEP)
+        atm = nearest_atm_strike(spot)
         t_years = dte_days / 365.0
         rows: List[OptionStrikeRow] = []
 
@@ -923,6 +940,8 @@ class UpstoxAdapter(BaseBrokerAdapter):
             pe_prev_oi = int(pm.get("prev_oi", pe_oi) or pe_oi)
 
             rows.append(OptionStrikeRow(
+                ce_has_price=float(cm.get("ltp") or 0) > 0,
+                pe_has_price=float(pm.get("ltp") or 0) > 0,
                 strike=k,
                 ce_oi=ce_oi,
                 ce_chg_oi=ce_oi - ce_prev_oi,
@@ -1090,12 +1109,14 @@ class UpstoxAdapter(BaseBrokerAdapter):
 
         # 1. Option Chain (prefers official upstox_client SDK, else browser-header HTTPS)
         # Auto-recovers if the configured expiry date is a holiday/inactive via 'current_week' & contract discovery.
+        queried_expiry = self.config.expiry_iso
         oc_payload = self._fetch_option_chain_raw(sdk_mod, api_client, self.config.expiry_iso)
         if not (oc_payload.get("data") or []):
             try:
                 alt = self._fetch_option_chain_raw(sdk_mod, api_client, "current_week")
                 if alt.get("data"):
                     oc_payload = alt
+                    queried_expiry = ""
             except BrokerAuthError:
                 raise
             except Exception:
@@ -1103,10 +1124,16 @@ class UpstoxAdapter(BaseBrokerAdapter):
         if not (oc_payload.get("data") or []):
             discovered = self._discover_nearest_expiry(sdk_mod, api_client)
             if discovered and discovered != self.config.expiry_iso:
+                queried_expiry = discovered
                 oc_payload = self._fetch_option_chain_raw(sdk_mod, api_client, discovered)
 
         items = oc_payload.get("data") or []
-        resolved_expiry = str(items[0].get("expiry") or self.config.expiry_iso) if items and isinstance(items[0], dict) else self.config.expiry_iso
+        expiries = {str(row["expiry"])[:10] for row in items if row.get("expiry")}
+        if len(expiries) > 1:
+            raise RuntimeError("Upstox returned mixed option expiries.")
+        resolved_expiry = next(iter(expiries), queried_expiry)
+        if not resolved_expiry:
+            raise RuntimeError("Cannot verify expiry of Upstox current-week quotes.")
         dte = compute_dte_days(resolved_expiry)
         spot, chain = self.parse_upstox_option_chain(oc_payload, dte)
         if not chain:
@@ -1168,7 +1195,7 @@ class UpstoxAdapter(BaseBrokerAdapter):
         pdh = max((c.high for c in candles), default=spot + 80)
         pdl = min((c.low for c in candles), default=spot - 80)
         fundamentals = macro_overrides or self._default_fundamentals(bank_nifty_chg=bnf_chg)
-        return self._finalize_snapshot(spot, prev_close, pdh, pdl, spot + 15.0, 1_48_00_000, 0.0, vix, vix_chg, candles, chain, fundamentals)
+        return self._finalize_snapshot(spot, prev_close, pdh, pdl, None, 1_48_00_000, 0.0, vix, vix_chg, candles, chain, fundamentals, quote_expiry=resolved_expiry)
 
 
 # ---------------------------------------------------------------------------
@@ -1303,6 +1330,8 @@ class FyersAdapter(BaseBrokerAdapter):
             _, pe_d, pe_g, pe_th = black_scholes_greeks(spot, k, t_years, pe_iv / 100.0, option_type="PE")
 
             rows.append(OptionStrikeRow(
+                ce_has_price=float(ce.get("ltp") or 0) > 0,
+                pe_has_price=float(pe.get("ltp") or 0) > 0,
                 strike=k,
                 ce_oi=int(ce.get("oi", 0) or 0),
                 ce_chg_oi=int(ce.get("oich", 0) or 0),
@@ -1418,7 +1447,7 @@ class FyersAdapter(BaseBrokerAdapter):
         pdh = max((c.high for c in candles), default=spot + 80)
         pdl = min((c.low for c in candles), default=spot - 80)
         fundamentals = macro_overrides or self._default_fundamentals(constituents, bnf_chg)
-        return self._finalize_snapshot(spot, prev_close, pdh, pdl, spot + 15.0, 1_48_00_000, 0.0, vix, vix_chg, candles, chain, fundamentals)
+        return self._finalize_snapshot(spot, prev_close, pdh, pdl, None, 1_48_00_000, 0.0, vix, vix_chg, candles, chain, fundamentals)
 
 
 # ---------------------------------------------------------------------------
